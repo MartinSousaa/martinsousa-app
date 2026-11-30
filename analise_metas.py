@@ -7663,5 +7663,53 @@ if __name__ == "__main__":
     ok("o expander conta TODOS os trechos, sem teto",
        "[:60]" not in _insp.getsource(_rp.get_ociosidade_mes))
 
+    # A TRAVA DO MÊS QUE VIROU (dono, 30/11), pelo CAMINHO INTEIRO: a tela
+    # desenha, a pessoa escolhe uma data do mês anterior e clica Enviar.
+    # Medir `aceita_pedido` sozinho não basta — a pergunta é se a tela grava.
+    import abonos as _ab_t
+    from datetime import date as _date_t, timedelta as _td_t
+
+    class _StTrava:
+        def __init__(self, dia):
+            self.dia, self.erros = dia, []
+        def columns(self, spec):
+            return [self] * (spec if isinstance(spec, int) else len(spec))
+        def date_input(self, *a, **k):
+            return self.dia
+        def time_input(self, rotulo, value=None, **k):
+            return value
+        def selectbox(self, rotulo, opcoes, index=0, **k):
+            return opcoes[index]
+        def button(self, *a, **k):
+            return True
+        def file_uploader(self, *a, **k):
+            return None
+        def text_area(self, *a, **k):
+            return "filmei sem a etiqueta"
+        def error(self, m, *a, **k):
+            self.erros.append(m)
+        def rerun(self):
+            pass
+        def __getattr__(self, nome):
+            return lambda *a, **k: None
+
+    _g_t = (st, _ab_t.carregar, _ab_t.salvar)
+    _gravou = []
+    _ab_t.carregar = lambda: []
+    _ab_t.salvar = lambda *a, **k: (_gravou.append(a) or (True, ""))
+    _h_t = datetime.now(_pc.FUSO).date()
+    try:
+        st = _StTrava(_h_t.replace(day=1) - _td_t(days=1))
+        _secao_pedido_abatimento("bia", "Bia", True)
+        _erros_ant = st.erros
+        _grav_ant = list(_gravou)
+        st = _StTrava(_h_t)
+        _secao_pedido_abatimento("bia", "Bia", True)
+    finally:
+        st, _ab_t.carregar, _ab_t.salvar = _g_t
+    ok("trava: data do mês que virou NÃO grava, e a tela diz que fechou",
+       not _grav_ant and any("já fechou" in e for e in _erros_ant))
+    ok("trava: data de hoje grava normalmente", len(_gravou) == 1)
+
     print("\nfalhas:", falhas)
     __import__("sys").exit(1 if falhas else 0)
