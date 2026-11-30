@@ -272,6 +272,15 @@ def _agora():
     return datetime.now(timezone(timedelta(hours=-3))).strftime("%Y-%m-%d %H:%M")
 
 
+def aceita_pedido(data, hoje):
+    """O pedido da equipe vale para esta data? Só do mês que ainda não virou
+    (dono, 30/11: «ao virar o mês o sistema trava e não permite ajustes»).
+    O lançamento do gestor não passa por aqui. Pura."""
+    d = data.date() if hasattr(data, "date") else data
+    h = hoje.date() if hasattr(hoje, "date") else hoje
+    return (d.year, d.month) >= (h.year, h.month)
+
+
 def salvar(data, inicio, fim, motivo, data_fim=None, tipo=TIPO_PARADA,
            user=TODOS, status=APROVADO, anexo="", assunto=ASSUNTO_PADRAO):
     """Acrescenta um abono. Devolve (ok, mensagem).
@@ -471,6 +480,15 @@ if __name__ == "__main__":
         global falhas
         falhas += not cond
         print(("ok    " if cond else "FALHA ") + nome)
+
+    # A TRAVA DO MÊS (dono, 30/11): o pedido só vale para o mês que não virou.
+    from datetime import date as _dt_t
+    ok("aceita_pedido: mês atual sim; mês que virou não; vale com datetime",
+       aceita_pedido(_dt_t(2026, 11, 1), _dt_t(2026, 11, 30))
+       and aceita_pedido(_dt_t(2026, 11, 29), _dt_t(2026, 11, 30))
+       and not aceita_pedido(_dt_t(2026, 11, 30), _dt_t(2026, 12, 1))
+       and not aceita_pedido(_dt_t(2025, 12, 31), _dt_t(2026, 1, 2))
+       and aceita_pedido(datetime(2026, 12, 1, 9), datetime(2026, 12, 1, 10)))
 
     # 07/10, o 429: aprovar gravava célula a célula. Agora é UMA requisição.
     class _AbaT:

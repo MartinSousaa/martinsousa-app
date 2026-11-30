@@ -5302,8 +5302,10 @@ def _secao_pedido_abatimento(username, nome, pode_pedir, cabecalho=True):
         # pessoa mexe nos horarios, e formulario so atualiza no envio.
         _hoje = datetime.now(_pc.FUSO).date()
         c1, c2, c3 = st.columns([1.3, 1, 1])
-        _d = c1.date_input("Data da atividade", value=_hoje,
-                           key=f"pab_d_{username}", format="DD/MM/YYYY")
+        # O MÊS QUE VIROU ESTÁ TRAVADO (dono, 30/11): `abonos.aceita_pedido`.
+        _d = c1.date_input("Data da atividade", value=_hoje, min_value=_hoje.replace(day=1),
+                           key=f"pab_d_{username}", format="DD/MM/YYYY",
+                           help="Só do mês atual: ao virar o mês, o anterior trava.")
         _i = c2.time_input("Começou às", value=time(9, 0),
                            key=f"pab_i_{username}", step=300)
         _f = c3.time_input("Terminou às", value=time(10, 0),
@@ -5366,9 +5368,13 @@ def _secao_pedido_abatimento(username, nome, pode_pedir, cabecalho=True):
                 # o texto e o horario que acabou de digitar.
                 st.warning(f"Não consegui enviar o anexo ({_erro_anx}). "
                            f"O pedido foi enviado sem ele.")
-            _ok, _msg = _ab.salvar(_d, _i, _f, _m, user=username,
-                                   status=_ab.PENDENTE, anexo=_link,
-                                   assunto=_ass)
+            if not _ab.aceita_pedido(_d, _hoje):
+                _ok, _msg = False, ("O mês dessa data já fechou — o Studio não aceita mais "
+                                    "abono, ajuste ou atestado dele.")
+            else:
+                _ok, _msg = _ab.salvar(_d, _i, _f, _m, user=username,
+                                       status=_ab.PENDENTE, anexo=_link,
+                                       assunto=_ass)
             if _ok:
                 st.rerun()
             else:
