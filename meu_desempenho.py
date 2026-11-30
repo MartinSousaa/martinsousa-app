@@ -304,15 +304,19 @@ def alerta_de_fechamento(hoje, res, pendencias, falta_assinar):
 def html_do_fechamento(a):
     """O HTML do quadro, numa linha só (o markdown do Streamlit fecha o bloco
     HTML em linha vazia). Pura."""
+    # A cor vem por `--ms-texto`, e não só por `color`: `app.py:322` pinta
+    # TODO div com `color: var(--ms-texto) !important`, que vence o inline —
+    # o aviso amarelo saiu branco (30/11). Trocar a variável no próprio div
+    # faz a regra do app.py pintar a cor certa, nos dois temas.
     from html import escape as _e
     li = lambda t: f'<div style="font-size:15px;margin:5px 0;">{t}</div>'
     blk = ('<div style="background:#2a0a0b;border-radius:8px;padding:14px 16px;margin-top:14px;">'
-           '<div style="font-size:15px;font-weight:700;color:#ffb4b4;margin-bottom:6px;">{t}</div>{c}</div>')
+           '<div style="font-size:15px;font-weight:700;--ms-texto:#ffb4b4;color:#ffb4b4;margin-bottom:6px;">{t}</div>{c}</div>')
     if a["contra"] or a["fora_col"]:
         meta = "".join(li(f"❌ <b>{_e(c)}</b>") for c in a["contra"])
         if a["fora_col"]:
             meta += li(f"❌ <b>Fora da meta coletiva:</b> {_e(a['fora_col'])}")
-        meta += ('<div style="font-size:15px;margin:5px 0;color:#ffb4b4;">Se algum desses foi trabalho '
+        meta += ('<div style="font-size:15px;margin:5px 0;--ms-texto:#ffb4b4;color:#ffb4b4;">Se algum desses foi trabalho '
                  'que o sistema não viu, peça o abatimento HOJE.</div>')
     else:
         meta = li("✅ Nenhum indicador contra você.")
@@ -325,13 +329,13 @@ def html_do_fechamento(a):
     if a["assinar"]:
         ponto += li(f"✍️ <b>Falta assinar a folha de ponto {_e(a['assinar'])}</b> — o botão está no fim desta tela.")
     return ('<div style="background:#7a0f12;border:3px solid #ff4b4b;border-radius:10px;padding:20px 24px;'
-            'margin-bottom:14px;color:#fff;">'
+            'margin-bottom:14px;--ms-texto:#fff;color:#fff;">'
             f'<div style="font-size:26px;font-weight:800;">🚨 HOJE É O ÚLTIMO DIA DE {a["mes"]} — CONFIRA O SEU MÊS</div>'
             f'<div style="font-size:17px;margin-top:8px;">À meia-noite o mês FECHA e o Studio <b>TRAVA</b>: '
             f'nenhum abono, ajuste ou atestado de {a["mes"].lower()} poderá ser enviado depois.</div>'
             + blk.format(t="🎯 O QUE ESTÁ IMPEDINDO VOCÊ DE BATER A META", c=meta)
             + blk.format(t="🕘 PONTO", c=ponto)
-            + '<div style="background:#ffd54a;color:#1a1a1a;border-radius:8px;padding:14px 16px;margin-top:16px;'
+            + '<div style="background:#ffd54a;--ms-texto:#1a1a1a;color:#1a1a1a;border-radius:8px;padding:14px 16px;margin-top:16px;'
               'font-size:17px;font-weight:800;text-align:center;">⚠️ ESTE CONTROLE DEPENDE ÚNICA E EXCLUSIVAMENTE '
               'DE VOCÊ.<br>O que não for pedido até hoje às 23:59 fica como está.</div></div>')
 
@@ -692,6 +696,14 @@ if __name__ == "__main__":
        "Pontuação (600 de 1.000 pts)" in _hf and "Ociosidade (14%, máx 10%)" in _hf
        and "Fora da meta coletiva" in _hf and "12/11, 25/11" in _hf and "de 30/10 a 29/11" in _hf
        and "TRAVA" in _hf and "ÚNICA E EXCLUSIVAMENTE" in _hf and "\n" not in _hf)
+    # app.py:322 pinta TODO div com `color: var(--ms-texto) !important`: um
+    # `color:` sem a variável igual ao lado é ignorado (aviso amarelo saiu com
+    # letra branca, 30/11 — medido no Chromium com o CSS real do app.py).
+    import re as _re_md
+    _cores = _re_md.findall(r'(?<![-\w])color:(#[0-9a-fA-F]{3,6})', _hf)
+    ok("fechamento: toda cor do quadro vem também por --ms-texto (senão o app.py a apaga)",
+       bool(_cores) and all(f"--ms-texto:{c};color:{c}" in _hf for c in _cores)
+       and "--ms-texto:#1a1a1a;color:#1a1a1a" in _hf)
     _hc = html_do_fechamento(alerta_de_fechamento(_d30n, {**_rc, "contra": [], "entra_col": True}, [], ""))
     ok("fechamento: sem nada contra, o quadro aparece igual, com a trava",
        "Nenhum indicador contra você" in _hc and "Ponto sem pendência" in _hc and "TRAVA" in _hc
