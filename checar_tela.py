@@ -5139,6 +5139,28 @@ def _meu_desempenho(conta):
         finally:
             _pc_md.agora_br, _md._assinaturas_guardadas = _g_ag_md, _g_as_md
         _j = " ".join(_txt)
+        # O ÚLTIMO DIA DO MÊS (dono, 30/11): o quadro com a trava, os
+        # critérios reprovados e o pedido de abono na mesma tela.
+        _n0 = len(_txt)
+        # O pedido é o da Análise de Metas: o módulo dela desenha no MESMO
+        # duplo (uma tela, um registro de chaves), e lê os abonos sem planilha.
+        import abonos as _ab_md
+        _pc_md.agora_br = lambda: _dt_md(2026, 10, 31, 10, tzinfo=_pc_md.FUSO)
+        _md._assinaturas_guardadas = lambda a, m: {}
+        _g_am_st, _g_ab_car = _am_md.st, _ab_md.carregar
+        _am_md.st, _ab_md.carregar = f, (lambda: [])
+        try:
+            _md.pagina("Beatriz")
+        finally:
+            _pc_md.agora_br, _md._assinaturas_guardadas = _g_ag_md, _g_as_md
+            _am_md.st, _ab_md.carregar = _g_am_st, _g_ab_car
+        _jf = " ".join(_txt[_n0:])
+        del _txt[_n0:]
+        conta("Meu desempenho: no último dia do mês, o quadro da trava com o que puxa a meta e o pedido",
+              "ÚLTIMO DIA DE OUTUBRO" in _jf and "TRAVA" in _jf and "ÚNICA E EXCLUSIVAMENTE" in _jf
+              and "Pontuação (600 de 1.000 pts)" in _jf
+              and "pab_d_beatriz51" in f._chaves and "pab_ok_beatriz51" in f._chaves,
+              f"{_jf[:300]} · chaves pab: {[k for k in f._chaves if str(k).startswith('pab')]}")
         conta("Meu desempenho: o holerite do período aparece, com a falta de 09/10 e a prévia",
               "Holerite" in _j and "Falta de dia inteiro" in _j and "09/10" in _j
               and "assinatura é liberada no dia 30/10" in _j, _j[-500:])

@@ -21,7 +21,7 @@ roda UMA vez para o time inteiro a cada 5 minutos (`resumo_do_mes`, com
 cache) — e não uma vez por pessoa, nem a cada tecla. O que é do instante
 (cartão rodando agora, duas demandas) lê o board, que já tem cache próprio.
 """
-from datetime import timedelta
+from datetime import date, timedelta
 
 import streamlit as st
 
@@ -203,11 +203,30 @@ def aparece_para(usuario_logado):
     return _pc.username_do_login(usuario_logado) in _pc.MEMBROS_ATIVOS
 
 
+# PRORROGAÇÃO DO PONTO (dono, 30/11: «abra a exceção somente para hoje, pois
+# esse alerta não existia ontem… e ontem dia 29 caiu no domingo»). Nestes
+# dias o ponto do período que fechou na véspera continua aberto.
+PONTO_PRORROGADO = {date(2026, 11, 30): date(2026, 11, 29)}
+
+
+def _so_data(d):
+    return d.date() if hasattr(d, "date") else d
+
+
+def _dia_do_ponto(hoje):
+    """O dia que decide QUAL período do ponto está aberto. Pura."""
+    d = _so_data(hoje)
+    return PONTO_PRORROGADO.get(d, d)
+
+
 def prazo_do_ajuste(hoje):
     """Último dia para ajustar o ponto: o fim do período ABERTO — a véspera do
     pagamento (dia 29 quando o salário cai no 30). O período é um só, o de
-    `folha_mes.periodo`: o aviso e o salário não podem discordar. Pura."""
+    `folha_mes.periodo`: o aviso e o salário não podem discordar. No dia de
+    PONTO_PRORROGADO, o prazo é o próprio dia. Pura."""
     import folha_mes as _fm
+    if _so_data(hoje) in PONTO_PRORROGADO:
+        return _so_data(hoje)
     return _fm.periodo(*_fm.competencia(hoje))[1]
 
 
@@ -216,7 +235,7 @@ def pendencias_em_aberto(pendencias, hoje):
     desconto no holerite, e avisar delas com o prazo do mês seguinte seria
     mentir o prazo. Pura."""
     import folha_mes as _fm
-    ini = _fm.periodo(*_fm.competencia(hoje))[0].isoformat()
+    ini = _fm.periodo(*_fm.competencia(_dia_do_ponto(hoje)))[0].isoformat()
     return [p for p in pendencias or [] if str(p.get("data", ""))[:10] >= ini]
 
 
@@ -256,6 +275,97 @@ def _alerta_de_ponto(pendencias, agora):
     (st.error if a["critico"] else st.warning)(corpo)
 
 
+MESES = ("JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO", "JULHO", "AGOSTO",
+         "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO")
+
+
+def ultimo_dia_do_mes(hoje):
+    d = _so_data(hoje)
+    return (d + timedelta(days=1)).month != d.month
+
+
+def alerta_de_fechamento(hoje, res, pendencias, falta_assinar):
+    """O quadro do ÚLTIMO DIA DO MÊS (dono, 30/11: «cada colaborador tem
+    destacado… que precisam analisar o ponto e metas individuais para
+    solicitação de abonos/ajustes/anexo de atestado… ao virar o mês o sistema
+    trava»). None fora do último dia. Pura.
+
+    A trava é real: `abonos.aceita_pedido` recusa data de mês que virou."""
+    if not ultimo_dia_do_mes(hoje):
+        return None
+    contra = [r[:1].upper() + r[1:] for r in res.get("contra") or []]
+    fora_col = ("" if res.get("entra_col", True) else
+                "; ".join(res.get("motivos_col") or ["abaixo do mínimo"]))
+    return {"mes": MESES[_so_data(hoje).month - 1], "contra": contra, "fora_col": fora_col,
+            "pend": [f"{p['data'][8:10]}/{p['data'][5:7]}" for p in pendencias or []],
+            "assinar": falta_assinar}
+
+
+def html_do_fechamento(a):
+    """O HTML do quadro, numa linha só (o markdown do Streamlit fecha o bloco
+    HTML em linha vazia). Pura."""
+    from html import escape as _e
+    li = lambda t: f'<div style="font-size:15px;margin:5px 0;">{t}</div>'
+    blk = ('<div style="background:#2a0a0b;border-radius:8px;padding:14px 16px;margin-top:14px;">'
+           '<div style="font-size:15px;font-weight:700;color:#ffb4b4;margin-bottom:6px;">{t}</div>{c}</div>')
+    if a["contra"] or a["fora_col"]:
+        meta = "".join(li(f"❌ <b>{_e(c)}</b>") for c in a["contra"])
+        if a["fora_col"]:
+            meta += li(f"❌ <b>Fora da meta coletiva:</b> {_e(a['fora_col'])}")
+        meta += ('<div style="font-size:15px;margin:5px 0;color:#ffb4b4;">Se algum desses foi trabalho '
+                 'que o sistema não viu, peça o abatimento HOJE.</div>')
+    else:
+        meta = li("✅ Nenhum indicador contra você.")
+    if a["pend"]:
+        n = len(a["pend"])
+        ponto = (li(f"⚠️ <b>{n} dia{'s' if n > 1 else ''} com marcação pendente:</b> "
+                    + ", ".join(a["pend"])) + li("Atestado ou justificativa: anexe hoje."))
+    else:
+        ponto = li("✅ Ponto sem pendência.")
+    if a["assinar"]:
+        ponto += li(f"✍️ <b>Falta assinar a folha de ponto {_e(a['assinar'])}</b> — o botão está no fim desta tela.")
+    return ('<div style="background:#7a0f12;border:3px solid #ff4b4b;border-radius:10px;padding:20px 24px;'
+            'margin-bottom:14px;color:#fff;">'
+            f'<div style="font-size:26px;font-weight:800;">🚨 HOJE É O ÚLTIMO DIA DE {a["mes"]} — CONFIRA O SEU MÊS</div>'
+            f'<div style="font-size:17px;margin-top:8px;">À meia-noite o mês FECHA e o Studio <b>TRAVA</b>: '
+            f'nenhum abono, ajuste ou atestado de {a["mes"].lower()} poderá ser enviado depois.</div>'
+            + blk.format(t="🎯 O QUE ESTÁ IMPEDINDO VOCÊ DE BATER A META", c=meta)
+            + blk.format(t="🕘 PONTO", c=ponto)
+            + '<div style="background:#ffd54a;color:#1a1a1a;border-radius:8px;padding:14px 16px;margin-top:16px;'
+              'font-size:17px;font-weight:800;text-align:center;">⚠️ ESTE CONTROLE DEPENDE ÚNICA E EXCLUSIVAMENTE '
+              'DE VOCÊ.<br>O que não for pedido até hoje às 23:59 fica como está.</div></div>')
+
+
+def _falta_assinar(u, agora, res):
+    """«de DD/MM a DD/MM» da folha que a pessoa ainda não assinou, ou ""."""
+    try:
+        ano, mes = agora.year, agora.month
+        ant = (ano - 1, 12) if mes == 1 else (ano, mes - 1)
+        ass_ant = _assinaturas_guardadas(*ant) if ant >= INICIO_ASSINATURA else {}
+        alvo = holerite_a_assinar(agora, ass_ant, u)
+        if alvo is None:
+            return ""
+        if alvo == (ano, mes) and u in _assinaturas_guardadas(ano, mes):
+            return ""
+        import folha_mes as _fm
+        ini, fim = _fm.periodo(*alvo)
+        return f"de {ini:%d/%m} a {fim:%d/%m}"
+    except Exception:
+        return ""
+
+
+def _quadro_de_fechamento(u, agora, res, pendencias):
+    a = alerta_de_fechamento(agora, res, pendencias, None)
+    if not a:
+        return False
+    a["assinar"] = _falta_assinar(u, agora, res)
+    st.markdown(html_do_fechamento(a), unsafe_allow_html=True)
+    with st.expander("🙋 Pedir abono / anexar atestado", expanded=False):
+        import analise_metas as _am
+        _am._secao_pedido_abatimento(u, _pc.MEMBROS_ATIVOS.get(u, u), True, cabecalho=False)
+    return True
+
+
 def pagina(usuario_logado):
     u = _pc.username_do_login(usuario_logado)
     if not aparece_para(usuario_logado):
@@ -280,7 +390,10 @@ def pagina(usuario_logado):
     st.caption(f"Seu mês até agora · {res['decorridos']} de {res['uteis']} "
                "dias úteis · atualiza a cada 5 minutos")
     _pend_ab = pendencias_em_aberto(res["pendencias"], agora)
-    _alerta_de_ponto(_pend_ab, agora)
+    # O ÚLTIMO DIA DO MÊS (30/11): o quadro já traz o ponto; sem ele, o aviso
+    # de sempre.
+    if not _quadro_de_fechamento(u, agora, res, _pend_ab):
+        _alerta_de_ponto(_pend_ab, agora)
 
     c1, c2 = st.columns([1.3, 1])
     with c1:
@@ -563,6 +676,38 @@ if __name__ == "__main__":
        "que não dá para medir não acusa ninguém",
        _rc["contra"] == ["pontuação (600 de 1.000 pts)"]
        and not _rc["entra_col"] and _rc["motivos_col"])
+
+    import inspect as _insp_md
+    # O ÚLTIMO DIA DO MÊS (dono, 30/11), com o `res` da cadeia real (_r e _rc).
+    _d30n = datetime(2026, 11, 30, 10, tzinfo=_pc.FUSO)
+    ok("fechamento: só no último dia do mês (29/11 não; 30/11 e 31/12 sim; 30/12 não)",
+       alerta_de_fechamento(datetime(2026, 11, 29, 10, tzinfo=_pc.FUSO), _r, [], "") is None
+       and alerta_de_fechamento(datetime(2026, 12, 30, 10, tzinfo=_pc.FUSO), _r, [], "") is None
+       and alerta_de_fechamento(datetime(2026, 12, 31, 10, tzinfo=_pc.FUSO), _r, [], "")["mes"] == "DEZEMBRO"
+       and alerta_de_fechamento(_d30n, _r, [], "")["mes"] == "NOVEMBRO")
+    _af = alerta_de_fechamento(_d30n, _r, [{"data": "2026-11-12"}, {"data": "2026-11-25"}],
+                               "de 30/10 a 29/11")
+    _hf = html_do_fechamento(_af)
+    ok("fechamento: os critérios reprovados pela apuração, a meta coletiva, o ponto e a assinatura",
+       "Pontuação (600 de 1.000 pts)" in _hf and "Ociosidade (14%, máx 10%)" in _hf
+       and "Fora da meta coletiva" in _hf and "12/11, 25/11" in _hf and "de 30/10 a 29/11" in _hf
+       and "TRAVA" in _hf and "ÚNICA E EXCLUSIVAMENTE" in _hf and "\n" not in _hf)
+    _hc = html_do_fechamento(alerta_de_fechamento(_d30n, {**_rc, "contra": [], "entra_col": True}, [], ""))
+    ok("fechamento: sem nada contra, o quadro aparece igual, com a trava",
+       "Nenhum indicador contra você" in _hc and "Ponto sem pendência" in _hc and "TRAVA" in _hc
+       and "Falta assinar" not in _hc)
+    ok("fechamento: o quadro está na página, e o pedido é o MESMO da Análise de Metas",
+       "_quadro_de_fechamento(u, agora, res, _pend_ab)" in _insp_md.getsource(pagina)
+       and "_am._secao_pedido_abatimento(u" in _insp_md.getsource(_quadro_de_fechamento))
+    # A PRORROGAÇÃO DE HOJE (dono, 30/11: o 29 caiu no domingo): o ponto do
+    # período 30/10–29/11 fica aberto SÓ no 30/11/2026.
+    _pn = [{"data": "2026-11-14", "tipo": "sem_batida", "batidas": []}]
+    ok("prorrogação: em 30/11/2026 as pendências de novembro aparecem, prazo HOJE",
+       pendencias_em_aberto(_pn, _d30n) == _pn and prazo_do_ajuste(_d30n).isoformat() == "2026-11-30"
+       and "HOJE" in alerta_de_ponto(_pn, _d30n)["titulo"])
+    ok("prorrogação: só hoje — em 01/12 o período fechado sai do aviso, prazo 29/12",
+       pendencias_em_aberto(_pn, datetime(2026, 12, 1, 10, tzinfo=_pc.FUSO)) == []
+       and prazo_do_ajuste(datetime(2026, 12, 1, 10, tzinfo=_pc.FUSO)).isoformat() == "2026-12-29")
 
     # QUEM É DA EQUIPE TEM A ABA, EM QUALQUER BARRA (28/10): o Luiz tem
     # perfil admin e ficou sem a tela, porque ela só existia na barra dos
