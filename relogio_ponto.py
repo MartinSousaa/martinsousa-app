@@ -881,6 +881,11 @@ def pendencia_do_dia(reg, hoje_iso, dia_util):
     return None
 
 
+# A jornada que a meta de horas cobra por dia útil (`analise_metas.
+# horas_devidas_min`, padrão 480). Dia de atestado aprovado fecha nela.
+JORNADA_ATESTADO_MIN = 480.0
+
+
 @st.cache_data(ttl=300)   # 5 min — o painel precisa acompanhar o dia
 def _pontualidade_rhid(ano: int, mes: int):
     """Pontualidade a partir do relógio de ponto físico (RHiD), no mês.
@@ -925,6 +930,14 @@ def _pontualidade_rhid_intervalo(ini, fim):
     if fim < ini:
         diag["erro"] = "Mês ainda não começou."
         return {}, diag
+
+    # Atestado aprovado no Studio (dono, 30/11). Lido UMA vez por apuração,
+    # fora do laço de pessoas e de dias. Falha não abona nada.
+    try:
+        import abonos as _ab_rp
+        _lista_ab_rp = _ab_rp.carregar()
+    except Exception:
+        _ab_rp, _lista_ab_rp = None, []
 
     resultado = {}
     for p in persons:
@@ -1000,6 +1013,20 @@ def _pontualidade_rhid_intervalo(ini, fim):
             _d_reg = (_d_reg.isoformat() if hasattr(_d_reg, "isoformat")
                       else str(_d_reg or ""))[:10]
             _fechado = bool(_d_reg) and _d_reg < _hoje_iso
+            # DIA DE ATESTADO APROVADO = DIA ABONADO (dono, 30/11: «se foi
+            # abonado não deve ter horas [cobradas], senão sempre ficarão
+            # negativos»). A RHiD recebe o atestado e não abona as horas.
+            # Entra AQUI, como abono da RHiD, porque daqui saem os quatro
+            # leitores: meta de horas, holerite, pendência e ociosidade. O dia
+            # fecha a jornada (o que faltou vira abono, sem somar duas vezes
+            # com batida lançada) e sai da ociosidade inteiro.
+            if (_d_reg and _ab_rp is not None
+                    and _ab_rp.dia_abonado(date.fromisoformat(_d_reg), u, _lista_ab_rp)):
+                _trab_at = (0.0 if (reg.get("faltou") or not reg.get("batidas"))
+                            else float(reg.get("minutos_trabalhados") or 0))
+                reg = {**reg, "atestado": True,
+                       "minutos_abonados": max(float(reg.get("minutos_abonados") or 0),
+                                               JORNADA_ATESTADO_MIN - _trab_at)}
             acc["abono_total_min"] += float(reg.get("minutos_abonados") or 0)
             if _fechado:
                 acc["abono_fechado_min"] += float(reg.get("minutos_abonados") or 0)
@@ -1040,7 +1067,11 @@ def _pontualidade_rhid_intervalo(ini, fim):
             acc["atrasos"]         += atr_ent + atr_alm
 
             saida_d = _parse_horario(reg.get("saida"))
-            if reg["data"]:
+            # Feriado e dia de atestado NÃO entram na ociosidade (30/11: a
+            # Beatriz levou trechos ociosos em 20/11 e em 24-26/11). Batida
+            # lançada no ajuste não é expediente. O relógio do cartão já
+            # pulava feriado (`placar_core.py:1681`); esta conta não pulava.
+            if reg["data"] and _util and not reg.get("atestado"):
                 acc["janelas"].append(
                     (reg["data"], _janelas_do_dia(reg["data"], entrada, saida_a,
                                                   volta, saida_d)))
@@ -1222,6 +1253,12 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
             buracos = []
             for _data, _jans in _janelas_mes:
                 if not _jans:
+                    continue
+                # Dia que a RHiD abonou INTEIRO sai da conta inteiro — da
+                # lista de trechos também. Antes o abono só saía do total, e a
+                # lista seguia mostrando o dia como ocioso (30/11).
+                if float(_abono_mes.get(_data, 0) or 0) >= (
+                        sum((f - i).total_seconds() / 60 for i, f in _jans) - 0.5):
                     continue
                 # Hora abonada sai dos dois lados: do buraco e do denominador.
                 # Sem isto, uma manha sem internet aparecia como ociosidade da
@@ -1851,7 +1888,7 @@ def _cartao_pedido(a, _ab):
     # O assunto vem antes do motivo: e ele que diz o que a aprovacao vai fazer.
     _ass_rot = _ab.rotulo_assunto(a.get("assunto") or _ab.ASSUNTO_PADRAO)
     _ass_rot = _ass_rot.split(" — ")[0]
-    _sem_efeito = (a.get("assunto") or _ab.ASSUNTO_PADRAO) not in _ab.DESCONTA_PRAZO
+    _sem_efeito = (a.get("assunto") or _ab.ASSUNTO_PADRAO) not in _ab.TEM_EFEITO
     assunto = (f'<span style="background:var(--ms-metric-bd);border-radius:4px;'
                f'padding:1px 6px;font-size:11px;margin-left:6px;">'
                f'{_ass_rot}{" · sem efeito automático" if _sem_efeito else ""}'
@@ -2129,6 +2166,11 @@ def _decidir_abono(linha, k, usuario_logado, aprovar):
     _o = ss.get(f"{k}_o") or ""
     if aprovar:
         ok, msg = _ab.aprovar(linha, usuario_logado, ss.get(f"{k}_i"), ss.get(f"{k}_f"), _o)
+        # Atestado aprovado muda a apuração do ponto (horas, holerite,
+        # ociosidade), que fica 5 min em cache: sem limpar, o gestor aprova e
+        # a tela segue mostrando a falta. Uma releitura da RHiD por aprovação.
+        if ok:
+            limpar_cache_ponto()
     elif not _o.strip():
         ok, msg = False, "Escreva o porquê — é o que a pessoa vai ler."
     else:
@@ -2676,6 +2718,86 @@ if __name__ == "__main__":
             _sys_ab.modules.pop("abonos", None)
         else:
             _sys_ab.modules["abonos"] = _ab_orig
+    # ══ ATESTADO APROVADO E FERIADO (dono, 30/11) — PELA CADEIA ═══════════
+    # O caso da Beatriz: trechos ociosos em 20/11 (feriado) e em 24-26/11
+    # (atestado), com batidas lançadas no ajuste, e as horas do atestado
+    # faltando porque a RHiD não abona. Outubro/2026 (12/10 é feriado), com
+    # a RHiD no formato de `get_registros_diarios` e a planilha de abonos
+    # no formato que `abonos.salvar` grava — `abonos.carregar` de verdade.
+    import abonos as _ab_at
+    _g_at = (_rhid.get_persons, _rhid.get_registros_diarios,
+             globals()["_rhid_nome_para_trello"], _ab_at._aba,
+             globals()["calcular_resumo_mes"], dict(MEMBROS))
+
+    def _rg_at(dia, bat, trab=0.0, abono=0.0):
+        cheio = len(bat) == 4
+        return {"data": date(2026, 10, dia), "batidas": bat,
+                "entrada": bat[0] if bat else None,
+                "saida_almoco": bat[1] if cheio else None,
+                "volta_almoco": bat[2] if cheio else None,
+                "saida": bat[3] if cheio else None, "minutos_atraso": 0.0,
+                "minutos_trabalhados": trab, "faltou": not bat,
+                "saldo_banco": 0.0, "minutos_abonados": abono}
+    _lanc = ["09:00", "13:30", "14:30", "18:00"]      # batida lançada no ajuste
+    _regs_at = [_rg_at(9, _lanc, 480.0),              # sexta: dia normal
+                _rg_at(12, _lanc, 480.0),             # feriado com batida
+                _rg_at(13, _lanc, 0.0),               # atestado, batida lançada
+                _rg_at(14, []),                       # atestado, sem batida
+                _rg_at(15, []),                       # atestado PENDENTE
+                _rg_at(16, _lanc, 0.0, abono=480.0)]  # a RHiD abonou o dia
+    _linhas_ab = [
+        {"data": f"2026-10-{d}", "data_fim": f"2026-10-{d}", "inicio": "09:00",
+         "fim": "10:00", "motivo": "atestado", "tipo": "parada", "user": "bia",
+         "status": st_, "assunto": "falta"}
+        for d, st_ in ((13, "aprovado"), (14, "aprovado"), (15, "pendente"))]
+
+    class _AbaAt:
+        def get_all_records(self):
+            return [dict(x) for x in _linhas_ab]
+    try:
+        MEMBROS.clear()
+        MEMBROS["bia"] = "Bia"
+        _rhid.get_persons = lambda: [{"id": 1, "name": "Bia"}]
+        _rhid.get_registros_diarios = lambda a, b, c: (_regs_at, {})
+        globals()["_rhid_nome_para_trello"] = lambda n: "bia"
+        _ab_at._aba = lambda: _AbaAt()
+        _ab_at.carregar.clear()       # `carregar` guarda 5 min (abonos.py:216)
+        globals()["calcular_resumo_mes"] = lambda a, m: {"bia": {
+            "total_horas_disp": 0.0, "dias_trabalhados": 0, "dias_ausentes": 0,
+            "qtd_atrasos": 0, "qtd_tolerancias": 0, "total_tolerancia_min": 0.0,
+            "total_saiu_cedo_min": 0.0, "atrasos_entrada": [],
+            "atrasos_almoco": [], "detalhes": []}}
+        limpar_cache_ponto()
+        _p_at = _pontualidade_rhid(2026, 10)[0]["bia"]
+        _dd_at = {d["data"]: d for d in _p_at["dias"]}
+        _jd = sorted(str(d) for d, _j in _p_at["janelas"])
+        ok("atestado: feriado e dia de atestado aprovado ficam fora das janelas",
+           # o 16 (abonado PELA RHiD) fica: ele sai na ociosidade, abaixo
+           _jd == ["2026-10-09", "2026-10-16"])
+        ok("atestado aprovado fecha a jornada: com batida lançada (0 trab) e sem batida",
+           _dd_at["2026-10-13"]["min_abono"] == 480.0
+           and _dd_at["2026-10-14"]["min_abono"] == 480.0
+           and _dd_at["2026-10-14"]["pendencia"] == "")
+        ok("atestado PENDENTE não abona nada — e o dia sem batida segue pendente",
+           _dd_at["2026-10-15"]["min_abono"] == 0.0
+           and _dd_at["2026-10-15"]["pendencia"] == "sem_batida")
+        ok("atestado: as horas do mês somam trabalho + abono, sem contar duas vezes",
+           _p_at["abono_total_min"] == 480.0 * 3
+           and _p_at["minutos_trabalhados"] == 480.0 * 2)
+        _o_at = get_ociosidade_mes(2026, 10, {}, {"bia": []})["bia"]
+        _dias_oc = sorted({str(b["data"]) for b in _o_at["buracos"]})
+        ok("ociosidade: só o dia normal tem trechos — nem feriado, nem atestado, "
+           "nem o dia que a RHiD abonou inteiro",
+           _dias_oc == ["2026-10-09"])
+    finally:
+        (_rhid.get_persons, _rhid.get_registros_diarios,
+         globals()["_rhid_nome_para_trello"], _ab_at._aba,
+         globals()["calcular_resumo_mes"], _m_at) = _g_at
+        MEMBROS.clear()
+        MEMBROS.update(_m_at)
+        limpar_cache_ponto()
+        _ab_at.carregar.clear()
+
     print("\nfalhas:", falhas)
     # O CODIGO DE SAIDA. Sem ele, quem le `returncode` ve este modulo como
     # aprovado SEMPRE — e o `checar_mutacao` le exatamente isso. Era assim

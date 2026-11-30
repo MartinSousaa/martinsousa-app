@@ -104,6 +104,16 @@ ASSUNTO_PADRAO = ASS_OCIOSIDADE
 #                 pessoa nao estava produzindo naquele intervalo)
 DESCONTA_OCIOSIDADE = {ASS_OCIOSIDADE}
 DESCONTA_PRAZO      = {ASS_OCIOSIDADE, ASS_PRAZO}
+#   falta      -> o DIA INTEIRO vira abonado (dono, 30/11: «se foi abonado não
+#                 deve ter horas [cobradas], senão sempre ficarão negativos»).
+#                 A RHiD recebe o atestado e não abona as horas; sem isto o
+#                 dia de atestado entrava como falta na meta de horas, como
+#                 ociosidade e como desconto no holerite. Efeito em
+#                 `relogio_ponto._pontualidade_rhid_intervalo`, que é por onde
+#                 o abono da RHiD já entrava — um ponto só para os quatro.
+ABONA_O_DIA         = {ASS_FALTA}
+# Assuntos que mudam algum número sozinhos, ao serem aprovados.
+TEM_EFEITO          = DESCONTA_PRAZO | ABONA_O_DIA
 
 
 def rotulo_assunto(chave):
@@ -445,6 +455,23 @@ def janelas_do_dia(dia, fuso, lista=None, username=None, assuntos=None):
     return fora
 
 
+def dia_abonado(dia, username, lista=None):
+    """O gestor aprovou falta com atestado para esta pessoa neste dia? Pura
+    quando recebe `lista`.
+
+    Só APROVADO, e só do dono do pedido — como em `janelas_do_dia`. O horário
+    do pedido não importa: o assunto é «dia inteiro»."""
+    u = str(username or "").strip().lower()
+    if not u:
+        return False
+    for a in (carregar() if lista is None else lista):
+        if (a["status"] == APROVADO and a.get("assunto") in ABONA_O_DIA
+                and a["user"].lower() == u
+                and a["data"] <= dia <= a["data_fim"]):
+            return True
+    return False
+
+
 def descontar(janelas, abonos):
     """Tira os trechos abonados de uma lista de janelas de trabalho.
 
@@ -536,6 +563,32 @@ if __name__ == "__main__":
        descontar(_jan, [(_h(12, 30), _h(19))]) == [(_h(8), _h(12))])
     ok("abono que não toca a janela não muda nada, e sem abono volta igual",
        descontar(_jan, [(_h(12), _h(13))]) == _jan and descontar(_jan, []) == _jan)
+
+    # ATESTADO APROVADO = DIA ABONADO (dono, 30/11). Lista no formato que
+    # `carregar` devolve; o caminho inteiro (RHiD → horas/ociosidade) é
+    # medido no auto-teste do relogio_ponto.
+    from datetime import date as _date_da, time as _time_da
+
+    def _ped(d, st_, ass, user="bia"):
+        return {"data": _date_da(2026, 10, d), "data_fim": _date_da(2026, 10, d),
+                "inicio": _time_da(9), "fim": _time_da(10), "user": user,
+                "status": st_, "assunto": ass}
+    _l_da = [_ped(13, APROVADO, ASS_FALTA), _ped(14, PENDENTE, ASS_FALTA),
+             _ped(15, APROVADO, ASS_OCIOSIDADE), _ped(16, APROVADO, ASS_FALTA, "gabi")]
+    ok("dia_abonado: só falta APROVADA, só do dono do pedido",
+       dia_abonado(_date_da(2026, 10, 13), "Bia", _l_da)
+       and not dia_abonado(_date_da(2026, 10, 14), "bia", _l_da)
+       and not dia_abonado(_date_da(2026, 10, 15), "bia", _l_da)
+       and not dia_abonado(_date_da(2026, 10, 16), "bia", _l_da)
+       and not dia_abonado(_date_da(2026, 10, 13), "", _l_da))
+    ok("TEM_EFEITO: falta passa a ter efeito; advertência e atraso continuam sem",
+       ASS_FALTA in TEM_EFEITO and ASS_OCIOSIDADE in TEM_EFEITO
+       and ASS_ADVERTENCIA not in TEM_EFEITO and ASS_ATRASO not in TEM_EFEITO)
+    ok("janelas_do_dia: a falta abona o DIA, não vira trecho de ociosidade",
+       janelas_do_dia(_date_da(2026, 10, 13), _fz, _l_da, username="bia",
+                      assuntos=DESCONTA_OCIOSIDADE) == []
+       and len(janelas_do_dia(_date_da(2026, 10, 15), _fz, _l_da, username="bia",
+                              assuntos=DESCONTA_OCIOSIDADE)) == 1)
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
