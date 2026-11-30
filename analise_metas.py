@@ -5237,7 +5237,7 @@ def _linha_pedido(a, _ab, gestor=False):
     # O assunto vem antes do motivo: e ele que diz o que a aprovacao vai fazer.
     _ass_rot = _ab.rotulo_assunto(a.get("assunto") or _ab.ASSUNTO_PADRAO)
     _ass_rot = _ass_rot.split(" — ")[0]
-    _sem_efeito = (a.get("assunto") or _ab.ASSUNTO_PADRAO) not in _ab.DESCONTA_PRAZO
+    _sem_efeito = (a.get("assunto") or _ab.ASSUNTO_PADRAO) not in _ab.TEM_EFEITO
     assunto = (f'<span style="background:var(--ms-metric-bd);border-radius:4px;'
                f'padding:1px 6px;font-size:11px;margin-left:6px;">'
                f'{_ass_rot}{" · sem efeito automático" if _sem_efeito else ""}'
@@ -5321,7 +5321,7 @@ def _secao_pedido_abatimento(username, nome, pode_pedir, cabecalho=True):
             format_func=_ab.rotulo_assunto, key=f"pab_as_{username}")
         # Tres assuntos ainda nao tem efeito automatico. Aprovar algo que nao
         # faz nada, sem avisar, e pior do que nao ter o campo.
-        if _ass not in _ab.DESCONTA_PRAZO:
+        if _ass not in _ab.TEM_EFEITO:
             st.caption(
                 "ℹ️ Este assunto fica **registrado para o gestor decidir**, mas "
                 "ainda não altera indicador sozinho — a correção é feita por "
