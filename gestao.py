@@ -347,6 +347,9 @@ SUBTELAS_OPERACIONAL = {
     "🗑️ Excluir anúncios ML": lambda u: _abrir_tela("excluir_anuncios_ml", u),
     # Dono, 12/11: nome na Shopee × SKU, ads e promoções das duas lojas.
     "🛍️ Shopee": lambda u: _abrir_tela("shopee_tela", u),
+    # Dono, 01/12: a BASE DE VENDAS preenchida pelas plataformas. Etapa 1:
+    # comparar com o que já foi digitado, sem gravar. Trava de dono na tela.
+    "🧾 Vendas → BASE": lambda u: _abrir_tela("vendas_base_tela", u),
 }
 
 
