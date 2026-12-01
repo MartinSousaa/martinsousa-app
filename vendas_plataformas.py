@@ -741,5 +741,5 @@ if __name__ == "__main__":
     ok("cadeia Bling: o pedido Shein vira linha Shein1",
        [l["plataforma"] for l in linhas_bling("lg", _lb["detalhes"], _canais)] == ["Shein1"])
 
-    print("FALHAS:", falhas)
+    print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

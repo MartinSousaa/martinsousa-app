@@ -241,5 +241,5 @@ if __name__ == "__main__":
     finally:
         globals()["st"], _cms.ler, _auth.eh_dono, _ld = _orig
         globals()["ler_dia"] = _ld
-    print("FALHAS:", falhas)
+    print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
