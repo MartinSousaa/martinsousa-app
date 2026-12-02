@@ -48,10 +48,18 @@ def _cab(txt):
     return " ".join(str(txt or "").strip().lower().split())
 
 
+MARCAS = ("s", "sim")      # 02/12: a planilha nova veio com «SIM» em 1.618
+NAO_MARCAS = ("", "n", "nao", "não")
+
+
 def marcado(valor):
-    """A marca do Renan: "s" ou "S", com ou sem espaço. Qualquer outra coisa
-    (branco, "n", "não", "?") NÃO exclui — na dúvida o anúncio fica."""
-    return str(valor if valor is not None else "").strip().lower() == "s"
+    """«s» ou «sim», maiúsculo ou minúsculo, com ou sem espaço. Qualquer outra
+    coisa (branco, "n", "não", "?") NÃO exclui — na dúvida o anúncio fica.
+
+    02/12: a lista de 19/11 usava «s»; a seguinte veio com «SIM», e o Studio
+    leu ZERO marcados sem dizer por quê. Por isso `marcados` agora avisa todo
+    valor que não é marca nem «não»."""
+    return str(valor if valor is not None else "").strip().lower() in MARCAS
 
 
 def marcados(linhas):
@@ -70,9 +78,13 @@ def marcados(linhas):
     i_x, i_c, i_i = cab.index("excluir?"), cab.index("conta"), cab.index("código")
     i_t = cab.index("título") if "título" in cab else None
     saida, avisos, vistos = [], [], set()
+    estranhos = {}
     for n, r in enumerate(linhas[1:], 2):
         r = list(r) + [None] * (len(cab) - len(r))
         if not marcado(r[i_x]):
+            v = str(r[i_x] if r[i_x] is not None else "").strip()
+            if v.lower() not in NAO_MARCAS:
+                estranhos[v] = estranhos.get(v, 0) + 1
             continue
         conta = str(r[i_c] or "").strip().lower()
         item = str(r[i_i] or "").strip().upper()
@@ -87,6 +99,11 @@ def marcados(linhas):
         vistos.add((conta, item))
         saida.append({"conta": conta, "item": item, "linha": n,
                       "titulo": str(r[i_t] or "") if i_t is not None else ""})
+    if estranhos:
+        avisos.append("a coluna EXCLUIR? tem valores que o Studio NÃO entende como marca "
+                      "e deixou ficar: " + ", ".join(f"«{v}» em {q}" for v, q in
+                                                     sorted(estranhos.items())[:8])
+                      + " — a marca é «s» ou «sim»")
     return saida, avisos
 
 
@@ -345,7 +362,8 @@ if __name__ == "__main__":
         (" s ", "ML2", "MLB333", "Cinzeiro"),
         (None, "ML4", "MLB444", "fica: em branco"),
         ("n", "ML4", "MLB555", "fica: n"),
-        ("sim", "ML4", "MLB556", "fica: sim não é a marca do Renan"),
+        ("SIM", "ML4", "MLB556", "sai: a marca da planilha de 02/12"),
+        ("talvez", "ML4", "MLB557", "fica, e vira aviso"),
         ("s", "ML9", "MLB666", "conta errada"),
         ("s", "ML4", "123", "código errado"),
         ("S", "ML3", "MLB111", "repetido"),
@@ -364,11 +382,15 @@ if __name__ == "__main__":
     # PELA CADEIA: bytes -> planilha_xlsx.abrir -> marcados
     itens, avisos = ler_planilha(buf.getvalue())
     ids = [(i["conta"], i["item"]) for i in itens]
-    ok("só sai o «s», maiúsculo, minúsculo ou com espaço",
-       ids == [("ml3", "MLB111"), ("ml1", "MLB222"), ("ml2", "MLB333"), ("ml4", "MLB777")])
-    ok("branco, «n» e «sim» ficam", not any(i in ("MLB444", "MLB555", "MLB556") for _c, i in ids))
+    ok("sai o «s» e o «SIM», maiúsculo, minúsculo ou com espaço",
+       ids == [("ml3", "MLB111"), ("ml1", "MLB222"), ("ml2", "MLB333"),
+               ("ml4", "MLB556"), ("ml4", "MLB777")])
+    ok("branco, «n» e valor estranho ficam",
+       not any(i in ("MLB444", "MLB555", "MLB557") for _c, i in ids))
     ok("conta e código inválidos viram aviso, não exclusão",
-       len(avisos) == 2 and "ML9" in avisos[0] and "123" in avisos[1])
+       len(avisos) == 3 and "ML9" in avisos[0] and "123" in avisos[1])
+    ok("valor que não é marca nem «não» vira aviso com a contagem (02/12: SIM lido como nada)",
+       "«talvez» em 1" in avisos[2] and "«n»" not in avisos[2])
     ok("o título com símbolo chega inteiro",
        itens[1]["titulo"] == "Álbum Pequeno Para Scrapbook (Cor Azul) + Fotos?")
     ok("a linha da planilha vai junto", itens[0]["linha"] == 2)

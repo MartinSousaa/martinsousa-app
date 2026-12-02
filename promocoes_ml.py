@@ -759,6 +759,10 @@ def pagina(usuario_logado=None):
             **agrupar(lidas), "quando": _pc.agora_br().strftime("%d/%m %H:%M")}
         st.session_state.pop("pml_desatualizado", None)
         st.session_state.pop("pml_cr_chave", None)
+    # Os 90 dias (dono, 02/12): não depende da leitura acima — rede só no
+    # clique do próprio botão.
+    import promocoes_historico as _ph
+    _ph.bloco(st)
     if not dados:
         st.caption("A leitura leva alguns segundos: são todas as páginas de anúncios de "
                    "todas as promoções das quatro contas.")

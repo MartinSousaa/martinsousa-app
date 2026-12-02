@@ -1,0 +1,405 @@
+"""promocoes_historico.py — os anúncios que estiveram em promoção nos últimos 90 dias.
+
+O PEDIDO (dono, 02/12)
+----------------------
+"Preciso de uma base dos últimos 90 dias de promoções, contendo ID do anúncio
+e o título dele" — para montar a lista do automático (`promo_regras`). A
+plataforma não dá esse relatório retroativo.
+
+O ML NÃO GUARDA O PASSADO DA PROMOÇÃO
+-------------------------------------
+A API lista o que está ativo (`promocoes_auto.py:5-6`). Então a planilha se
+monta de TRÊS fontes, e cada linha diz de qual veio:
+
+  1. VENDAS — `/orders/search` dos 90 dias: item vendido abaixo do preço cheio
+     (`unit_price` < `full_unit_price`) foi vendido com desconto. Cobre os 90
+     dias inteiros, mas só o anúncio que VENDEU.
+  2. ESTUDIO — a aba `promo_vistos`, que a rotina diária grava desde 28/10:
+     pega o anúncio que esteve em promoção e não vendeu.
+  3. ML — a promoção encerrada que o ML ainda devolver em
+     `/seller-promotions/users/{uid}` (status finished). Se ele não devolver
+     nenhuma, a aba «Leitura» diz zero, e não silêncio.
+
+ASSERTIVIDADE: o que não foi medido aparece na aba «Leitura» — pedidos lidos
+contra o total que o ML anunciou, item de pedido SEM preço cheio (o campo não
+veio, e não "sem desconto"), conta não lida. Desconto abaixo de 1% não conta:
+é arredondamento, não promoção.
+
+Rede só no clique; as threads só fazem rede e não tocam session_state.
+"""
+
+from datetime import datetime, timedelta
+
+DIAS = 90
+SEMANA = 7              # janela da busca de pedidos (evita offset longo)
+PAGINAS_POR_JANELA = 40        # 2.000 pedidos por semana por conta; passou, a Leitura DIZ
+POR_PAGINA = 50
+DESCONTO_MINIMO = 1.0   # % — abaixo disso é arredondamento
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fuso():
+    import placar_core as _pc
+    return _pc.FUSO
+
+
+def _dia_br(iso):
+    try:
+        return datetime.fromisoformat(str(iso)).astimezone(_fuso()).date().isoformat()
+    except (TypeError, ValueError):
+        return str(iso or "")[:10]
+
+
+# ── Puras ─────────────────────────────────────────────────────────────────────
+def itens_com_desconto(conta, pedidos):
+    """(linhas, sem_preco_cheio). Uma linha por item vendido com desconto. Pura."""
+    linhas, sem = [], 0
+    for p in pedidos or []:
+        for it in p.get("order_items") or []:
+            cheio, pago = _f(it.get("full_unit_price")), _f(it.get("unit_price"))
+            if cheio is None or pago is None:
+                sem += 1
+                continue
+            if cheio <= 0 or pago >= cheio:
+                continue
+            pct = round((cheio - pago) / cheio * 100, 1)
+            if pct < DESCONTO_MINIMO:
+                continue
+            item = it.get("item") or {}
+            linhas.append({
+                "conta": conta, "item": str(item.get("id") or ""),
+                "titulo": item.get("title") or "", "data": _dia_br(p.get("date_created")),
+                "pedido": str(p.get("pack_id") or p.get("id") or ""),
+                "situacao": p.get("status") or "", "quantidade": it.get("quantity"),
+                "preco_cheio": cheio, "preco_pago": pago, "desconto_pct": pct})
+    return linhas, sem
+
+
+def janelas(hoje, dias=DIAS, passo=SEMANA):
+    """[(início, fim)] em datetime com fuso, cobrindo `dias` até ontem. Pura."""
+    fz = _fuso()
+    ini = datetime(hoje.year, hoje.month, hoje.day, tzinfo=fz) - timedelta(days=dias)
+    fim_total = datetime(hoje.year, hoje.month, hoje.day, tzinfo=fz)
+    saida = []
+    while ini < fim_total:
+        fim = min(ini + timedelta(days=passo), fim_total)
+        saida.append((ini, fim - timedelta(milliseconds=1)))
+        ini = fim
+    return saida
+
+
+def do_estudio(vistos, desde):
+    """Linhas da aba `promo_vistos` vistas a partir de `desde` (AAAA-MM-DD). Pura."""
+    out = []
+    for v in (vistos or {}).values():
+        visto = str(v.get("visto_em") or "")[:10]
+        if visto and visto >= desde:
+            out.append({"conta": str(v.get("conta") or ""), "item": str(v.get("item") or ""),
+                        "titulo": v.get("titulo") or "", "promocao": v.get("promocao") or "",
+                        "tipo": v.get("tipo") or "", "visto_em": visto,
+                        "saiu_em": str(v.get("saiu_em") or "")[:10]})
+    return out
+
+
+def consolidar(vendas, estudio, ml):
+    """Uma linha por conta+anúncio, com as fontes que o viram. Pura."""
+    por = {}
+
+    def _pega(conta, item, titulo):
+        r = por.setdefault((conta, item), {
+            "Conta": conta.upper(), "ID do anúncio": item, "Título": "",
+            "Fontes": set(), "Vendas com desconto": 0, "Maior desconto %": None,
+            "Primeira data": "", "Última data": "", "Promoções": set()})
+        if titulo and not r["Título"]:
+            r["Título"] = titulo
+        return r
+
+    def _datas(r, d):
+        if d:
+            r["Primeira data"] = min(filter(None, [r["Primeira data"], d]))
+            r["Última data"] = max(r["Última data"], d)
+
+    for v in vendas:
+        r = _pega(v["conta"], v["item"], v["titulo"])
+        r["Fontes"].add("vendas")
+        r["Vendas com desconto"] += 1
+        r["Maior desconto %"] = max(r["Maior desconto %"] or 0, v["desconto_pct"])
+        _datas(r, v["data"])
+    for e in estudio:
+        r = _pega(e["conta"], e["item"], e["titulo"])
+        r["Fontes"].add("Studio")
+        if e["promocao"]:
+            r["Promoções"].add(e["promocao"])
+        _datas(r, e["visto_em"])
+    for m in ml:
+        r = _pega(m["conta"], m["item"], m.get("titulo", ""))
+        r["Fontes"].add("ML")
+        if m.get("promocao"):
+            r["Promoções"].add(m["promocao"])
+        _datas(r, m.get("fim", ""))
+    saida = []
+    for r in por.values():
+        r["Fontes"] = ", ".join(sorted(r["Fontes"]))
+        r["Promoções"] = "; ".join(sorted(r["Promoções"]))
+        saida.append(r)
+    saida.sort(key=lambda r: (r["Título"].lower(), r["Conta"], r["ID do anúncio"]))
+    return saida
+
+
+# ── Rede (roda em thread) ─────────────────────────────────────────────────────
+def ler_vendas(conta, tok, uid, hoje, req):
+    """{"linhas", "lidos", "anunciados", "sem_preco_cheio", "avisos"} de UMA conta."""
+    linhas, lidos, anunciados, sem, avisos = [], 0, 0, 0, []
+    for ini, fim in janelas(hoje):
+        pedidos, total = [], 0
+        for pagina in range(PAGINAS_POR_JANELA):
+            corpo, erro = req("GET", conta, tok, "/orders/search", {
+                "seller": uid,
+                "order.date_created.from": ini.isoformat(timespec="milliseconds"),
+                "order.date_created.to": fim.isoformat(timespec="milliseconds"),
+                "limit": POR_PAGINA, "offset": pagina * POR_PAGINA, "sort": "date_asc"})
+            if erro:
+                avisos.append(f"pedidos de {ini:%d/%m} a {fim:%d/%m}: parou em "
+                              f"{len(pedidos)} — {erro}")
+                break
+            lote = (corpo or {}).get("results") or []
+            pedidos.extend(lote)
+            total = int(((corpo or {}).get("paging") or {}).get("total") or 0)
+            if not lote or len(pedidos) >= total:
+                break
+        else:
+            avisos.append(f"pedidos de {ini:%d/%m} a {fim:%d/%m}: cortado em "
+                          f"{len(pedidos)} de {total}")
+        lidos += len(pedidos)
+        anunciados += max(total, len(pedidos))
+        l, s = itens_com_desconto(conta, pedidos)
+        linhas += l
+        sem += s
+    return {"linhas": linhas, "lidos": lidos, "anunciados": anunciados,
+            "sem_preco_cheio": sem, "avisos": avisos}
+
+
+def ler_finalizadas_ml(conta, tok, uid, desde, req):
+    """(linhas, avisos, quantas): as promoções encerradas que o ML ainda lista."""
+    resp, erro = req("GET", conta, tok, f"/seller-promotions/users/{uid}",
+                     {"app_version": "v2"})
+    if erro:
+        return [], [f"promoções: {erro}"], 0
+    promos = resp.get("results") if isinstance(resp, dict) else resp
+    fins = [p for p in promos or [] if isinstance(p, dict) and p.get("id")
+            and p.get("status") == "finished"
+            and str(p.get("finish_date") or "9999")[:10] >= desde]
+    linhas, avisos = [], []
+    for p in fins:
+        nome = p.get("name") or p.get("type") or p["id"]
+        depois = None
+        for _ in range(PAGINAS_POR_JANELA):
+            params = {"promotion_type": p.get("type", ""), "app_version": "v2",
+                      "limit": POR_PAGINA, **({"search_after": depois} if depois else {})}
+            r, e = req("GET", conta, tok, f"/seller-promotions/promotions/{p['id']}/items",
+                       params)
+            if e:
+                avisos.append(f"{nome}: itens não lidos — {e}")
+                break
+            r = r if isinstance(r, dict) else {}
+            for it in r.get("results") or []:
+                if isinstance(it, dict) and it.get("id"):
+                    linhas.append({"conta": conta, "item": str(it["id"]), "promocao": nome,
+                                   "fim": str(p.get("finish_date") or "")[:10]})
+            pag = r.get("paging") if isinstance(r.get("paging"), dict) else {}
+            depois = pag.get("searchAfter") or pag.get("search_after")
+            if not depois or not r.get("results"):
+                break
+    return linhas, avisos, len(fins)
+
+
+def ler_tudo(hoje, vistos, contas=None, req=None):
+    """As quatro contas em paralelo. Token e user_id buscados AQUI (thread da tela)."""
+    from concurrent.futures import ThreadPoolExecutor
+    import ml_api as _ml
+    req = req or _ml.requisitar
+    desde = (hoje - timedelta(days=DIAS)).isoformat()
+    leitura, prontas, vendas, ml = [], {}, [], []
+    for c in (contas or _ml.CONTAS):
+        uid = str((_ml._ler_da_planilha(c) or {}).get("user_id", "")).strip()
+        tok, erro = _ml.token(c) if uid else ("", "ainda não foi autorizada")
+        if erro:
+            leitura.append({"Conta": c.upper(), "O quê": "conta", "Resultado": f"NÃO LIDA — {erro}"})
+        else:
+            prontas[c] = (tok, uid)
+
+    def _uma(c):
+        tok, uid = prontas[c]
+        return c, ler_vendas(c, tok, uid, hoje, req), ler_finalizadas_ml(c, tok, uid, desde, req)
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for c, v, (fl, fav, nfin) in ex.map(_uma, list(prontas)):
+            vendas += v["linhas"]
+            ml += fl
+            leitura += [
+                {"Conta": c.upper(), "O quê": "pedidos lidos",
+                 "Resultado": f"{v['lidos']} de {v['anunciados']} que o ML anunciou"},
+                {"Conta": c.upper(), "O quê": "itens vendidos com desconto",
+                 "Resultado": str(len(v["linhas"]))},
+                {"Conta": c.upper(), "O quê": "itens SEM preço cheio (não medidos)",
+                 "Resultado": str(v["sem_preco_cheio"])},
+                {"Conta": c.upper(), "O quê": "promoções encerradas que o ML ainda lista",
+                 "Resultado": f"{nfin} ({len(fl)} anúncio(s))"}]
+            leitura += [{"Conta": c.upper(), "O quê": "AVISO", "Resultado": a}
+                        for a in v["avisos"] + fav]
+    estudio = do_estudio(vistos, desde)
+    leitura.append({"Conta": "—", "O quê": "anúncios na memória do Studio (promo_vistos)",
+                    "Resultado": str(len(estudio))})
+    # Nome que só a venda ou a memória deram completa o da promoção do ML.
+    nomes = {(v["conta"], v["item"]): v["titulo"] for v in vendas + estudio if v["titulo"]}
+    for m in ml:
+        m["titulo"] = nomes.get((m["conta"], m["item"]), "")
+    return {"resumo": consolidar(vendas, estudio, ml), "vendas": vendas,
+            "leitura": leitura, "desde": desde, "ate": (hoje - timedelta(days=1)).isoformat()}
+
+
+def planilha(res):
+    """Os bytes do .xlsx: Resumo por anúncio, Vendas com desconto, Leitura."""
+    import io
+    import pandas as pd
+    b = io.BytesIO()
+    with pd.ExcelWriter(b, engine="openpyxl") as w:
+        pd.DataFrame(res["resumo"], columns=[
+            "Conta", "ID do anúncio", "Título", "Fontes", "Vendas com desconto",
+            "Maior desconto %", "Primeira data", "Última data", "Promoções"]
+        ).to_excel(w, sheet_name="Resumo por anúncio", index=False)
+        pd.DataFrame(res["vendas"], columns=[
+            "conta", "item", "titulo", "data", "pedido", "situacao", "quantidade",
+            "preco_cheio", "preco_pago", "desconto_pct"]
+        ).to_excel(w, sheet_name="Vendas com desconto", index=False)
+        pd.DataFrame(res["leitura"], columns=["Conta", "O quê", "Resultado"]
+                     ).to_excel(w, sheet_name="Leitura", index=False)
+    return b.getvalue()
+
+
+def bloco(st):
+    """O expander na tela 🏷️ Promoções ML. Rede só no clique."""
+    import placar_core as _pc
+    with st.expander("📜 Promoções dos últimos 90 dias — baixar planilha"):
+        st.caption("O ML não guarda promoção encerrada. A planilha junta: vendas com "
+                   "desconto dos 90 dias, a memória do Studio (desde 28/10) e as encerradas "
+                   "que o ML ainda lista. A aba «Leitura» diz o que foi e o que não foi lido.")
+        if st.button("📜 Montar a planilha (1 a 3 minutos)", key="pml_hist_ler"):
+            with st.spinner("Lendo 90 dias de pedidos das 4 contas…"):
+                import promocoes_auto as _pa
+                res = ler_tudo(_pc.agora_br().date(), _pa.carregar_vistos())
+            st.session_state["pml_hist"] = {"xlsx": planilha(res), "n": len(res["resumo"]),
+                                            "desde": res["desde"], "ate": res["ate"],
+                                            "avisos": [l for l in res["leitura"]
+                                                       if l["O quê"] in ("AVISO", "conta")]}
+        h = st.session_state.get("pml_hist")
+        if not h:
+            return
+        for a in h["avisos"]:
+            st.warning(f"{a['Conta']}: {a['Resultado']}")
+        st.download_button(f"⬇️ Baixar ({h['n']} anúncios, {h['desde']} a {h['ate']})",
+                           h["xlsx"], file_name=f"promocoes_90_dias_{h['ate']}.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument."
+                                "spreadsheetml.sheet", key="pml_hist_baixar")
+
+
+# ── Conferência ──────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    import sys
+    from datetime import date
+    falhas = 0
+
+    def ok(nome, cond):
+        global falhas
+        falhas += not cond
+        print(("ok    " if cond else "FALHA ") + nome)
+
+    _ped = {"id": 1, "pack_id": None, "status": "paid",
+            "date_created": "2026-11-04T23:30:00.000-04:00",
+            "order_items": [
+                {"item": {"id": "MLB1", "title": "Porta 2 Relógio + Jóias (Kit)"},
+                 "quantity": 1, "unit_price": 89.9, "full_unit_price": 99.9},
+                {"item": {"id": "MLB2", "title": "Sem desconto"},
+                 "quantity": 1, "unit_price": 50.0, "full_unit_price": 50.0},
+                {"item": {"id": "MLB3", "title": "Centavo"},
+                 "quantity": 1, "unit_price": 99.5, "full_unit_price": 99.9},
+                {"item": {"id": "MLB4", "title": "Sem campo"},
+                 "quantity": 1, "unit_price": 10.0}]}
+    _l, _s = itens_com_desconto("ml1", [_ped])
+    ok("desconto: só o item vendido abaixo do cheio", [x["item"] for x in _l] == ["MLB1"])
+    ok("desconto: % certo (89,90 de 99,90 = 10%)", _l[0]["desconto_pct"] == 10.0)
+    ok("desconto: abaixo de 1% é arredondamento, fica fora",
+       all(x["item"] != "MLB3" for x in _l))
+    ok("item sem preço cheio é contado como NÃO MEDIDO, não como sem desconto", _s == 1)
+    ok("23h30 de Manaus é o dia seguinte em Brasília", _l[0]["data"] == "2026-11-05")
+
+    _j = janelas(date(2026, 12, 2))
+    ok("janelas cobrem 90 dias sem buraco nem sobra",
+       _j[0][0].date() == date(2026, 9, 3) and _j[-1][1].date() == date(2026, 12, 1)
+       and all((_j[i + 1][0] - _j[i][1]).total_seconds() < 0.01 for i in range(len(_j) - 1)))
+
+    # CADEIA: ler_tudo -> ler_vendas/ler_finalizadas_ml -> consolidar -> planilha,
+    # com a rede trocada e o resto (contas, token, fuso) de verdade onde dá.
+    import ml_api as _mlr
+    _o = (_mlr._ler_da_planilha, _mlr.token)
+    _mlr._ler_da_planilha = lambda c: {"user_id": "55"} if c != "ml4" else {}
+    _mlr.token = lambda c: ("tok", "")
+    _chamadas = []
+
+    def _req(metodo, conta, tok, caminho, params=None, corpo=None):
+        _chamadas.append((conta, caminho))
+        if caminho == "/orders/search":
+            if conta == "ml1" and params["order.date_created.from"].startswith("2026-11-0"):
+                return {"results": [_ped], "paging": {"total": 1}}, ""
+            if conta == "ml2":
+                return None, "500 Internal"
+            return {"results": [], "paging": {"total": 0}}, ""
+        if caminho.startswith("/seller-promotions/users/"):
+            return {"results": [{"id": "P-OLD", "type": "DEAL", "status": "finished",
+                                 "name": "Black (velha)", "finish_date": "2026-11-30T00:00:00"},
+                                {"id": "P-ANTIGA", "type": "DEAL", "status": "finished",
+                                 "finish_date": "2026-01-01T00:00:00"},
+                                {"id": "P-NOVA", "type": "DEAL", "status": "started"}]}, ""
+        if "/P-OLD/items" in caminho:
+            return {"results": [{"id": "MLB1"}, {"id": "MLB9"}], "paging": {}}, ""
+        return None, "inesperado"
+
+    _vis = {"ml3|MLB7": {"conta": "ml3", "item": "MLB7", "titulo": "Caneca ( ? * )",
+                         "promocao": "Desconto 10%", "visto_em": "2026-11-20", "saiu_em": ""},
+            "ml3|MLB8": {"conta": "ml3", "item": "MLB8", "titulo": "Velha",
+                         "visto_em": "2026-08-01"}}
+    try:
+        _r = ler_tudo(date(2026, 12, 2), _vis, req=_req)
+    finally:
+        _mlr._ler_da_planilha, _mlr.token = _o
+    _ids = {(x["Conta"], x["ID do anúncio"]): x for x in _r["resumo"]}
+    ok("cadeia: venda com desconto entra com título", _ids[("ML1", "MLB1")]["Título"]
+       == "Porta 2 Relógio + Jóias (Kit)")
+    ok("cadeia: anúncio visto nas duas fontes vira UMA linha com as duas",
+       _ids[("ML1", "MLB1")]["Fontes"] == "ML, vendas")
+    ok("cadeia: memória do Studio entra (nome com símbolo intacto)",
+       _ids[("ML3", "MLB7")]["Título"] == "Caneca ( ? * )")
+    ok("cadeia: memória de antes dos 90 dias fica fora", ("ML3", "MLB8") not in _ids)
+    ok("cadeia: encerrada antiga e promoção ativa não entram",
+       not any("P-ANTIGA" in c or "P-NOVA" in c for _c, c in _chamadas))
+    ok("cadeia: conta sem autorização aparece como NÃO LIDA",
+       any(l["Conta"] == "ML4" and "NÃO LIDA" in l["Resultado"] for l in _r["leitura"]))
+    ok("cadeia: erro da API vira AVISO, não zero calado",
+       any(l["Conta"] == "ML2" and l["O quê"] == "AVISO" for l in _r["leitura"]))
+    ok("cadeia: item sem preço cheio aparece na Leitura",
+       any(l["Conta"] == "ML1" and "SEM preço cheio" in l["O quê"] and l["Resultado"] == "1"
+           for l in _r["leitura"]))
+    import io
+    import pandas as pd
+    _x = pd.read_excel(io.BytesIO(planilha(_r)), sheet_name=None)
+    ok("planilha: três abas, resumo com ID e título",
+       list(_x) == ["Resumo por anúncio", "Vendas com desconto", "Leitura"]
+       and {"ID do anúncio", "Título"} <= set(_x["Resumo por anúncio"].columns))
+    print("\nfalhas:", falhas)
+    sys.exit(1 if falhas else 0)
