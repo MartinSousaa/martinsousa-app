@@ -42,7 +42,10 @@ ABA_ESTADO = "promo_auto_estado"
 COLUNAS_REGRAS = ["titulo", "pct_maximo", "recriar_pct", "recriar_dias",
                   "estoque_relampago", "ativo"]
 COLUNAS_VISTOS = ["chave", "conta", "item", "titulo", "promocao", "tipo", "fim",
-                  "situacao", "visto_em", "saiu_em"]
+                  "situacao", "visto_em", "saiu_em",
+                  # 04/12 (dono): o % de cada anúncio. O ML não guarda promoção
+                  # encerrada; se o Studio não anota o %, ele some com ela.
+                  "preco_cheio", "preco_promocao", "desconto_pct", "maior_desconto_pct"]
 COLUNAS_LOG = ["quando", "modo", "acao", "conta", "item", "titulo", "promocao",
                "pct", "pct_efetivo", "resultado"]
 HORA_DA_RODADA = 8          # a primeira passada da rotina depois das 8h
@@ -169,6 +172,30 @@ def decidir_recriacoes(anuncios_por_titulo, ativos_do_vendedor, regras, hoje):
     return saida
 
 
+def _desconto(o):
+    """(preço cheio, preço na promoção, %) desta oferta — a MESMA conta da aba
+    Em andamento (`promocoes_ml._aba_andamento`). Sem preço: ("", "", "")."""
+    import promocoes_ml as _pm
+    cheio = _pm.preco_hoje(o)
+    try:
+        promo = float(o.get("price") or 0)
+    except (TypeError, ValueError):
+        promo = 0.0
+    if not (cheio and 0 < promo < cheio):
+        return "", "", ""
+    return cheio, promo, _pm.pct_de(cheio, promo)
+
+
+def _maior(*vs):
+    nums = []
+    for v in vs:
+        try:
+            nums.append(float(v))
+        except (TypeError, ValueError):
+            pass
+    return max(nums) if nums else ""
+
+
 def atualizar_vistos(antes, andamento, hoje_txt):
     """O retrato novo de quem está em promoção. Pura.
 
@@ -181,10 +208,16 @@ def atualizar_vistos(antes, andamento, hoje_txt):
     for o in andamento:
         k = f"{o['conta']}|{o['item']}"
         agora.add(k)
+        cheio, promo, pct = _desconto(o)
+        velho = (antes or {}).get(k) or {}
+        if k in novo and novo[k].get("visto_em") == hoje_txt:
+            velho = novo[k]          # o mesmo anúncio em duas promoções hoje
         novo[k] = {"chave": k, "conta": o["conta"], "item": o["item"],
                    "titulo": o.get("titulo", ""), "promocao": o.get("nome", ""),
                    "tipo": o.get("tipo", ""), "fim": str(o.get("fim", ""))[:10],
-                   "situacao": "em promoção", "visto_em": hoje_txt, "saiu_em": ""}
+                   "situacao": "em promoção", "visto_em": hoje_txt, "saiu_em": "",
+                   "preco_cheio": cheio, "preco_promocao": promo, "desconto_pct": pct,
+                   "maior_desconto_pct": _maior(pct, velho.get("maior_desconto_pct"))}
     for k, v in novo.items():
         if k not in agora and v.get("situacao") == "em promoção":
             v["situacao"], v["saiu_em"] = "saiu", hoje_txt
@@ -238,9 +271,13 @@ def carregar_vistos():
 
 def _gravar_vistos(vistos):
     a = _aba(ABA_VISTOS, COLUNAS_VISTOS)
+    linhas = [COLUNAS_VISTOS] + [[str(v.get(c, "")) for c in COLUNAS_VISTOS]
+                                 for v in vistos.values()]
     a.clear()
-    a.update([COLUNAS_VISTOS] + [[str(v.get(c, "")) for c in COLUNAS_VISTOS]
-                                 for v in vistos.values()], value_input_option="RAW")
+    # 04/12: a aba nasceu com 10 colunas e agora são 14 — o tamanho acompanha
+    # o que vai ser escrito, em vez de confiar que a planilha cresce sozinha.
+    a.resize(rows=len(linhas), cols=len(COLUNAS_VISTOS))
+    a.update(linhas, value_input_option="RAW")
 
 
 def carregar_log(n=200):
@@ -319,7 +356,9 @@ def rodar(agora, simular=False, log=print, forcar=False):
                         andamento.append({"conta": conta, "item": it, "titulo": rg["titulo"],
                                           "nome": _pm.NOMES["PRICE_DISCOUNT"],
                                           "tipo": "PRICE_DISCOUNT",
-                                          "fim": p.get("finish_date", "")})
+                                          "fim": p.get("finish_date", ""),
+                                          "price": p.get("price"),
+                                          "original_price": p.get("original_price")})
 
     vistos = atualizar_vistos(carregar_vistos(), andamento, hoje_txt)
     if not simular:
@@ -449,6 +488,59 @@ if __name__ == "__main__":
     _v4 = atualizar_vistos(_v3, [{"conta": "ml1", "item": "A", "titulo": "T", "nome": "Black",
                                   "tipo": "DEAL", "fim": ""}], "2026-10-30")
     ok("finalizada: voltou para promoção, sai da lista", finalizadas(_v4) == [])
+
+    # O % NA MEMÓRIA (04/12). A entrada vem da CADEIA: a resposta do ML na
+    # forma real (`promocoes_ml`, amostra da ML1) passa por `agrupar`, como na
+    # rodada — não um dicionário escrito à mão com o campo que eu espero.
+    def _req_ml(metodo, conta, tok, caminho, params):
+        return ({"results": [{"id": "MLB9", "status": "started", "price": 90.0,
+                              "original_price": 120.0}], "paging": {"total": 1}}, "")
+    _of, _av = _pm.ofertas_da_promocao("ml1", "T", {"id": "P-MLB1", "type": "DEAL",
+                                                    "name": "Black Friday 2026",
+                                                    "finish_date": "2026-11-30T03:00:00Z"},
+                                       _req_ml)
+    _lidas_m = {"ml1": {"ofertas": _of, "titulos": {"MLB9": {"title": "Globo De Neve"}}}}
+    _and = _pm.agrupar(_lidas_m)["andamento"]
+    _m1 = atualizar_vistos({}, _and, "2026-12-04")
+    _l1 = _m1.get("ml1|MLB9") or {}
+    ok("memória: grava preço cheio, preço na promoção e o % (o mesmo da aba Em andamento)",
+       _l1.get("preco_cheio") == 120.0 and _l1.get("preco_promocao") == 90.0
+       and _l1.get("desconto_pct") == 25.0 and _l1.get("maior_desconto_pct") == 25.0)
+    _and2 = [dict(_and[0], price=108.0)]
+    _m2 = atualizar_vistos(_m1, _and2, "2026-12-05")
+    ok("memória: o % do dia muda e o maior % fica",
+       _m2["ml1|MLB9"]["desconto_pct"] == 10.0 and _m2["ml1|MLB9"]["maior_desconto_pct"] == 25.0)
+    _m3 = atualizar_vistos(_m2, [], "2026-12-06")
+    ok("memória: saiu da promoção e o % fica guardado",
+       _m3["ml1|MLB9"]["situacao"] == "saiu" and _m3["ml1|MLB9"]["maior_desconto_pct"] == 25.0)
+    _m4 = atualizar_vistos({}, [dict(_and[0], price=0)], "2026-12-04")
+    ok("memória: sem preço de promoção, o % fica vazio (não 0, não 100)",
+       _m4["ml1|MLB9"]["desconto_pct"] == "")
+    class _AbaDe10:                       # a aba real nasceu com 10 colunas
+        def __init__(self):
+            self.cols, self.rows, self.escrito = 10, 200, None
+        def clear(self):
+            pass
+        def resize(self, rows=None, cols=None):
+            self.rows, self.cols = rows or self.rows, cols or self.cols
+        def update(self, linhas, value_input_option=None):
+            if max(len(l) for l in linhas) > self.cols:
+                raise RuntimeError("exceeds grid limits")
+            self.escrito = linhas
+    _a10 = _AbaDe10()
+    _g_aba = globals()["_aba"]
+    globals()["_aba"] = lambda nome, colunas: _a10
+    try:
+        _gravar_vistos(_m1)
+        ok("memória: grava as 14 colunas numa aba que nasceu com 10",
+           _a10.escrito and _a10.escrito[0] == COLUNAS_VISTOS
+           and _a10.escrito[1][COLUNAS_VISTOS.index("desconto_pct")] == "25.0")
+    except Exception as e:
+        ok(f"memória: grava as 14 colunas numa aba que nasceu com 10 ({e})", False)
+    finally:
+        globals()["_aba"] = _g_aba
+    ok("memória: as colunas novas vão para a planilha",
+       {"preco_cheio", "preco_promocao", "desconto_pct", "maior_desconto_pct"} <= set(COLUNAS_VISTOS))
 
     _F = __import__("placar_core").FUSO
     ok("uma rodada por dia, depois das 8h",
