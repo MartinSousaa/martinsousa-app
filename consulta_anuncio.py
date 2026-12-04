@@ -69,6 +69,14 @@ def lista_dos_bytes(dados):
     return itens, ""
 
 
+def lista_completa(lista):
+    """As linhas da tabela «ver a lista completa», em ordem de título. Pura."""
+    return [{"Título do anúncio excluído": i["titulo"], "Conta": i["conta"].upper(),
+             "Código": i["item"]}
+            for i in sorted(lista, key=lambda i: (normalizar(i.get("titulo")),
+                                                  i.get("conta", ""), i.get("item", "")))]
+
+
 def veredito(lista, erro, texto):
     """("bloqueado" | "liberado" | "sem_lista" | "vazio", achados)."""
     if not normalizar(texto):
@@ -240,6 +248,33 @@ def pagina(usuario_logado=None):
                               placeholder="ex.: globo", label_visibility="collapsed")
         c2.form_submit_button("Buscar", type="primary", use_container_width=True)
 
+    _resultado(lista, erro, texto)
+    _lista_completa_na_tela(lista, erro)
+
+
+def _alternar_lista():
+    st.session_state["cons_anuncio_ver_tudo"] = not st.session_state.get("cons_anuncio_ver_tudo")
+
+
+def _lista_completa_na_tela(lista, erro):
+    """O botão DESTACADO para olhar um a um (dono, 04/12): a palavra-chave pode
+    não bater com o título, e o olho acha o que a busca não acha. Para todos,
+    não só para o gestor, e com ou sem busca digitada."""
+    if erro or not lista:
+        return
+    aberto = bool(st.session_state.get("cons_anuncio_ver_tudo"))
+    st.button("🔼 Esconder a lista completa" if aberto else
+              f"📋 VER A LISTA COMPLETA DOS {len(lista)} ANÚNCIOS EXCLUÍDOS",
+              key="cons_anuncio_ver_tudo_bt", type="primary", use_container_width=True,
+              on_click=_alternar_lista)
+    if aberto:
+        st.caption("Em ordem alfabética. A lupa no canto da tabela procura dentro dela; "
+                   "clicar no nome da coluna reordena.")
+        st.dataframe(lista_completa(lista), hide_index=True, use_container_width=True,
+                     height=520)
+
+
+def _resultado(lista, erro, texto):
     if not normalizar(texto):
         return
     estado, achados = veredito(lista, erro, texto)
@@ -399,11 +434,54 @@ if __name__ == "__main__":
 
     # A tela, pelo duplo do Streamlit: o caminho sem_lista não mostra ✅.
     import inspect
-    src = inspect.getsource(pagina)
+    src = inspect.getsource(_resultado)     # 04/12: o veredito mora aqui
     ok("a tela só mostra «Liberado» no ramo liberado",
        src.index('estado == "sem_lista"') < src.index("Liberado para ser espelhado"))
     ok("busca do texto é `in`, nunca regex", "re." not in inspect.getsource(buscar)
        and "contains" not in inspect.getsource(buscar))
+
+    # A LISTA COMPLETA (dono, 04/12): botão destacado, para todos, com ou sem
+    # busca — e a tabela traz TODOS, em ordem de título. A entrada é a lista
+    # lida da planilha na forma real (acima), não uma lista escrita aqui.
+    _lc = lista_completa(lista)
+    ok("lista completa: todos os itens, em ordem de título",
+       len(_lc) == len(lista) and [r["Título do anúncio excluído"] for r in _lc]
+       == sorted([i["titulo"] for i in lista], key=normalizar))
+    ok("lista completa: conta em maiúscula e código", all(
+       r["Conta"] == r["Conta"].upper() and r["Código"] for r in _lc))
+    _src = inspect.getsource(pagina)
+    _ult = [l.strip() for l in _src.splitlines() if l.strip()][-1]
+    ok("o botão é chamado no fim da página, fora do ramo do gestor e da busca",
+       _ult == "_lista_completa_na_tela(lista, erro)")
+    try:
+        from streamlit.testing.v1 import AppTest
+        import json as _json
+        _script = (
+            "import sys, types, json\n"
+            f"sys.path.insert(0, {repr(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))})\n"
+            "sys.modules['auth'] = types.SimpleNamespace(eh_gestor=lambda u: False)\n"
+            "import consulta_anuncio as ca\n"
+            f"_l = json.loads({repr(_json.dumps(lista))})\n"
+            "ca.lista_de_exclusoes = lambda: (_l, '', 'q', 'quem')\n"
+            "ca.pagina('colaborador')\n")
+        _at = AppTest.from_string(_script, default_timeout=30).run()
+        _bts = [b for b in _at.button if b.key == "cons_anuncio_ver_tudo_bt"]
+        ok("tela real, sem busca, colaborador: o botão aparece, destacado, com o total",
+           len(_bts) == 1 and f"DOS {len(lista)} " in _bts[0].label
+           and _bts[0].proto.type == "primary" and not _at.exception)
+        _bts[0].click().run()
+        _dfs = _at.dataframe
+        ok("clicou: a tabela abre com todos os itens",
+           len(_dfs) == 1 and len(_dfs[0].value) == len(lista) and not _at.exception)
+        _at.button(key="cons_anuncio_ver_tudo_bt").click().run()
+        ok("clicou de novo: a tabela fecha", len(_at.dataframe) == 0)
+        _script_vazio = _script.replace("(_l, '', 'q', 'quem')",
+                                        "([], 'a lista ainda não foi enviada', '', '')")
+        _at2 = AppTest.from_string(_script_vazio, default_timeout=30).run()
+        ok("sem lista: nenhum botão de lista completa (nada para mostrar)",
+           not [b for b in _at2.button if b.key == "cons_anuncio_ver_tudo_bt"])
+    except ImportError:
+        ok("streamlit.testing disponível para medir a tela", False)
 
     print(f"\n{'OK' if not falhas else 'FALHAS: ' + str(falhas)}")
     raise SystemExit(1 if falhas else 0)
