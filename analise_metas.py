@@ -1117,6 +1117,22 @@ def _pontualidade_do_periodo(dados, membros):
                         _ocio[u]["ajustado"] = True
                         _ocio[u]["pct_medido"] = o.get("pct_medido")
         _tem_ponto = any(v["dias"] > 0 for v in _pont.values())
+        # O BANCO QUE COMPENSA A META DE HORAS (dono, 04/12): «se ela estiver
+        # abaixo dos 100% o sistema precisa buscar o banco de horas dela e
+        # compensar». É o banco do fim do mês ANTERIOR ao período, e só o
+        # positivo — a mesma regra da folha (`folha_mes.apurar`): negativo já
+        # foi descontado e não volta.
+        _meses = sorted(r["filtro_mes"] for r in dados if r.get("filtro_mes"))
+        if _meses:
+            _a0, _m0 = _meses[0]
+            _ap, _mp = (_a0 - 1, 12) if _m0 == 1 else (_a0, _m0 - 1)
+            try:
+                _prev = _rp.get_pontualidade_mes(_ap, _mp) or {}
+            except Exception:
+                _prev = {}
+            for u in membros:
+                _pont[u]["banco_antes"] = max(
+                    float((_prev.get(u) or {}).get("banco_min", 0.0) or 0.0), 0.0)
     except Exception as e:
         _tem_ponto = False
         _erro_pont = str(e)[:200]
@@ -1179,8 +1195,16 @@ def _criterios_individuais(username, pts, o, p, _tem_ponto, _advs, _cfg_mes,
     if _tem_ponto and devidas_min:
         _feito = (float(p.get("min_trab", 0.0) or 0.0)
                   + float(p.get("min_abono", 0.0) or 0.0))
-        fora.append((f"horas trabalhadas ({_fmt_hm(_feito)} de "
-                     f"{_fmt_hm(devidas_min)})", _feito >= devidas_min))
+        _falta = max(float(devidas_min) - _feito, 0.0)
+        _banco = float(p.get("banco_antes", 0.0) or 0.0)
+        if _falta and _banco:
+            fora.append((f"horas trabalhadas ({_fmt_hm(_feito)} de "
+                         f"{_fmt_hm(devidas_min)}; faltam {_fmt_hm(_falta)}, banco "
+                         f"{_fmt_hm(_banco)} {'cobre' if _banco >= _falta else 'não cobre'})",
+                         _banco >= _falta))
+        else:
+            fora.append((f"horas trabalhadas ({_fmt_hm(_feito)} de "
+                         f"{_fmt_hm(devidas_min)})", _feito >= devidas_min))
     else:
         fora.append(("horas trabalhadas", None))
     fora.append(("tolerâncias (não computadas até definição)", None))
@@ -7607,6 +7631,39 @@ if __name__ == "__main__":
     ok("abono e atestado contam como horas trabalhadas",
        _bh["ana"]["ind"] is True)
     ok("faltou hora: a meta individual não bate", _bh["bia"]["ind"] is False)
+    # O BANCO COMPENSA (dono, 04/12): abaixo de 100%, o banco positivo do mês
+    # anterior cobre — se der, bate; se não der, não bate.
+    globals()["horas_devidas_min"] = lambda d, c=None, h=None: _dev
+    try:
+        _bb = apuracao_bonus(_dset, _m,
+                             {"ana": dict(_P(_dev - 60, 0), banco_antes=90.0),
+                              "bia": dict(_P(_dev - 60, 0), banco_antes=30.0)}, _O, True, {})
+    finally:
+        globals()["horas_devidas_min"] = _g_dev
+    ok("faltou 1h e o banco tem 1h30: o banco cobre e a meta bate",
+       _bb["ana"]["ind"] is True
+       and any("banco 1h30 cobre" in r for r, v in _bb["ana"]["crit_n"]))
+    ok("faltou 1h e o banco tem 0h30: não cobre, não bate",
+       _bb["bia"]["ind"] is False
+       and any("não cobre" in r for r, v in _bb["bia"]["crit_n"]))
+    # E o banco vem do mês ANTERIOR, só o positivo — pela leitura de verdade.
+    _g_rp2 = (_rp.get_pontualidade_mes, _rp.get_ociosidade_mes)
+    _vistos_mes = []
+    def _pm_fake(a, m, com_diagnostico=False):
+        _vistos_mes.append((a, m))
+        _base = {"tolerancias": 0, "atrasos": 0, "atrasos_entrada": 0,
+                 "atrasos_almoco": 0, "dias_trabalhados": 20}
+        _r = {"ana": dict(_base, banco_min=150.0), "bia": dict(_base, banco_min=-300.0)}
+        return (_r, {}) if com_diagnostico else _r
+    try:
+        _rp.get_pontualidade_mes = _pm_fake
+        _rp.get_ociosidade_mes = lambda *a, **k: {}
+        _pp, *_ = _pontualidade_do_periodo([{"filtro_mes": (2026, 1)}], ["ana", "bia"])
+    finally:
+        _rp.get_pontualidade_mes, _rp.get_ociosidade_mes = _g_rp2
+    ok("banco antes do período: o do mês anterior (dez/2025), e negativo vira zero",
+       (2025, 12) in _vistos_mes and _pp["ana"]["banco_antes"] == 150.0
+       and _pp["bia"]["banco_antes"] == 0.0)
     ok("tolerância e atraso continuam na lista, mas não computam",
        ("tolerâncias (não computadas até definição)", None) in _bh["ana"]["crit_n"]
        and ("atrasos (não computados até definição)", None) in _bh["ana"]["crit_x"])

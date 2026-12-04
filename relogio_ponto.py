@@ -1027,6 +1027,15 @@ def _pontualidade_rhid_intervalo(ini, fim):
                 reg = {**reg, "atestado": True,
                        "minutos_abonados": max(float(reg.get("minutos_abonados") or 0),
                                                JORNADA_ATESTADO_MIN - _trab_at)}
+            # FERIADO NÃO GERA HORA (dono, 04/12): a RHiD não tem o 20/11, e o
+            # ponto foi lançado 09–18 à mão para o dia não virar falta. O
+            # devido já pula o feriado; sem pular o feito também, as 8h viravam
+            # crédito — no banco (folha) e na meta de horas (a Myrella «bateu»
+            # 100% com uma falta). Aqui, a fonte: todo leitor concorda.
+            _fer = bool(_d_reg) and bool(_pc.nome_do_feriado(date.fromisoformat(_d_reg)))
+            if _fer:
+                reg = {**reg, "minutos_trabalhados": 0.0, "minutos_abonados": 0.0,
+                       "feriado": True}
             acc["abono_total_min"] += float(reg.get("minutos_abonados") or 0)
             if _fechado:
                 acc["abono_fechado_min"] += float(reg.get("minutos_abonados") or 0)
@@ -1049,7 +1058,7 @@ def _pontualidade_rhid_intervalo(ini, fim):
                     # pode vir com texto no lugar da batida.
                     "faltou": bool(reg.get("faltou")),
                     "pendencia": (_pend or {}).get("tipo", "")})
-            if reg["faltou"] or not reg["batidas"]:
+            if reg["faltou"] or not reg["batidas"] or _fer:
                 continue
             diag["dias_com_batida"] += 1
             acc["dias_trabalhados"] += 1
@@ -2787,7 +2796,12 @@ if __name__ == "__main__":
            and _dd_at["2026-10-15"]["pendencia"] == "sem_batida")
         ok("atestado: as horas do mês somam trabalho + abono, sem contar duas vezes",
            _p_at["abono_total_min"] == 480.0 * 3
-           and _p_at["minutos_trabalhados"] == 480.0 * 2)
+           and _p_at["minutos_trabalhados"] == 480.0)
+        # 04/12: o feriado com batida lançada (o 20/11 do dono) NÃO soma —
+        # antes somava 8h, e a Myrella «bateu» 100% de horas com uma falta.
+        ok("feriado com batida lançada: 0 trabalhado no dia e no mês (só o 09/10 soma)",
+           _dd_at["2026-10-12"]["min_trab"] == 0.0 and _dd_at["2026-10-12"]["min_abono"] == 0.0
+           and _p_at["min_trab_fechado"] == 480.0)
         _o_at = get_ociosidade_mes(2026, 10, {}, {"bia": []})["bia"]
         _dias_oc = sorted({str(b["data"]) for b in _o_at["buracos"]})
         ok("ociosidade: só o dia normal tem trechos — nem feriado, nem atestado, "
