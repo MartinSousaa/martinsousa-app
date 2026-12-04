@@ -260,7 +260,7 @@ def _lista_completa_na_tela(lista, erro):
     """O botão DESTACADO para olhar um a um (dono, 04/12): a palavra-chave pode
     não bater com o título, e o olho acha o que a busca não acha. Para todos,
     não só para o gestor, e com ou sem busca digitada."""
-    if erro or not lista:
+    if not lista or erro:      # nada lido: não há o que mostrar
         return
     aberto = bool(st.session_state.get("cons_anuncio_ver_tudo"))
     st.button("🔼 Esconder a lista completa" if aberto else
