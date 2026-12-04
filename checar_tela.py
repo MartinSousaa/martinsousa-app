@@ -5162,7 +5162,7 @@ def _meu_desempenho(conta):
               and "pab_d_beatriz51" in f._chaves and "pab_ok_beatriz51" in f._chaves,
               f"{_jf[:300]} · chaves pab: {[k for k in f._chaves if str(k).startswith('pab')]}")
         conta("Meu desempenho: o holerite do período aparece, com a falta de 09/10 e a prévia",
-              "Holerite" in _j and "Falta de dia inteiro" in _j and "09/10" in _j
+              "Holerite" in _j and "Faltas de dia inteiro (1): 09/10" in _j and "BALANÇO DO MÊS" in _j
               and "assinatura é liberada no dia 30/10" in _j, _j[-500:])
         conta("Meu desempenho: a tela monta com saudação, meta e meta coletiva",
               "Olá, Beatriz" in _j and "600" in _j and "1.500" in _j, _j[:200])
@@ -5175,9 +5175,10 @@ def _meu_desempenho(conta):
               "09/10" in _j and "justificativa pelo app da RHiD" in _j, "")
         conta("Meu desempenho: duas demandas fora do Desativar geram o aviso",
               "2 demandas ao mesmo tempo" in _j, "")
-        conta("Meu desempenho: o mês em dinheiro mostra salário, banco negativo com alerta e metas",
+        conta("Meu desempenho: o mês em dinheiro mostra salário, horas devidas no mês com alerta e metas",
               "Meu mês em dinheiro" in _j and "SALÁRIO DO MÊS" in _j
-              and "Banco negativo" in _j and "METAS" in _j and "Total previsto" in _j, _j[-400:])
+              and "no mês. Se o mês fechar assim" in _j and "Banco negativo" not in _j
+              and "METAS" in _j and "Total previsto" in _j, _j[-400:])
         # E A ABA DO DONO lê a mesma apuração (folha_tela).
         import folha_tela as _ft_md
         import auth as _auth_md

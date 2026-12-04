@@ -15,7 +15,8 @@ monta de TRÊS fontes, e cada linha diz de qual veio:
      (`unit_price` < `full_unit_price`) foi vendido com desconto. Cobre os 90
      dias inteiros, mas só o anúncio que VENDEU.
   2. ESTUDIO — a aba `promo_vistos`, que a rotina diária grava desde 28/10:
-     pega o anúncio que esteve em promoção e não vendeu.
+     pega o anúncio que esteve em promoção e não vendeu. O % (maior visto)
+     ela anota desde 04/12 (`promocoes_auto.atualizar_vistos`).
   3. ML — a promoção encerrada que o ML ainda devolver em
      `/seller-promotions/users/{uid}` (status finished). Se ele não devolver
      nenhuma, a aba «Leitura» diz zero, e não silêncio.
@@ -103,7 +104,9 @@ def do_estudio(vistos, desde):
             out.append({"conta": str(v.get("conta") or ""), "item": str(v.get("item") or ""),
                         "titulo": v.get("titulo") or "", "promocao": v.get("promocao") or "",
                         "tipo": v.get("tipo") or "", "visto_em": visto,
-                        "saiu_em": str(v.get("saiu_em") or "")[:10]})
+                        "saiu_em": str(v.get("saiu_em") or "")[:10],
+                        # 04/12: o % que a rotina passou a anotar; vazio antes disso
+                        "maior_desconto_pct": _f(v.get("maior_desconto_pct"))})
     return out
 
 
@@ -134,6 +137,8 @@ def consolidar(vendas, estudio, ml):
     for e in estudio:
         r = _pega(e["conta"], e["item"], e["titulo"])
         r["Fontes"].add("Studio")
+        if e.get("maior_desconto_pct"):
+            r["Maior desconto %"] = max(r["Maior desconto %"] or 0, e["maior_desconto_pct"])
         if e["promocao"]:
             r["Promoções"].add(e["promocao"])
         _datas(r, e["visto_em"])
@@ -288,8 +293,8 @@ def bloco(st):
     import placar_core as _pc
     with st.expander("📜 Promoções dos últimos 90 dias — baixar planilha"):
         st.caption("O ML não guarda promoção encerrada. A planilha junta: vendas com "
-                   "desconto dos 90 dias, a memória do Studio (desde 28/10) e as encerradas "
-                   "que o ML ainda lista. A aba «Leitura» diz o que foi e o que não foi lido.")
+                   "desconto dos 90 dias, a memória do Studio (desde 28/10; o % de cada anúncio "
+                   "desde 04/12) e as encerradas que o ML ainda lista. A aba «Leitura» diz o que foi e o que não foi lido.")
         if st.button("📜 Montar a planilha (1 a 3 minutos)", key="pml_hist_ler"):
             with st.spinner("Lendo 90 dias de pedidos das 4 contas…"):
                 import promocoes_auto as _pa
@@ -401,5 +406,20 @@ if __name__ == "__main__":
     ok("planilha: três abas, resumo com ID e título",
        list(_x) == ["Resumo por anúncio", "Vendas com desconto", "Leitura"]
        and {"ID do anúncio", "Título"} <= set(_x["Resumo por anúncio"].columns))
+    # O % DA MEMÓRIA CHEGA À PLANILHA (04/12) — pela cadeia: a rotina grava
+    # (`atualizar_vistos`), a planilha guarda TEXTO (`_gravar_vistos` faz
+    # str()), e a leitura volta com o texto. Nada de número escrito no meio.
+    import promocoes_auto as _pa
+    _mem = _pa.atualizar_vistos({}, [{"conta": "ml2", "item": "MLB77", "titulo": "Globo",
+                                      "nome": "Black Friday 2026", "tipo": "DEAL", "fim": "",
+                                      "price": 75.0, "original_price": 100.0}], "2026-12-04")
+    _gravado = {k: {c: str(v.get(c, "")) for c in _pa.COLUNAS_VISTOS} for k, v in _mem.items()}
+    _res = consolidar([], do_estudio(_gravado, "2026-09-05"), [])
+    ok("o % que a rotina anotou vira «Maior desconto %» na planilha (25%)",
+       len(_res) == 1 and _res[0]["Maior desconto %"] == 25.0)
+    _velho = {k: dict(v, maior_desconto_pct="") for k, v in _gravado.items()}
+    ok("linha de antes de 04/12 (sem %): fica vazia, não 0",
+       consolidar([], do_estudio(_velho, "2026-09-05"), [])[0]["Maior desconto %"] is None)
+
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

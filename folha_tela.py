@@ -28,6 +28,10 @@ def linhas_salario(por_pessoa, nomes, assinadas=None):
         linhas.append({
             "Colaborador": nomes.get(u, u),
             "Salário base": _brl(f["salario"]),
+            # As horas do mês (dono, 04/12: «ele não traz as horas previstas no
+            # mês e nem o total trabalhado»). Trabalhadas inclui o abono.
+            "Horas previstas": _fm.h(f.get("devido_min", 0)).lstrip("+"),
+            "Horas trabalhadas": _fm.h(f.get("trab_min", 0) + f.get("abono_min", 0)).lstrip("+"),
             "Saldo do mês": _fm.h(f["saldo_mes_min"]),
             # Texto, e nao numero: a coluna mistura 2 e "—", e o Streamlit
             # reclama de tipo misturado ao montar a tabela.

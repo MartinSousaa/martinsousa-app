@@ -137,23 +137,28 @@ def consolidado(pessoa, lins):
     A última conta é a de `folha_mes.apurar` — não é refeita aqui. As linhas
     acima dela EXPLICAM o número, e a soma delas bate com o saldo do período
     (o auto-teste confere)."""
+    # O BALANÇO É DO MÊS (dono, 04/12): «o sistema traz débito e acréscimo de
+    # todo desconto, isso não tem que estar aí». Horas positivas vão para o
+    # banco; negativas consomem o banco e o resto desconta em folha. Valor em
+    # R$ só onde há dinheiro (None = «—»).
     import folha_mes as _fm
     f = pessoa["folha"]
-    sal, hm = float(f["salario"]), float(pessoa["horas_do_mes_min"])
-    falta = sum(-x["min"] for x in lins if x["min"] is not None and x["min"] < 0)
-    mais = sum(x["min"] for x in lins if x["min"] is not None and x["min"] > 0)
+    saldo = float(f["saldo_mes_min"])
     ant = float(f.get("banco_anterior_min") or 0)
-    fora = [("Horas que faltaram nos dias acima", -falta,
-             -round(sum(-x["valor"] for x in lins if not x["domingo"] and x["valor"] < 0), 2)),
-            ("Horas a mais (crédito)", mais,
-             round(sum(x["valor"] for x in lins if not x["domingo"] and x["valor"] > 0), 2))]
-    if ant > 0:
-        fora.append(("Coberto pelo banco de horas anterior", f["usado_do_banco_min"],
-                     _fm.reais(f["usado_do_banco_min"], sal, hm)))
-    elif ant < 0:
-        fora.append(("Banco de horas negativo que veio do período anterior", ant,
-                     _fm.reais(ant, sal, hm)))
+    faltas = pessoa.get("faltas") or []
+    fora = [("Horas previstas no período", f.get("devido_min", pessoa.get("devidas_min", 0)), None),
+            ("Horas trabalhadas (com abonos)",
+             float(f.get("trab_min", 0)) + float(f.get("abono_min", 0)), None)]
+    if faltas:
+        fora.append((f"Faltas de dia inteiro ({len(faltas)}): "
+                     + ", ".join(_dia(x)[:5] for x in faltas), None, None))
+    fora.append(("Saldo do mês", saldo, None))
+    if saldo > 0:
+        fora.append(("Vai para o banco de horas", saldo, None))
+    if f["usado_do_banco_min"]:
+        fora.append(("Coberto pelo banco de horas anterior", f["usado_do_banco_min"], None))
     fora.append(("Horas descontadas", -f["negativo_min"], -f["desconto_horas"]))
+    fora.append((f"Banco de horas: {_fm.h(ant)} → {_fm.h(f['banco_final_min'])}", None, None))
     if f.get("desconto_domingo"):
         fora.append((f"Repouso semanal ({f['semanas_falta']} domingo)", None,
                      -f["desconto_domingo"]))
@@ -194,12 +199,9 @@ def html(pessoa, nome, assinatura=None):
     pag = date.fromisoformat(pessoa["pagamento"])
     lins = linhas(pessoa)
     neg, pos = "color:#E34948;", "color:#3FAE6A;"
-    rows = [[(e(x["dia"]), ""), (e(x["batidas"]), ""), (e(x["motivo"]), ""),
-             (_fm.h(x["min"]) if x["min"] is not None else "1 dia",
-              neg if (x["min"] or -1) < 0 else pos),
-             (_sinal_brl(x["valor"]), neg if x["valor"] < 0 else pos)] for x in lins]
     cons = [[(e(r), "font-weight:700;" if r.startswith("Horas descontadas") else ""),
              (_fm.h(m) if m is not None else "—", ""),
+             ("—", "") if v is None else
              (_sinal_brl(v), neg if v < 0 else pos if v > 0 else "")]
             for r, m, v in consolidado(pessoa, lins)]
     _tot_desc = f.get("desconto_total", f["desconto"])
@@ -230,9 +232,6 @@ def html(pessoa, nome, assinatura=None):
     tit = lambda t: f'<div style="font-size:12px;font-weight:800;letter-spacing:.06em;margin:16px 0 4px;">{t}</div>'
     prov = _tab(["Descrição", "Valor"], [[("Salário base", ""), (_brl(f["salario"]), pos)]],
                 ["left", "right"])
-    desc = (_tab(["Data", "Batidas no relógio", "Motivo", "Horas", "Valor"], rows,
-                 ["left", "left", "left", "right", "right"]) if rows
-            else '<div style="font-size:13px;">Nenhum dia fora da jornada no período.</div>')
     liq_v = f["salario_pagar"] if f["fechado"] else f["salario_se_fechasse_hoje"]
     # FUNDO ESCURO, TEXTO CLARO (dono, 09/11, print: a faixa saía vazia). O
     # fundo era a cor do texto e o texto, `var(--ms-bg)` — que o app.py não
@@ -248,8 +247,8 @@ def html(pessoa, nome, assinatura=None):
                f'✓ Folha de ponto assinada por {e(assinatura.get("nome", ""))} em '
                f'{e(str(assinatura.get("assinado_em", "")))}</div>')
     return ('<div style="border:1px solid var(--ms-borda);border-radius:10px;padding:16px 18px;">'
-            + cab + info + tit("PROVENTOS") + prov + tit("DESCONTOS — DIA A DIA") + desc
-            + tit("CONSOLIDADO") + _tab(["", "Horas", "Valor"], cons, ["left", "right", "right"])
+            + cab + info + tit("PROVENTOS") + prov
+            + tit("BALANÇO DO MÊS") + _tab(["", "Horas", "Valor"], cons, ["left", "right", "right"])
             + liq + tit(f"METAS — PAGAS NO 5º DIA ÚTIL{f' ({q:%d/%m})' if q else ''}") + metas
             + f'<div style="text-align:right;font-weight:800;margin-top:6px;">Total de metas: '
             f'{_brl(pessoa["metas_valor"])}</div>' + _metas_liquidas(pessoa) + _obs(pessoa) + ass
@@ -411,6 +410,15 @@ if __name__ == "__main__":
        "\n" not in _ht and _brl(_f["salario_pagar"]) in _ht and "Coletiva" in _ht
        and "assinada por Beatriz" in _ht and "!important" not in _ht
        and '<span style="color:#E34948;">' in _ht)
+    ok("holerite é balanço do MÊS (dono, 04/12): sem a lista de débito e crédito dia a dia",
+       "BALANÇO DO MÊS" in _ht and "DIA A DIA" not in _ht and "Entrada às 09:22" not in _ht
+       and "Horas previstas no período" in _ht and "Horas trabalhadas" in _ht
+       and "Faltas de dia inteiro (1): 07/10" in _ht)
+    _cb = dict((r, (m, v)) for r, m, v in _c)
+    ok("balanço: saldo do mês, o que o banco cobriu e o descontado — valor só no desconto",
+       _cb["Saldo do mês"] == (_f["saldo_mes_min"], None)
+       and _cb["Coberto pelo banco de horas anterior"] == (_f["usado_do_banco_min"], None)
+       and _cb["Horas descontadas"] == (-_f["negativo_min"], -_f["desconto_horas"]))
     ok("metas de outubro: 5º dia útil é 07/11 (e não 05/12)",
        "(07/11)" in _ht)
     # 09/11: OS AJUSTES DO DONO pela cadeia (`folha_mes.aplicar_ajustes`):

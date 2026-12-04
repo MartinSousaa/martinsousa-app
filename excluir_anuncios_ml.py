@@ -291,7 +291,7 @@ def pagina(usuario_logado=None):
         st.error("Acesso restrito ao dono do Studio: esta tela exclui anúncios no Mercado Livre.")
         return
     st.markdown("### 🗑️ Excluir anúncios — Mercado Livre")
-    st.caption("Sobe a Análise de Anúncios. Sai só o que tem «s» na coluna EXCLUIR? da aba "
+    st.caption("Sobe a Análise de Anúncios. Sai só o que tem «s» ou «sim» na coluna EXCLUIR? da aba "
                "Excluir (maiúsculo ou minúsculo); o resto fica.")
     _andamento_ao_vivo()
     st.file_uploader("Planilha (.xlsx)", type=["xlsx"], key="eam_arq", on_change=_ao_subir)
@@ -300,7 +300,7 @@ def pagina(usuario_logado=None):
         st.warning(a)
     if not itens:
         if itens is not None:
-            st.info("Nenhum anúncio marcado com «s».")
+            st.info("Nenhum anúncio marcado com «s» ou «sim».")
         return
     cont = {c: sum(1 for i in itens if i["conta"] == c) for c in _ml.CONTAS}
     st.markdown(f"**{len(itens)} marcados** · " +
