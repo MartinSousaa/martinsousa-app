@@ -584,8 +584,8 @@ MUTACOES = [
     (
         'abono e atestado voltam a nao contar como horas trabalhadas',
         "analise_metas.py",
-        [('                  + float(p.get("min_abono", 0.0) or 0.0))\n        fora.append((f"horas trabalhadas',
-          '                  + 0.0)\n        fora.append((f"horas trabalhadas')],
+        [('                  + float(p.get("min_abono", 0.0) or 0.0))\n        _falta = max(',
+          '                  + 0.0)\n        _falta = max(')],
         None,
         ["python3", "analise_metas.py"],
     ),
@@ -4601,7 +4601,7 @@ MUTACOES = [
     (
         'o salario volta a ser apurado no mes do calendario, e nao do dia 30 ao 29 (30/10)',
         "folha_mes.py",
-        [('    return dia_do_pagamento(a, m), dia_do_pagamento(ano, mes) - timedelta(days=1)\n',
+        [('    return _fim_do_periodo(a, m) + timedelta(days=1), _fim_do_periodo(ano, mes)\n',
           '    import calendar\n    return date(ano, mes, 1), date(ano, mes, calendar.monthrange(ano, mes)[1])\n')],
         None,
         ["python3", "folha_mes.py"],
@@ -5632,6 +5632,15 @@ MUTACOES = [
           '            st.rerun()')],
         None,
         ["python3", "checar_interacao.py"],
+    ),
+    (
+        'o foco da barra de bipe volta a ser pedido de dentro da caixinha, e o Chromium ignora (04/12)',
+        "estoque_tela.py",
+        [("  try { window.parent.eval(FOCAR); } catch (err) {}\n",
+          "  setTimeout(function () { window.parent.document.querySelector('.st-key-est_bipe input')"
+          ".focus({preventScroll: true}); }, 120);\n")],
+        None,
+        ["python3", "estoque_tela.py"],
     ),
     (
         'a barra de bipe volta a puxar o foco rolando a tela para o topo (13/11)',
