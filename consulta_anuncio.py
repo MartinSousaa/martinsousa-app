@@ -64,7 +64,7 @@ def lista_dos_bytes(dados):
     Lista vazia é erro: zero marcas não prova que nada saiu."""
     itens, avisos = _exc.ler_planilha(dados)
     if not itens:
-        motivo = "; ".join(avisos[:2]) or "nenhuma linha marcada com «s»"
+        motivo = "; ".join(avisos[:2]) or "nenhuma linha marcada com «s» ou «sim»"
         return [], f"a lista de exclusões não veio: {motivo}"
     return itens, ""
 
@@ -195,7 +195,7 @@ def _painel_do_gestor(usuario_logado, lista, quando, quem):
               if lista else "📤 Lista de exclusões — ainda não enviada")
     with st.expander(rotulo, expanded=not lista):
         st.caption("Suba a planilha da Análise de Anúncios. Valem as linhas da aba "
-                   "«Excluir» com «s» na coluna «EXCLUIR?». Nada muda antes de você confirmar.")
+                   "«Excluir» com «s» ou «sim» na coluna «EXCLUIR?». Nada muda antes de você confirmar.")
         st.file_uploader("Planilha (.xlsx)", type=["xlsx"], key="cons_anuncio_arq",
                          on_change=_ao_subir, label_visibility="collapsed")
         msg = st.session_state.get("cons_anuncio_msg")
