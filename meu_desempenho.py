@@ -566,7 +566,7 @@ def _meu_mes_em_dinheiro(res):
         if f["desconto"] and not f.get("desconto_no_bonus"):
             # Com a marca do domingo, o desconto pode existir sem banco
             # negativo: "0h00 no banco" seria mentira na tela dele.
-            _partes = ([f"{_fm.h(-f['negativo_min'])} no banco"] if f["negativo_min"] else []) \
+            _partes = ([f"{_fm.h(-f['negativo_min'])} no mês"] if f["negativo_min"] else []) \
                 + ([f"{f['semanas_falta']} domingo(s) de falta de dia inteiro"]
                    if f["semanas_falta"] else [])
             # O valor que o gestor informou, quando informou (10/11).
@@ -579,9 +579,11 @@ def _meu_mes_em_dinheiro(res):
         st.markdown(f"Este mês: {_fm.h(f['saldo_mes_min'])}"
                     + (f" · {_fm.h(f['usado_do_banco_min']).lstrip('+')} usadas do banco"
                        if f["usado_do_banco_min"] else ""))
-        if f["banco_final_min"] < 0:
-            st.error("⚠️ Banco negativo. Se o mês fechar assim, estas horas serão "
-                     "descontadas do salário.")
+        # O banco nunca fica negativo (dono, 04/12): o que falta no mês, depois
+        # de consumir o banco, desconta em folha.
+        if f["negativo_min"] > 0:
+            st.error(f"⚠️ {_fm.h(-f['negativo_min'])} no mês. Se o mês fechar assim, estas "
+                     "horas serão descontadas do salário.")
     with c.container(border=True):
         st.caption(f"METAS · PAGAS NO 5º DIA ÚTIL ({q:%d/%m})" if q else "METAS · 5º DIA ÚTIL")
         _mp = d.get("metas_pagar", d["metas_valor"])
@@ -741,21 +743,21 @@ if __name__ == "__main__":
     # As pendências na forma de `relogio_ponto.pendencia_do_dia`, de verdade.
     import relogio_ponto as _rp_t
     import folha_mes as _fm_t
-    _pd = [_rp_t.pendencia_do_dia({"data": "2026-10-09", "batidas": []}, "2026-10-20", True),
-           _rp_t.pendencia_do_dia({"data": "2026-10-14", "batidas": ["09:00"]}, "2026-10-20", True)]
-    _dia = lambda d, m=10: datetime(2026, m, d, 10, tzinfo=_pc.FUSO)
+    _pd = [_rp_t.pendencia_do_dia({"data": "2026-12-09", "batidas": []}, "2026-12-20", True),
+           _rp_t.pendencia_do_dia({"data": "2026-12-14", "batidas": ["09:00"]}, "2026-12-20", True)]
+    _dia = lambda d, m=12: datetime(2026, m, d, 10, tzinfo=_pc.FUSO)
     ok("sem pendência, sem aviso", alerta_de_ponto([], _dia(28)) is None)
     _a20 = alerta_de_ponto(_pd, _dia(20))
-    ok("dia 20: aviso amarelo, 2 ajustes, prazo 29/10, e diz o que acontece depois",
-       not _a20["critico"] and "2 ajustes" in _a20["titulo"] and "29/10" in _a20["titulo"]
+    ok("dia 20: aviso amarelo, 2 ajustes, prazo 29/12, e diz o que acontece depois",
+       not _a20["critico"] and "2 ajustes" in _a20["titulo"] and "29/12" in _a20["titulo"]
        and "banco de horas" in _a20["texto"] and "falta não remunerada" in _a20["texto"])
     ok("dia 27 ainda é amarelo", not alerta_de_ponto(_pd, _dia(27))["critico"])
     ok("dia 28: crítico, AMANHÃ é o último dia",
        alerta_de_ponto(_pd, _dia(28))["critico"] and "AMANHÃ" in alerta_de_ponto(_pd, _dia(28))["titulo"])
     ok("dia 29: crítico, HOJE é o último dia",
        alerta_de_ponto(_pd, _dia(29))["critico"] and "HOJE" in alerta_de_ponto(_pd, _dia(29))["titulo"])
-    ok("dia 30: o período virou, o prazo passa a ser 29/11",
-       prazo_do_ajuste(_dia(30)).isoformat() == "2026-11-29"
+    ok("dia 30: o período virou, o prazo passa a ser 28/01 (30/01/2027 é sábado)",
+       prazo_do_ajuste(_dia(30)).isoformat() == "2027-01-28"
        and prazo_do_ajuste(_dia(31, 12)).isoformat() == "2027-01-28")
     ok("pagamento: 30; fevereiro 28; sábado ou domingo, a sexta antes",
        _fm_t.dia_do_pagamento(2026, 10).isoformat() == "2026-10-30"
@@ -765,8 +767,8 @@ if __name__ == "__main__":
     ok("no dia 30 as pendências do período fechado saem do aviso; as do aberto ficam",
        pendencias_em_aberto(_pd, _dia(30)) == []
        and pendencias_em_aberto(_pd, _dia(20)) == _pd
-       and pendencias_em_aberto([{"data": "2026-09-30", "tipo": "sem_batida"}], _dia(5))
-       == [{"data": "2026-09-30", "tipo": "sem_batida"}])
+       and pendencias_em_aberto([{"data": "2026-11-30", "tipo": "sem_batida"}], _dia(5))
+       == [{"data": "2026-11-30", "tipo": "sem_batida"}])
     ok("pagamento na sexta 28/08: prazo 27/08, e o 26 já é crítico",
        prazo_do_ajuste(_dia(10, 8)).isoformat() == "2026-08-27"
        and alerta_de_ponto(_pd, _dia(26, 8))["critico"]

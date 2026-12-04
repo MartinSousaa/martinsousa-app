@@ -1044,6 +1044,10 @@ def _pontualidade_rhid_intervalo(ini, fim):
                     "entrada": reg.get("entrada"), "saida_almoco": reg.get("saida_almoco"),
                     "volta_almoco": reg.get("volta_almoco"), "saida": reg.get("saida"),
                     "saldo_banco": reg.get("saldo_banco"),
+                    # A marca de falta da RHiD («Dia Falta» = 1). A folha
+                    # conta a falta por ela também (04/12): o dia de falta
+                    # pode vir com texto no lugar da batida.
+                    "faltou": bool(reg.get("faltou")),
                     "pendencia": (_pend or {}).get("tipo", "")})
             if reg["faltou"] or not reg["batidas"]:
                 continue

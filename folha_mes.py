@@ -111,10 +111,17 @@ def apurar(salario, trab_min, abono_min, devido_min, banco_anterior_min=0.0,
     """
     salario = float(salario or 0)
     saldo = float(trab_min or 0) + float(abono_min or 0) - float(devido_min or 0)
-    anterior = float(banco_anterior_min or 0)
+    # O BALANÇO É MENSAL (dono, 04/12): «tem horas positivas: banco de horas;
+    # negativas: desconto em folha; tem banco e ficou negativo no mês? consome
+    # todo o banco e, se ficar negativo, desconta em folha». O negativo que já
+    # foi descontado num mês NÃO volta no seguinte: o banco nunca carrega
+    # negativo. Antes, o saldo acumulado da RHiD entrava cru e o Gabriel era
+    # descontado por −25h27 com −5h54 no mês.
+    anterior = max(float(banco_anterior_min or 0), 0.0)
     final = anterior + saldo
-    usado = min(max(anterior, 0.0), max(-saldo, 0.0))
+    usado = min(anterior, max(-saldo, 0.0))
     negativo = max(-final, 0.0)
+    final = max(final, 0.0)
     # Sem as horas do mês não há valor da hora — e um padrão escondido aqui
     # seria um salário errado em silêncio.
     if not horas_do_mes_min:
@@ -126,6 +133,9 @@ def apurar(salario, trab_min, abono_min, devido_min, banco_anterior_min=0.0,
     desc_dom = reais(semanas, salario, 30)
     desconto = round(desc_h + desc_dom, 2)
     return {"salario": salario, "saldo_mes_min": round(saldo, 1),
+            "trab_min": round(float(trab_min or 0), 1),
+            "abono_min": round(float(abono_min or 0), 1),
+            "devido_min": round(float(devido_min or 0), 1),
             "banco_final_min": round(final, 1), "usado_do_banco_min": round(usado, 1),
             "negativo_min": round(negativo, 1), "valor_hora": round(valor_hora, 4),
             "desconto_horas": desc_h, "semanas_falta": semanas,
@@ -183,7 +193,20 @@ def periodo(ano, mes):
     pagamento anterior até a véspera do pagamento deste mês."""
     from datetime import timedelta
     a, m = (ano - 1, 12) if mes == 1 else (ano, mes - 1)
-    return dia_do_pagamento(a, m), dia_do_pagamento(ano, mes) - timedelta(days=1)
+    return _fim_do_periodo(a, m) + timedelta(days=1), _fim_do_periodo(ano, mes)
+
+
+# O período que fechou fora da regra (dono, 04/12): «tem que ser até o dia
+# 29/11, mas somente mês passado fecha dia 30». Outubro/2026 foi até 30/10,
+# então novembro começa em 31/10 — e não em 30/10, que entrava nos dois.
+FIM_ESPECIAL = {(2026, 10): date(2026, 10, 30)}
+
+
+def _fim_do_periodo(ano, mes):
+    """O último dia do ponto que paga (ano, mes): a véspera do pagamento, salvo
+    o fechamento especial. Pura."""
+    from datetime import timedelta
+    return FIM_ESPECIAL.get((ano, mes)) or dia_do_pagamento(ano, mes) - timedelta(days=1)
 
 
 def competencia(hoje):
@@ -219,12 +242,24 @@ def ponto_da_pessoa(dias, ini, fim, hoje, jornada=480.0):
     meus = sorted([x for x in dias or [] if i_s <= str(x.get("data", ""))[:10] <= f_s],
                   key=lambda x: x["data"])
     fech = [x for x in meus if x.get("fechado")]
+    # FERIADO NÃO GERA HORA (dono, 04/12: «20/11 não trabalhamos, foi
+    # feriado»). A RHiD não tem o feriado no calendário dela, então alguém
+    # lançou 09–18 à mão para o dia não virar falta — e a batida lançada
+    # entrava aqui como 8h de crédito. O devido já pula o feriado
+    # (`_dias_uteis`); o feito agora também.
+    import placar_core as _pc
+    _feriado = lambda x: bool(_pc.nome_do_feriado(date.fromisoformat(str(x["data"])[:10])))
+    fech = [x for x in fech if not _feriado(x)]
     ate = min(fim, d_hoje - timedelta(days=1))
     return {"min_trab": sum(float(x.get("min_trab") or 0) for x in fech),
             "min_abono": sum(float(x.get("min_abono") or 0) for x in fech),
             "devidas_min": (_dias_uteis(ini, ate) if ate >= ini else 0) * jornada,
             "horas_do_mes_min": _dias_uteis(ini, fim) * jornada,
-            "faltas": [x["data"] for x in fech if x.get("pendencia") == "sem_batida"],
+            # Falta de dia inteiro: dia sem batida OU a marca «Dia Falta» da
+            # RHiD (dono, 04/12: Nicollas 3, Myrella 1 — e o painel dizia «—»).
+            "faltas": [x["data"] for x in fech
+                       if x.get("pendencia") == "sem_batida"
+                       or (x.get("faltou") and x.get("dia_util", True))],
             "pendencias": [{"data": x["data"], "tipo": x["pendencia"],
                             "batidas": list(x.get("batidas") or [])}
                            for x in fech if x.get("pendencia")],
@@ -567,8 +602,8 @@ if __name__ == "__main__":
     a = _ap(2200, _d - 120, 0, _d, 0, [], fechado=True)
     ok("o exemplo do dono: sem almoço, fechou as horas do dia → nada a descontar",
        _ap(2200, _d, 0, _d, 0, ["2026-10-14"], True)["desconto"] == 0)
-    ok("devendo 2h sem banco: banco −2h e desconto de 2h (2200 ÷ 176h = R$ 12,50/h)",
-       a["banco_final_min"] == -120 and a["desconto_horas"] == 25.0
+    ok("devendo 2h sem banco: desconto de 2h (R$ 12,50/h) e o banco fica em ZERO, não −2h",
+       a["banco_final_min"] == 0 and a["desconto_horas"] == 25.0
        and a["salario_pagar"] == 2175.0)
     b = _ap(2200, _d - 120, 0, _d, 300, [], True)
     ok("devendo 2h com 5h de banco: o banco cobre, fica +3h, sem desconto",
@@ -638,8 +673,22 @@ if __name__ == "__main__":
        and semanas_com_falta(["2026-10-13", "2026-10-21"]) == 2)
     d = _ap(2200, _d - 120, 60, _d, 0, [], False)
     ok("abono conta como hora; mês aberto mostra o desconto mas não o aplica ainda",
-       d["banco_final_min"] == -60 and d["salario_pagar"] == 2200.0
+       d["banco_final_min"] == 0 and d["negativo_min"] == 60 and d["salario_pagar"] == 2200.0
        and d["salario_se_fechasse_hoje"] == 2187.5)
+    # O CASO DO GABRIEL (dono, 04/12): −5h54 no mês, e a RHiD trazia −19h33
+    # acumulado de antes — o painel descontava −25h27. O negativo de antes já
+    # foi descontado: só o do mês desconta, e o banco nunca fica negativo.
+    _g = apurar(3000, 152 * 60 - 354, 0, 152 * 60, -1173, [], True, horas_do_mes_min=152 * 60)
+    ok("Gabriel: banco anterior −19h33 NÃO entra; desconta só as 5h54 do mês",
+       _g["negativo_min"] == 354 and _g["banco_final_min"] == 0
+       and _g["desconto_horas"] == reais(354, 3000, 152 * 60))
+    _pb = apurar(2006.58, 152 * 60 - 600, 0, 152 * 60, 183, [], True, horas_do_mes_min=152 * 60)
+    ok("mês negativo com banco: consome o banco todo e desconta o resto (−10h + 3h03 = −6h57)",
+       _pb["usado_do_banco_min"] == 183 and _pb["negativo_min"] == 417
+       and _pb["banco_final_min"] == 0)
+    _pp = apurar(2006.58, 152 * 60 + 101, 0, 152 * 60, 183, [], True, horas_do_mes_min=152 * 60)
+    ok("mês positivo: vai para o banco (3h03 + 1h41 = 4h44) e não desconta",
+       _pp["banco_final_min"] == 284 and _pp["desconto"] == 0)
     ok("banco positivo só é mostrado, não vira dinheiro",
        _ap(2200, _d + 300, 0, _d, 0, [], True)["salario_pagar"] == 2200.0)
 
@@ -666,10 +715,14 @@ if __name__ == "__main__":
     ok("período de setembro: 28/08 (sexta) a 29/09; pagamento 30/09",
        periodo(2026, 9) == (date(2026, 8, 28), date(2026, 9, 29))
        and dia_do_pagamento(2026, 9) == date(2026, 9, 30))
-    ok("período de outubro: 30/09 a 29/10 — o do dono",
-       periodo(2026, 10) == (date(2026, 9, 30), date(2026, 10, 29)))
-    ok("competência: até 29/10 é outubro; no dia 30, novembro",
-       competencia(date(2026, 10, 29)) == (2026, 10) and competencia(date(2026, 10, 30)) == (2026, 11))
+    ok("período de outubro: 30/09 a 30/10 — o fechamento especial (dono, 04/12)",
+       periodo(2026, 10) == (date(2026, 9, 30), date(2026, 10, 30)))
+    ok("período de novembro: 31/10 a 29/11 — 30/10 não entra nos dois",
+       periodo(2026, 11) == (date(2026, 10, 31), date(2026, 11, 29)))
+    ok("período de dezembro volta à regra: 30/11 a 29/12",
+       periodo(2026, 12) == (date(2026, 11, 30), date(2026, 12, 29)))
+    ok("competência: 30/10 ainda é outubro; 31/10, novembro",
+       competencia(date(2026, 10, 30)) == (2026, 10) and competencia(date(2026, 10, 31)) == (2026, 11))
 
     def _reg(d, bat, trab, banco=None):
         return {"data": d, "batidas": bat, "entrada": bat[0] if bat else None,
@@ -680,7 +733,11 @@ if __name__ == "__main__":
     _regs = [_reg(date(2026, 8, 21), ["09:00", "18:00"], 480.0, banco=120.0)]
     _dt = date(2026, 8, 28)
     while _dt <= date(2026, 9, 29):
-        if _pc_t.eh_dia_util(_dt):
+        if _dt == date(2026, 9, 7):
+            # FERIADO COM PONTO LANÇADO À MÃO (o 20/11 do dono, 04/12): a RHiD
+            # não tem o feriado, e o dia foi preenchido 09–18. Não é crédito.
+            _regs.append(_reg(_dt, ["09:00", "12:00", "13:00", "18:00"], 480.0))
+        elif _pc_t.eh_dia_util(_dt):
             if _dt == date(2026, 9, 15):
                 _regs.append(_reg(_dt, [], 0.0))                         # falta
             elif _dt == date(2026, 9, 16):
@@ -705,9 +762,18 @@ if __name__ == "__main__":
        _r[_u]["horas_do_mes_min"] == 22 * 480 and _r[_u]["devidas_min"] == 22 * 480
        and _f["banco_anterior_min"] == 120.0 and _r[_u]["periodo"] == ("2026-08-28", "2026-09-29"))
     ok("cadeia: falta 8h + 1h do dia ímpar − 2h de banco = 7h descontadas (R$ 119,32)",
-       _f["fechado"] and _f["saldo_mes_min"] == -540 and _f["banco_final_min"] == -420
+       _f["fechado"] and _f["saldo_mes_min"] == -540 and _f["banco_final_min"] == 0
+       and _f["negativo_min"] == 420
        and _f["desconto_horas"] == 119.32 and _f["salario_pagar"] == 2880.68
        and _r[_u]["faltas"] == ["2026-09-15"] and _r[_u]["metas_valor"] == 360.0)
+    ok("cadeia: a marca de falta da RHiD chega aos dias (para a folha contar)",
+       all("faltou" in x for x in _ponto[_u]["dias"]))
+    _pf = ponto_da_pessoa([{"data": "2026-11-03", "fechado": True, "dia_util": True,
+                            "min_trab": 0, "min_abono": 0, "faltou": True, "pendencia": "",
+                            "batidas": ["Falta"]}], date(2026, 10, 31), date(2026, 11, 29),
+                          date(2026, 12, 4))
+    ok("falta marcada pela RHiD conta como falta de dia inteiro, mesmo com texto na batida",
+       _pf["faltas"] == ["2026-11-03"])
     ok("cadeia: a pendência ímpar do período chega, para o aviso e o holerite",
        [(x["data"], x["tipo"]) for x in _r[_u]["pendencias"]]
        == [("2026-09-15", "sem_batida"), ("2026-09-16", "incompleta")]
@@ -736,8 +802,9 @@ if __name__ == "__main__":
     # O período ABERTO divide pelo período inteiro, e não pelas horas até ontem.
     _ro = do_mes(2026, 10, [{"filtro_mes": (2026, 10), "cfg": {}}], {}, {},
                  _dt_t(2026, 10, 6, 10, tzinfo=_pc_t.FUSO), salarios={_u: 2100.0}, domingos={}, ajustes={})
-    ok("período aberto: valor da hora por 30/09–29/10 inteiro (21 dias = 168h → R$ 12,50)",
-       _ro[_u]["horas_do_mes_min"] == 21 * 480 and _ro[_u]["folha"]["valor_hora"] == 12.5
+    ok("período aberto: valor da hora pelo período inteiro (30/09–30/10: 22 dias = 176h)",
+       _ro[_u]["horas_do_mes_min"] == 22 * 480
+       and abs(_ro[_u]["folha"]["valor_hora"] - 2100 / 176) < 1e-3
        and not _ro[_u]["folha"]["fechado"] and _ro[_u]["devidas_min"] == 4 * 480)
     # O SALÁRIO DA FOLHA pela cadeia: `colaboradores.folha_clt` de verdade,
     # com a grade sugerida; só a planilha trocada.
