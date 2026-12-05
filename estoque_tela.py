@@ -106,7 +106,18 @@ _FOCO = """<script>
 // foco de quem digita trocaria o número que ela estava escrevendo.
 (function () {
   try { window.parent.eval(ESCUTA); } catch (err) {}
-  const d = window.parent.document;
+  // O foco se dá NA PÁGINA (eval do pai), e não daqui: medido no Chromium
+  // (04/12), o foco pedido de dentro da caixinha do componente, sem
+  // clique, é ignorado em silêncio — o cursor ficava no menu e a barra
+  // nascia sem foco. Pela página ele pega, como a escuta acima.
+  try { window.parent.eval(FOCAR); } catch (err) {}
+})();
+/*NONCE*/
+</script>"""
+
+_FOCAR = r"""
+(function () {
+  const d = document;
   setTimeout(function () {
     const i = d.querySelector('.st-key-est_bipe input');
     const a = d.activeElement;
@@ -122,8 +133,7 @@ _FOCO = """<script>
     if (i && !digitando) i.focus({preventScroll: true});
   }, 120);
 })();
-/*NONCE*/
-</script>"""
+"""
 
 
 # ── peças puras de desenho ───────────────────────────────────────────────────
@@ -525,7 +535,8 @@ def _barra(saida=False):
         st.session_state["_est_nonce"] = st.session_state.get("_est_nonce", 0) + 1
         import json as _json
         _comp.html(_FOCO.replace("NONCE", str(st.session_state["_est_nonce"]))
-                   .replace("ESCUTA", _json.dumps(_ESCUTA)), height=0)
+                   .replace("ESCUTA", _json.dumps(_ESCUTA))
+                   .replace("FOCAR", _json.dumps(_FOCAR)), height=0)
     except Exception:
         pass
 
@@ -4549,7 +4560,11 @@ if __name__ == "__main__":
     ok("foto_html: sem foto vira quadrado, com foto vira miniatura do Drive",
        "sem foto" in foto_html("") and "thumbnail?id=abc" in foto_html("abc"))
     ok("o foco não rouba o campo de quem está digitando",
-       "digitando" in _FOCO and "est_bipe" in _FOCO and "location" not in _FOCO)
+       "digitando" in _FOCAR and "est_bipe" in _FOCAR and "location" not in _FOCO + _FOCAR)
+    # 04/12: o focus() chamado de dentro da caixinha era ignorado pelo
+    # Chromium; ele roda NA PÁGINA. O checar_navegador mede o efeito.
+    ok("o foco roda na página, e não dentro da caixinha do componente",
+       "window.parent.eval(FOCAR)" in _FOCO and ".focus(" not in _FOCO)
     import inspect as _insp
     ok("câmera em TODA tela que bipa: a barra tem a câmera, e as cinco telas usam a barra",
        "_CAMERA" in _insp.getsource(_barra)
