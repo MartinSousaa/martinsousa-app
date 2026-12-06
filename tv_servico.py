@@ -119,6 +119,20 @@ def _servidor_estatico(porta):
             # nenhum na tela — o próprio JS trata falha de rede esperando e
             # tentando de novo, calado.
             caminho = self.path.split("?", 1)[0].split("#", 1)[0]
+            # AS ABAS PRONTAS DO EXCEL (06/12, `pre_carga.py`): fora do
+            # static/, com senha. Quem não tem a senha recebe 404, como se a
+            # rota não existisse — o serviço é público e as abas são o
+            # financeiro da empresa.
+            if caminho.startswith("/pre/"):
+                import pre_carga
+                status, corpo, tipo = pre_carga.responder(
+                    caminho, self.headers.get(pre_carga.CABECALHO))
+                self.send_response(status)
+                self.send_header("Content-Type", tipo)
+                self.send_header("Content-Length", str(len(corpo)))
+                self.end_headers()
+                self.wfile.write(corpo)
+                return None
             if caminho in ("/", ""):
                 _query = self.path[len(caminho):]
                 self.path = "/tv.html" + _query
@@ -171,6 +185,16 @@ def main():
     # até 15 minutos velha sem motivo nenhum — o arquivo de presença deste
     # container é de outro disco e nunca vai ter ninguém dentro.
     placar._TV_TETO_ESPERA_SEG = 0
+
+    # A PRÉ-CARGA DO EXCEL (06/12): roda aqui, e não no Studio, pelo mesmo
+    # motivo que a TV saiu de lá — abrir 30 mil linhas é CPU, e CPU dividida
+    # com o Studio é espera de quem clica. Thread própria: a TV não espera
+    # o Excel, nem o Excel a TV.
+    import pre_carga
+    pre_carga.ligar_no_servico()
+    print("[tv_servico] pré-carga do Excel ligada (a cada "
+          f"{pre_carga.INTERVALO_SEG // 60} min)", file=sys.stderr, flush=True)
+
     placar._loop_regenerador_tv()
 
 

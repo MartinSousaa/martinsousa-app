@@ -275,11 +275,47 @@ def ler(aba, limite=None):
 
     `limite` corta o número de linhas de dados — é o que a tela de conferência
     usa para mostrar as primeiras sem pagar a planilha inteira.
+
+    PRÉ-CARGA (06/12): o serviço da TV lê o arquivo inteiro a cada 15 min e
+    deixa cada aba pronta (`pre_carga.py`). Havendo cópia válida, ela vem de
+    lá — e a tela não paga o download de 12 MB nem a abertura da aba, que
+    medida custa de 5 a 7 s a cada leitura. Sem cópia, lê daqui, como antes.
     """
     import pandas as pd
+    import time as _t
+    _t0 = _t.perf_counter()
+    try:
+        import pre_carga as _pc
+        pronta = _pc.aba_pronta(aba)
+    except Exception:
+        pronta = None
+    if pronta is not None:
+        df, idade_min = pronta
+        _crono_excel("Excel: cópia pronta (pré-carga)", _t.perf_counter() - _t0,
+                     f"{aba} · {idade_min:.0f} min")
+        return (df.head(limite).copy() if limite else df.copy()), ""
+    try:
+        _por_que = _pc.motivo()
+    except Exception:
+        _por_que = ""
+    if _por_que:
+        _crono_excel("Excel: sem cópia pronta", 0.0, f"{aba} · {_por_que}")
+    return _ler_direto(aba, limite)
+
+
+def _ler_direto(aba, limite=None):
+    """`ler` sem a pré-carga: baixa e abre o arquivo aqui mesmo."""
+    import pandas as pd
+    import time as _t
+    # CRONÔMETRO (06/12): o Excel era a única fonte pesada fora do painel
+    # «Onde foram os segundos». Baixar e ABRIR se medem separados: os bytes
+    # ficam em cache, mas o arquivo de 12 MB é aberto de novo a cada aba lida.
+    _t0 = _t.perf_counter()
     dados, erro = _bytes_do_arquivo()
+    _crono_excel("Excel: baixar arquivo", _t.perf_counter() - _t0, aba)
     if erro or not dados:
         return pd.DataFrame(), erro or "A fonte não devolveu o arquivo."
+    _t0 = _t.perf_counter()
     try:
         wb = _workbook(dados)
     except Exception as e:
@@ -288,34 +324,51 @@ def ler(aba, limite=None):
         if aba not in wb.sheetnames:
             return pd.DataFrame(), (f"A aba «{aba}» não existe. Existem: "
                                     + ", ".join(wb.sheetnames))
-        ws = wb[aba]
-        linhas = []
-        cabecalho = None
-        for linha in ws.iter_rows(values_only=True):
-            if cabecalho is None:
-                # A LINHA VAZIA ACIMA DO CABEÇALHO (15/10): a DEVOLUÇÕES 2026
-                # tem a linha 1 em branco e os nomes na 2. Tomada como
-                # cabeçalho, nenhuma coluna era achada e o Studio lia ZERO
-                # devoluções em todos os meses — com a planilha cheia.
-                if all(c is None or str(c).strip() == "" for c in linha):
-                    continue
-                cabecalho = _cabecalho(linha)
-                continue
-            if all(c is None or str(c).strip() == "" for c in linha):
-                continue
-            # LINHA MAIS CURTA QUE O CABEÇALHO: lida sem a declaração de
-            # tamanho (`planilha_xlsx.abrir`), a linha acaba na última célula
-            # preenchida, e uma só delas derrubava a aba inteira no pandas
-            # ("10 columns passed, passed data had 9 columns").
-            linha = tuple(linha[:len(cabecalho)])
-            linhas.append(linha + (None,) * (len(cabecalho) - len(linha)))
-            if limite and len(linhas) >= limite:
-                break
+        cabecalho, linhas = linhas_da_aba(wb[aba], limite)
         return pd.DataFrame(linhas, columns=cabecalho or []), ""
     except Exception as e:
         return pd.DataFrame(), f"Falhou lendo «{aba}»: {str(e)[:140]}"
     finally:
         wb.close()
+        _crono_excel("Excel: abrir e ler aba", _t.perf_counter() - _t0, aba)
+
+
+def linhas_da_aba(ws, limite=None):
+    """(cabecalho, linhas) de uma aba aberta. Uma regra só para o Studio e
+    para a pré-carga: as duas montam o DataFrame com o MESMO par, e por isso
+    a cópia pronta é igual à leitura daqui, valor a valor."""
+    linhas = []
+    cabecalho = None
+    for linha in ws.iter_rows(values_only=True):
+        if cabecalho is None:
+            # A LINHA VAZIA ACIMA DO CABEÇALHO (15/10): a DEVOLUÇÕES 2026
+            # tem a linha 1 em branco e os nomes na 2. Tomada como
+            # cabeçalho, nenhuma coluna era achada e o Studio lia ZERO
+            # devoluções em todos os meses — com a planilha cheia.
+            if all(c is None or str(c).strip() == "" for c in linha):
+                continue
+            cabecalho = _cabecalho(linha)
+            continue
+        if all(c is None or str(c).strip() == "" for c in linha):
+            continue
+        # LINHA MAIS CURTA QUE O CABEÇALHO: lida sem a declaração de
+        # tamanho (`planilha_xlsx.abrir`), a linha acaba na última célula
+        # preenchida, e uma só delas derrubava a aba inteira no pandas
+        # ("10 columns passed, passed data had 9 columns").
+        linha = tuple(linha[:len(cabecalho)])
+        linhas.append(linha + (None,) * (len(cabecalho) - len(linha)))
+        if limite and len(linhas) >= limite:
+            break
+    return cabecalho, linhas
+
+
+def _crono_excel(rotulo, seg, detalhe=""):
+    """Registra no painel do gestor; medir nunca derruba a leitura."""
+    try:
+        import cronometro
+        cronometro.marcar(rotulo, seg, detalhe)
+    except Exception:
+        pass
 
 
 def _cabecalho(linha):
@@ -339,6 +392,14 @@ def _cabecalho(linha):
 
 def limpar():
     """Esquece o arquivo baixado. Para a tela que acabou de pedir releitura."""
+    # «Reler agora» é pedido de ler o arquivo DE AGORA: a cópia pronta do
+    # serviço da TV pode ter até 15 min, e devolvê-la desmentiria o botão.
+    # Até a próxima cópia nascer depois deste clique, lê daqui.
+    try:
+        import pre_carga as _pc
+        _pc.ignorar_copias_anteriores()
+    except Exception:
+        pass
     for f in (_baixar, _baixar_do_link, _baixar_pela_graph):
         try:
             f.clear()
@@ -504,6 +565,47 @@ if __name__ == "__main__":
     finally:
         _est_t.tabela_de_sku_da_planilha = _orig_tb
     ok("limpar() joga fora a cópia de SKU do Estoque", _lim == [1])
+
+    # ── CRONÔMETRO (06/12): ler() registra baixar e abrir, separados ──────
+    # Pela cadeia real: um .xlsx de verdade passa por _bytes_do_arquivo →
+    # planilha_xlsx.abrir → ler, e o painel tem de receber as duas medidas.
+    import io as _io, openpyxl as _ox, cronometro as _cr
+    _wb = _ox.Workbook(); _ws = _wb.active; _ws.title = "BASE"
+    _ws.append(["Data", "Valor"]); _ws.append(["01/12/2026", 10]); _ws.append(["02/12/2026", 20])
+    _buf = _io.BytesIO(); _wb.save(_buf)
+    _orig_bytes, _orig_marcar = _bytes_do_arquivo, _cr.marcar
+    _vistas = []
+    try:
+        _bytes_do_arquivo = lambda: (_buf.getvalue(), "")
+        _cr.marcar = lambda r, s, d="": _vistas.append((r, d))
+        _df_c, _err_c = ler("BASE")
+    finally:
+        _bytes_do_arquivo, _cr.marcar = _orig_bytes, _orig_marcar
+    ok("cronômetro: ler() lê a aba e registra baixar E abrir, com o nome da aba",
+       not _err_c and len(_df_c) == 2
+       and ("Excel: baixar arquivo", "BASE") in _vistas
+       and ("Excel: abrir e ler aba", "BASE") in _vistas)
+
+    # ── linhas_da_aba / _ler_direto (06/12): a regra que a pré-carga usa ──
+    # As duas leituras (daqui e do serviço da TV) montam o DataFrame com o
+    # MESMO par; se a regra mudar num lado só, a cópia deixa de ser igual.
+    _wb2 = _ox.Workbook(); _ws2 = _wb2.active; _ws2.title = "DEV"
+    _ws2.append([None, None]); _ws2.append(["Data", "Motivo"])
+    _ws2.append(["03/11", "Defeito"]); _ws2.append([None, None]); _ws2.append(["04/11"])
+    _buf2 = _io.BytesIO(); _wb2.save(_buf2)
+    _cab2, _lin2 = linhas_da_aba(_workbook(_buf2.getvalue())["DEV"])
+    ok("linhas_da_aba: pula a linha vazia ACIMA do cabeçalho e a do meio, e completa a curta",
+       _cab2 == ["Data", "Motivo"] and _lin2 == [("03/11", "Defeito"), ("04/11", None)])
+    _orig_bytes2 = _bytes_do_arquivo
+    try:
+        _bytes_do_arquivo = lambda: (_buf2.getvalue(), "")
+        _d2, _e2 = _ler_direto("DEV")
+        _dl, _el = _ler_direto("DEV", limite=1)
+    finally:
+        _bytes_do_arquivo = _orig_bytes2
+    ok("_ler_direto: o DataFrame sai do par de linhas_da_aba, e o limite corta",
+       not _e2 and _d2.values.tolist() == [["03/11", "Defeito"], ["04/11", None]]
+       and len(_dl) == 1)
 
     print("\nfalhas:", falhas)
     # O CÓDIGO DE SAÍDA: sem ele, o `conferir.py` e o `checar_mutacao.py`

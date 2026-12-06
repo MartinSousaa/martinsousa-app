@@ -3587,8 +3587,8 @@ MUTACOES = [
     (
         "a linha vazia acima do cabecalho volta a virar cabecalho",
         "controle_ms.py",
-        '                if all(c is None or str(c).strip() == "" for c in linha):\n                    continue\n',
-        "",
+        '            if all(c is None or str(c).strip() == "" for c in linha):\n                continue\n            cabecalho = _cabecalho(linha)\n',
+        "            cabecalho = _cabecalho(linha)\n",
         ["python3", "controle_ms.py"],
     ),
     (
@@ -3892,8 +3892,8 @@ MUTACOES = [
     (
         "a linha curta volta a derrubar a aba do Controle MS",
         "controle_ms.py",
-        "            linhas.append(linha + (None,) * (len(cabecalho) - len(linha)))\n",
-        "            linhas.append(linha)\n",
+        "        linhas.append(linha + (None,) * (len(cabecalho) - len(linha)))\n",
+        "        linhas.append(linha)\n",
         ["python3", "controle_ms.py"],
     ),
     (
@@ -5632,6 +5632,36 @@ MUTACOES = [
           '            st.rerun()')],
         None,
         ["python3", "checar_interacao.py"],
+    ),
+    (
+        'a tela volta a baixar e abrir o Excel com a cópia pronta do serviço da TV (06/12)',
+        "controle_ms.py",
+        [("    if pronta is not None:\n        df, idade_min", "    if False:\n        df, idade_min")],
+        None,
+        ["python3", "pre_carga.py"],
+    ),
+    (
+        'a cópia truncada do Excel volta a valer — menos linhas que o manifesto (06/12)',
+        "pre_carga.py",
+        [('        if linhas is None or len(linhas) != info.get("linhas"):',
+          '        if linhas is None:')],
+        None,
+        ["python3", "pre_carga.py"],
+    ),
+    (
+        'as abas do financeiro voltam a sair do serviço público sem senha (06/12)',
+        "pre_carga.py",
+        [('    if not certa or not hmac.compare_digest(str(senha_recebida or ""), certa):',
+          '    if False:')],
+        None,
+        ["python3", "pre_carga.py"],
+    ),
+    (
+        'a pergunta ao serviço da TV volta a sair a cada leitura de aba, dentro do desenho (06/12)',
+        "pre_carga.py",
+        [('    if agora - _ESTADO["consultado_em"] < CONSULTA_SEG:', '    if False:')],
+        None,
+        ["python3", "pre_carga.py"],
     ),
     (
         'o foco da barra de bipe volta a ser pedido de dentro da caixinha, e o Chromium ignora (04/12)',
