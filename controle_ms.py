@@ -277,9 +277,16 @@ def ler(aba, limite=None):
     usa para mostrar as primeiras sem pagar a planilha inteira.
     """
     import pandas as pd
+    import time as _t
+    # CRONÔMETRO (06/12): o Excel era a única fonte pesada fora do painel
+    # «Onde foram os segundos». Baixar e ABRIR se medem separados: os bytes
+    # ficam em cache, mas o arquivo de 12 MB é aberto de novo a cada aba lida.
+    _t0 = _t.perf_counter()
     dados, erro = _bytes_do_arquivo()
+    _crono("Excel: baixar arquivo", _t.perf_counter() - _t0, aba)
     if erro or not dados:
         return pd.DataFrame(), erro or "A fonte não devolveu o arquivo."
+    _t0 = _t.perf_counter()
     try:
         wb = _workbook(dados)
     except Exception as e:
@@ -316,6 +323,16 @@ def ler(aba, limite=None):
         return pd.DataFrame(), f"Falhou lendo «{aba}»: {str(e)[:140]}"
     finally:
         wb.close()
+        _crono("Excel: abrir e ler aba", _t.perf_counter() - _t0, aba)
+
+
+def _crono(rotulo, seg, detalhe=""):
+    """Registra no painel do gestor; medir nunca derruba a leitura."""
+    try:
+        import cronometro
+        cronometro.marcar(rotulo, seg, detalhe)
+    except Exception:
+        pass
 
 
 def _cabecalho(linha):
@@ -504,6 +521,26 @@ if __name__ == "__main__":
     finally:
         _est_t.tabela_de_sku_da_planilha = _orig_tb
     ok("limpar() joga fora a cópia de SKU do Estoque", _lim == [1])
+
+    # ── CRONÔMETRO (06/12): ler() registra baixar e abrir, separados ──────
+    # Pela cadeia real: um .xlsx de verdade passa por _bytes_do_arquivo →
+    # planilha_xlsx.abrir → ler, e o painel tem de receber as duas medidas.
+    import io as _io, openpyxl as _ox, cronometro as _cr
+    _wb = _ox.Workbook(); _ws = _wb.active; _ws.title = "BASE"
+    _ws.append(["Data", "Valor"]); _ws.append(["01/12/2026", 10]); _ws.append(["02/12/2026", 20])
+    _buf = _io.BytesIO(); _wb.save(_buf)
+    _orig_bytes, _orig_marcar = _bytes_do_arquivo, _cr.marcar
+    _vistas = []
+    try:
+        _bytes_do_arquivo = lambda: (_buf.getvalue(), "")
+        _cr.marcar = lambda r, s, d="": _vistas.append((r, d))
+        _df_c, _err_c = ler("BASE")
+    finally:
+        _bytes_do_arquivo, _cr.marcar = _orig_bytes, _orig_marcar
+    ok("cronômetro: ler() lê a aba e registra baixar E abrir, com o nome da aba",
+       not _err_c and len(_df_c) == 2
+       and ("Excel: baixar arquivo", "BASE") in _vistas
+       and ("Excel: abrir e ler aba", "BASE") in _vistas)
 
     print("\nfalhas:", falhas)
     # O CÓDIGO DE SAÍDA: sem ele, o `conferir.py` e o `checar_mutacao.py`

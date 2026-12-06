@@ -50,9 +50,26 @@ def _lista():
     return st.session_state[CHAVE]
 
 
+CHAVE_T0 = "_crono_t0"
+
+
 def zerar():
-    """Começa a contagem desta passada."""
+    """Começa a contagem desta passada — e o relógio da TELA INTEIRA."""
     st.session_state[CHAVE] = []
+    st.session_state[CHAVE_T0] = time.perf_counter()
+
+
+def divisao(total_tela, fontes):
+    """(fontes, resto) em segundos. Pura.
+
+    O que a pessoa espera ao clicar é a TELA INTEIRA; as fontes externas são
+    só uma parte. Sem o total, o painel dizia quanto custou o Trello e não
+    dizia se ele era 90% da espera ou 10% (dono, 06/12: «quanto cairia de 1
+    minuto?»). O resto é cálculo e desenho — o que a leitura em segundo plano
+    NÃO tira da espera."""
+    total_tela = max(float(total_tela or 0.0), 0.0)
+    fontes = min(max(float(fontes or 0.0), 0.0), total_tela) if total_tela else max(float(fontes or 0.0), 0.0)
+    return fontes, max(total_tela - fontes, 0.0)
 
 
 class medir:
@@ -117,7 +134,11 @@ def painel(titulo="⏱️ Onde foram os segundos desta tela"):
     """Mostra a conta da passada atual. Só faz sentido para quem investiga."""
     medidas = list(_lista())
     total = sum(m["seg"] for m in medidas)
-    with st.expander(f"{titulo} — {total:.1f}s em {len(medidas)} chamada(s) · "
+    t0 = st.session_state.get(CHAVE_T0)
+    tela = (time.perf_counter() - t0) if t0 else 0.0
+    _f, resto = divisao(tela, total)
+    with st.expander(f"{titulo} — tela {tela:.1f}s · fontes externas {total:.1f}s "
+                     f"em {len(medidas)} chamada(s) · cálculo e desenho {resto:.1f}s · "
                      f"processo com {idade_processo_min():.0f} min", expanded=False):
         if not medidas:
             st.caption("Nenhuma chamada externa nesta passada — veio tudo de cache.")
@@ -139,3 +160,21 @@ def painel(titulo="⏱️ Onde foram os segundos desta tela"):
         for rotulo, d in por_rotulo.items():
             if d["detalhes"]:
                 st.caption(f"{rotulo}: " + " · ".join(d["detalhes"][:6]))
+
+
+if __name__ == "__main__":
+    falhas = 0
+
+    def ok(nome, cond):
+        global falhas
+        falhas += not cond
+        print(("ok    " if cond else "FALHA ") + nome)
+
+    ok("divisao: 60 s de tela com 45 s de fontes deixa 15 s de cálculo",
+       divisao(60, 45) == (45, 15))
+    ok("divisao: fonte maior que a tela (relógios diferentes) não dá resto negativo",
+       divisao(10, 12) == (10, 0))
+    ok("divisao: sem relógio da tela, o resto é zero e as fontes aparecem",
+       divisao(0, 3) == (3, 0))
+    print("\nfalhas:", falhas)
+    raise SystemExit(1 if falhas else 0)
