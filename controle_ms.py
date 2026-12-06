@@ -283,7 +283,7 @@ def ler(aba, limite=None):
     # ficam em cache, mas o arquivo de 12 MB é aberto de novo a cada aba lida.
     _t0 = _t.perf_counter()
     dados, erro = _bytes_do_arquivo()
-    _crono("Excel: baixar arquivo", _t.perf_counter() - _t0, aba)
+    _crono_excel("Excel: baixar arquivo", _t.perf_counter() - _t0, aba)
     if erro or not dados:
         return pd.DataFrame(), erro or "A fonte não devolveu o arquivo."
     _t0 = _t.perf_counter()
@@ -323,10 +323,10 @@ def ler(aba, limite=None):
         return pd.DataFrame(), f"Falhou lendo «{aba}»: {str(e)[:140]}"
     finally:
         wb.close()
-        _crono("Excel: abrir e ler aba", _t.perf_counter() - _t0, aba)
+        _crono_excel("Excel: abrir e ler aba", _t.perf_counter() - _t0, aba)
 
 
-def _crono(rotulo, seg, detalhe=""):
+def _crono_excel(rotulo, seg, detalhe=""):
     """Registra no painel do gestor; medir nunca derruba a leitura."""
     try:
         import cronometro
