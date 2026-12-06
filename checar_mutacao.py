@@ -3587,8 +3587,8 @@ MUTACOES = [
     (
         "a linha vazia acima do cabecalho volta a virar cabecalho",
         "controle_ms.py",
-        '                if all(c is None or str(c).strip() == "" for c in linha):\n                    continue\n',
-        "",
+        '            if all(c is None or str(c).strip() == "" for c in linha):\n                continue\n            cabecalho = _cabecalho(linha)\n',
+        "            cabecalho = _cabecalho(linha)\n",
         ["python3", "controle_ms.py"],
     ),
     (
@@ -3892,8 +3892,8 @@ MUTACOES = [
     (
         "a linha curta volta a derrubar a aba do Controle MS",
         "controle_ms.py",
-        "            linhas.append(linha + (None,) * (len(cabecalho) - len(linha)))\n",
-        "            linhas.append(linha)\n",
+        "        linhas.append(linha + (None,) * (len(cabecalho) - len(linha)))\n",
+        "        linhas.append(linha)\n",
         ["python3", "controle_ms.py"],
     ),
     (
