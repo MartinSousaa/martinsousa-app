@@ -6062,6 +6062,13 @@ def _conferir_as_mutacoes(falhas):
         if _reprovou(codigo, saida):
             print(f"FALHA  `{' '.join(cmd)}` ja reprova SEM mutacao nenhuma "
                   "— toda entrada que depende dele esta verde por acidente")
+            # O QUE reprovou (08/12): a segunda passada acusou o
+            # `conferir.py --rapido` e ele passou logo depois, à mão — sem
+            # as linhas da falha não havia como achar a raiz.
+            _linhas = [l for l in saida.split("\n")
+                       if "FALHA" in l or "Traceback" in l or "Error" in l]
+            for _l in (_linhas or saida.strip().split("\n")[-5:])[:12]:
+                print(f"         | {_l[:150]}")
             falhas += 1
 
     for nome, arquivo, certo, errado, cmd in MUTACOES:
