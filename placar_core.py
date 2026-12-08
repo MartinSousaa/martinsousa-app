@@ -1042,8 +1042,124 @@ def _cru_que_cobre(desde_iso, agora):
     return melhor[1] if melhor else None
 
 
+# ── LEITURA POR PARTES DO HISTÓRICO (dono, 06/12) ─────────────────────────────
+# «Fazer uma leitura inteira uma vez por dia, na parte da manhã. No decorrer
+# do dia, somente da última linha para baixo.» — «leitura completa às 6h».
+#
+# Antes: a cada 5 minutos o cache vencia e o Studio relia 120 DIAS de ações
+# (6 fatias em paralelo, até 30 páginas de mil cada), dentro do clique de
+# alguém. Agora a leitura completa fica guardada como BASE, e o cache vencido
+# pede ao Trello só o que veio DEPOIS da ação mais nova da base — uma página.
+#
+# Ação do Trello não muda depois de criada: o que é novo está sempre no fim.
+# O que a base NÃO vê até a próxima leitura completa é ação APAGADA (cartão
+# excluído) — é exatamente a troca que o dono escolheu: a leitura das 6h
+# acerta isso todo dia.
+#
+# Volta à leitura completa, em vez de remendar, quando: não há base (o
+# processo acabou de subir), a base é de antes das 6h de hoje, a janela
+# pedida é mais longa que a da base, a base veio com erro ou truncada, ou a
+# leitura das novas falhou/truncou. Na dúvida, o caminho é o de antes.
+_BASE_CRU = {}
+HORA_LEITURA_COMPLETA = 6     # horário de Brasília
+SOBREPOSICAO_MIN = 5          # relê 5 min antes da ação mais nova; repetida sai pelo id
+
+
+def _ultima_leitura_completa_devida(agora_dt=None):
+    """A última 6h de Brasília que já passou — a base tem de ser posterior a ela."""
+    a = (agora_dt or datetime.now(timezone.utc)).astimezone(FUSO)
+    seis = a.replace(hour=HORA_LEITURA_COMPLETA, minute=0, second=0, microsecond=0)
+    if a < seis:
+        seis -= timedelta(days=1)
+    return seis
+
+
+def _chave_acao(ac):
+    """Identidade da ação. O Trello manda `id` em toda ação; sem ele, o
+    conteúdo inteiro faz as vezes — repetida nunca entra duas vezes."""
+    if ac.get("id"):
+        return ac["id"]
+    import json as _json_ch
+    return _json_ch.dumps(ac, sort_keys=True, default=str)
+
+
+def _guardar_base_cru(desde_iso, por_card, diag, agora_dt=None):
+    datas = [a.get("date") or "" for l in por_card.values() for a in l]
+    _BASE_CRU["base"] = {
+        "desde": desde_iso or "",
+        "por_card": por_card,
+        "chaves": {_chave_acao(a) for l in por_card.values() for a in l},
+        "ultima": max(datas) if datas else "",
+        "completa_em": agora_dt or datetime.now(timezone.utc),
+        "diag": dict(diag),
+    }
+
+
+def _incremento_cru(desde_iso, agora_dt=None):
+    """(por_card, diag) com a base mais as ações novas, ou (None, motivo) quando
+    só a leitura completa serve."""
+    base = _BASE_CRU.get("base")
+    if not base:
+        return None, "sem base (processo novo)"
+    if base["completa_em"] < _ultima_leitura_completa_devida(agora_dt):
+        return None, "leitura completa das 6h"
+    if (desde_iso or "") < base["desde"]:
+        return None, "janela mais longa que a base"
+    if base["diag"].get("erro") or base["diag"].get("truncado"):
+        return None, "base veio incompleta"
+    if not base["ultima"]:
+        return None, "base vazia"
+    try:
+        ult = datetime.fromisoformat(base["ultima"].replace("Z", "+00:00"))
+    except ValueError:
+        return None, "data da base ilegível"
+    desde_novas = (ult - timedelta(minutes=SOBREPOSICAO_MIN)).strftime(
+        "%Y-%m-%dT%H:%M:%S.000Z")
+    acoes, tipos, erro, http, paginas, truncado = _paginar_fatia(
+        desde_novas, None, PAGINAS_POR_FATIA)
+    if erro or truncado:
+        return None, f"leitura das novas falhou: {erro or 'truncada'}"
+    novas = []
+    chaves = set(base["chaves"])
+    for ac in acoes:
+        k = _chave_acao(ac)
+        if k in chaves:
+            continue
+        chaves.add(k)
+        novas.append(ac)
+    # Cópia rasa, e troca inteira no fim: outra execução pode estar lendo a
+    # base agora, e lista mexida no meio de uma leitura é página quebrada.
+    por_card = dict(base["por_card"])
+    por_cartao_novo = {}
+    for ac in novas:   # o Trello devolve do mais novo para o mais antigo
+        cid = (ac.get("data") or {}).get("card", {}).get("id")
+        if cid:
+            por_cartao_novo.setdefault(cid, []).append(ac)
+    for cid, lista in por_cartao_novo.items():
+        por_card[cid] = lista + por_card.get(cid, [])
+    datas = [base["ultima"]] + [a.get("date") or "" for a in novas]
+    diag = dict(base["diag"])
+    diag["tipos"] = dict(diag.get("tipos") or {})
+    for ac in novas:
+        t = ac.get("type", "?")
+        diag["tipos"][t] = diag["tipos"].get(t, 0) + 1
+    diag["acoes"] = diag.get("acoes", 0) + len(novas)
+    diag["paginas"] = diag.get("paginas", 0) + paginas
+    diag["cartoes"] = len(por_card)
+    if http is not None:
+        diag["http"] = http
+    diag["leitura"] = f"só as novas: {len(novas)}"
+    _BASE_CRU["base"] = {**base, "por_card": por_card, "chaves": chaves,
+                         "ultima": max(datas), "diag": dict(diag)}
+    return por_card, diag
+
+
 def _acoes_cru_cache(desde_iso, max_paginas):
-    """_acoes_cru com cache de 5 min — a leitura crua e cara e serve a todos."""
+    """_acoes_cru com cache de 5 min — a leitura crua e cara e serve a todos.
+
+    Cache vencido não relê tudo: pede só as ações novas (`_incremento_cru`).
+    A leitura inteira fica para a primeira depois das 6h e para os casos em
+    que a base não serve."""
     import time as _t
     chave = f"cru|{desde_iso}|{max_paginas}"
     agora = _t.time()
@@ -1051,14 +1167,19 @@ def _acoes_cru_cache(desde_iso, max_paginas):
     if c and agora - c["ts"] < 300:
         DIAGNOSTICO_POR_FILTRO["cru"] = dict(c.get("diag", {}))
         return c["data"]
-    diag = {"erro": None, "paginas": 0, "acoes": 0, "cartoes": 0, "http": None,
-            "filtro": "cru", "tipos": {}}
-    por_card = _acoes_cru(desde_iso, max_paginas, diag)
-    diag["cartoes"] = len(por_card)
+    por_card, diag = _incremento_cru(desde_iso)
+    if por_card is None:
+        motivo = diag
+        diag = {"erro": None, "paginas": 0, "acoes": 0, "cartoes": 0, "http": None,
+                "filtro": "cru", "tipos": {}}
+        por_card = _acoes_cru(desde_iso, max_paginas, diag)
+        diag["cartoes"] = len(por_card)
+        diag["leitura"] = f"completa ({motivo})"
+        _guardar_base_cru(desde_iso, por_card, diag)
     DIAGNOSTICO_POR_FILTRO["cru"] = dict(diag)
     _acoes_cache[chave] = {"ts": agora, "data": por_card, "diag": dict(diag)}
     _crono("Trello: ações", _t.time() - agora,
-           f"MISS chave={chave[:34]} · {len(_acoes_cache)} entradas")
+           f"MISS {diag.get('leitura', '')} · chave={chave[:34]}")
     _podar(_acoes_cache, agora)
     return por_card
 
@@ -4531,6 +4652,131 @@ if __name__ == "__main__":
     ok("o corte usa a hora da rotina do fim de expediente",
        corte_do_trecho(datetime(2026, 10, 8, 13, tzinfo=timezone.utc))
        .astimezone(FUSO).strftime("%H:%M") == "18:30")
+
+    # ── LEITURA POR PARTES DO HISTÓRICO (08/12) ─────────────────────────────
+    # A CADEIA INTEIRA: `_acoes_cru_cache` → `_acoes_cru` → `_paginar_fatia`
+    # → `requests.get`, com um Trello de mentira que respeita since, before,
+    # limit e a ordem do mais novo para o mais antigo. Só a rede é trocada.
+    # A régua é a LEITURA COMPLETA do mesmo estado: o que a leitura por partes
+    # entrega tem de ser, cartão a cartão, o que a completa entregaria.
+    import requests as _rq_inc
+
+    class _RespInc:
+        def __init__(self, dados, status=200):
+            self._d, self.status_code, self.ok = dados, status, status == 200
+            self.text = ""
+
+        def json(self):
+            return self._d
+
+    _TRELLO_FALSO = {"acoes": [], "chamadas": 0, "falhar": False}
+
+    def _get_falso(url, params=None, **kw):
+        _TRELLO_FALSO["chamadas"] += 1
+        if _TRELLO_FALSO["falhar"]:
+            return _RespInc([], 500)
+        p = params or {}
+        sel = [a for a in _TRELLO_FALSO["acoes"]
+               if (not p.get("since") or a["date"] > p["since"])
+               and (not p.get("before") or a["date"] < p["before"])]
+        sel.sort(key=lambda a: a["date"], reverse=True)
+        return _RespInc([dict(a) for a in sel[:int(p.get("limit", 1000))]])
+
+    def _acao_falsa(n, quando, cartao):
+        return {"id": f"a{n:06d}", "type": "updateCard",
+                "date": quando.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "data": {"card": {"id": f"c{cartao}"}, "old": {"idList": "x"}}}
+
+    def _por_ids(pc):
+        return {cid: sorted(a["id"] for a in l) for cid, l in pc.items()}
+
+    _agora_inc = datetime.now(timezone.utc)
+    _TRELLO_FALSO["acoes"] = [
+        _acao_falsa(i, _agora_inc - timedelta(hours=2, minutes=i * 40), i % 37)
+        for i in range(3000)]           # ~83 dias, 3 páginas por fatia
+    _desde_inc = _desde_padrao()
+    _get_orig = _rq_inc.get
+    _rq_inc.get = _get_falso
+    try:
+        _acoes_cache.clear()
+        _BASE_CRU.clear()
+        _pc1 = _acoes_cru_cache(_desde_inc, 20)
+        ok("leitura por partes: a primeira é completa e guarda a base",
+           bool(_BASE_CRU.get("base"))
+           and "completa (sem base" in DIAGNOSTICO_POR_FILTRO["cru"].get("leitura", ""))
+        ok("leitura por partes: a completa traz as 3000 ações",
+           sum(len(set(a["id"] for a in l)) for l in _pc1.values()) == 3000)
+
+        # Chegam ações novas — uma delas no mesmo segundo da mais nova da
+        # base, e a mais nova da base volta na janela de sobreposição.
+        _novas = [_acao_falsa(90000 + i, _agora_inc - timedelta(minutes=50 - i * 9), i % 5)
+                  for i in range(5)]
+        _novas.append(_acao_falsa(90010, _agora_inc - timedelta(hours=2), 3))
+        _TRELLO_FALSO["acoes"] += _novas
+        for _e in _acoes_cache.values():
+            _e["ts"] -= 400                     # o cache de 5 min venceu
+        _TRELLO_FALSO["chamadas"] = 0
+        _pc2 = _acoes_cru_cache(_desde_inc, 20)
+        _chamadas_inc = _TRELLO_FALSO["chamadas"]
+        _BASE_CRU.clear()
+        _diag_ref = {"erro": None, "paginas": 0, "acoes": 0, "cartoes": 0,
+                     "http": None, "filtro": "cru", "tipos": {}}
+        _ref = _acoes_cru(_desde_inc, 20, _diag_ref)
+        ok("leitura por partes: cache vencido pede UMA página, não 120 dias "
+           f"({_chamadas_inc} chamada(s))", _chamadas_inc == 1)
+        ok("leitura por partes: o resultado é, cartão a cartão, o da leitura completa",
+           _por_ids(_pc2) == {c: sorted(set(v)) for c, v in _por_ids(_ref).items()})
+        ok("leitura por partes: a ação da sobreposição não entra duas vezes",
+           all(len(l) == len(set(a["id"] for a in l)) for l in _pc2.values()))
+        ok("leitura por partes: a nova vem antes no cartão (mais nova primeiro)",
+           [a["date"] for a in _pc2["c4"]] == sorted((a["date"] for a in _pc2["c4"]),
+                                                     reverse=True))
+        ok("leitura por partes: o diagnóstico diz que leu só as novas",
+           DIAGNOSTICO_POR_FILTRO["cru"].get("leitura") == "só as novas: 6"
+           and DIAGNOSTICO_POR_FILTRO["cru"].get("acoes") == 3006)
+
+        # As 6h: base de ontem → leitura completa, mesmo com cache vencido.
+        _acoes_cache.clear()
+        _BASE_CRU.clear()
+        _acoes_cru_cache(_desde_inc, 20)
+        _BASE_CRU["base"]["completa_em"] -= timedelta(days=1)
+        for _e in _acoes_cache.values():
+            _e["ts"] -= 400
+        _TRELLO_FALSO["chamadas"] = 0
+        _acoes_cru_cache(_desde_inc, 20)
+        ok("leitura por partes: base de antes das 6h → leitura completa",
+           _TRELLO_FALSO["chamadas"] > 1
+           and "leitura completa das 6h" in DIAGNOSTICO_POR_FILTRO["cru"]["leitura"])
+
+        # Janela mais longa que a base: só a completa enxerga o que falta.
+        _r_long = _incremento_cru("2000-01-01T00:00:00.000Z")
+        ok("leitura por partes: janela mais longa que a base → completa",
+           _r_long[0] is None and "mais longa" in _r_long[1])
+        _r_curta = _incremento_cru(_desde_curto(30))
+        ok("leitura por partes: janela mais curta é servida pela base",
+           _r_curta[0] is not None)
+
+        # Trello fora do ar na leitura das novas: não remenda, relê.
+        _TRELLO_FALSO["falhar"] = True
+        _r_err = _incremento_cru(_desde_inc)
+        _TRELLO_FALSO["falhar"] = False
+        ok("leitura por partes: falha ao ler as novas → completa, não base velha",
+           _r_err[0] is None and "falhou" in _r_err[1])
+
+        _BASE_CRU["base"]["diag"]["truncado"] = True
+        ok("leitura por partes: base truncada nunca é remendada",
+           _incremento_cru(_desde_inc)[0] is None)
+    finally:
+        _rq_inc.get = _get_orig
+        _acoes_cache.clear()
+        _BASE_CRU.clear()
+
+    ok("6h: às 05:59 de Brasília a leitura devida é a de ontem",
+       _ultima_leitura_completa_devida(datetime(2026, 12, 8, 8, 59, tzinfo=timezone.utc))
+       == datetime(2026, 12, 7, 6, tzinfo=FUSO))
+    ok("6h: às 06:00 de Brasília a leitura devida é a de hoje",
+       _ultima_leitura_completa_devida(datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc))
+       == datetime(2026, 12, 8, 6, tzinfo=FUSO))
 
     print("\nfalhas:", falhas)
     # O CODIGO DE SAIDA. Sem ele, quem le `returncode` ve este modulo como

@@ -3896,6 +3896,36 @@ MUTACOES = [
         "        linhas.append(linha)\n",
         ["python3", "controle_ms.py"],
     ),
+    # Leitura por partes do historico do Trello (dono, 06/12: completa as 6h,
+    # no resto do dia so as novas).
+    (
+        "a leitura completa das 6h deixa de acontecer",
+        "placar_core.py",
+        '    if base["completa_em"] < _ultima_leitura_completa_devida(agora_dt):\n        return None, "leitura completa das 6h"\n',
+        "",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "a acao repetida da sobreposicao entra duas vezes",
+        "placar_core.py",
+        "        if k in chaves:\n            continue\n",
+        "",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "falha ao ler as acoes novas serve a base velha",
+        "placar_core.py",
+        "    if erro or truncado:\n        return None, f\"leitura das novas falhou: {erro or 'truncada'}\"\n",
+        "",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "cache vencido volta a reler os 120 dias do Trello",
+        "placar_core.py",
+        "    por_card, diag = _incremento_cru(desde_iso)\n",
+        "    por_card, diag = None, \"desligado\"\n",
+        ["python3", "placar_core.py"],
+    ),
     (
         "a aba Faturamento some da Visao Geral",
         "visao_geral.py",
