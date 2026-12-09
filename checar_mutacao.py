@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 import time
+import tempfile
 
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 
@@ -6069,6 +6070,15 @@ def _conferir_as_mutacoes(falhas):
                        if "FALHA" in l or "Traceback" in l or "Error" in l]
             for _l in (_linhas or saida.strip().split("\n")[-5:])[:12]:
                 print(f"         | {_l[:150]}")
+            # E A SAIDA INTEIRA VAI PARA O DISCO (09/12): o `conferir.py`
+            # que chama este arquivo so repete as linhas que COMECAM com
+            # FALHA — as de cima sumiam, e a segunda reprovacao seguida
+            # chegou sem causa outra vez.
+            _arq_f = os.path.join(tempfile.gettempdir(),
+                                  "checar_mutacao_prechecagem.txt")
+            with open(_arq_f, "w", encoding="utf-8") as _fh:
+                _fh.write(f"$ {' '.join(cmd)}  (codigo {codigo})\n{saida}")
+            print(f"FALHA  saida inteira em {_arq_f}")
             falhas += 1
 
     for nome, arquivo, certo, errado, cmd in MUTACOES:
