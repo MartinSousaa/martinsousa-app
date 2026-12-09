@@ -271,7 +271,10 @@ def main():
         # 84 mutacoes, e sete delas rodam `checar_prompts` (~100s cada).
         # Teto apertado aqui NAO e conferencia mais rapida: e um KILL no
         # meio, e o KILL foi o que deixou o repositorio mutado em 30/09.
-        _teto = 7200 if v == "checar_mutacao.py" else 900
+        # 08/12: com 645 entradas ele passou de 7200s (cada entrada roda o
+        # comando dela; nenhuma travou — as de placar_core levam 10s cada).
+        # O teto acompanha o tamanho, e o custo de cada entrada nova é dele.
+        _teto = 10800 if v == "checar_mutacao.py" else 900
         cod, saida = _roda(cmd, limite=_teto)
         if v == "checar_mutacao.py":
             _c2, _s2 = _roda([sys.executable, v, "--socorro"], limite=120)

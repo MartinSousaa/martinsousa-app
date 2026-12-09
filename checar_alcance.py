@@ -809,6 +809,7 @@ def main():
         # cache de leitura, como os do Trello e do Bling acima.
         "imagem.py:_FOTOS_DRIVE_CACHE": "bytes de foto do Drive, com chave de id de arquivo",
         "placar_core.py:_acoes_cache": "acoes do Trello, com chave de janela",
+        "placar_core.py:_BASE_CRU": "historico do Trello lido por partes, um board so",
         "placar_core.py:_board_cache": "board do Trello, um so",
         "placar_core.py:_tempos_cache": "tempos do board, com chave",
         "placar_core.py:_MAPA_LABELS": "etiquetas do board, iguais para todos",

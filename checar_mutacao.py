@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 import time
+import tempfile
 
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 
@@ -3896,6 +3897,36 @@ MUTACOES = [
         "        linhas.append(linha)\n",
         ["python3", "controle_ms.py"],
     ),
+    # Leitura por partes do historico do Trello (dono, 06/12: completa as 6h,
+    # no resto do dia so as novas).
+    (
+        "a leitura completa das 6h deixa de acontecer",
+        "placar_core.py",
+        '    if base["completa_em"] < _ultima_leitura_completa_devida(agora_dt):\n        return None, "leitura completa das 6h"\n',
+        "",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "a acao repetida da sobreposicao entra duas vezes",
+        "placar_core.py",
+        "        if k in chaves:\n            continue\n",
+        "",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "falha ao ler as acoes novas serve a base velha",
+        "placar_core.py",
+        "    if erro or truncado:\n        return None, f\"leitura das novas falhou: {erro or 'truncada'}\"\n",
+        "",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "cache vencido volta a reler os 120 dias do Trello",
+        "placar_core.py",
+        "    por_card, diag = _incremento_cru(desde_iso)\n",
+        "    por_card, diag = None, \"desligado\"\n",
+        ["python3", "placar_core.py"],
+    ),
     (
         "a aba Faturamento some da Visao Geral",
         "visao_geral.py",
@@ -6032,6 +6063,22 @@ def _conferir_as_mutacoes(falhas):
         if _reprovou(codigo, saida):
             print(f"FALHA  `{' '.join(cmd)}` ja reprova SEM mutacao nenhuma "
                   "— toda entrada que depende dele esta verde por acidente")
+            # O QUE reprovou (08/12): a segunda passada acusou o
+            # `conferir.py --rapido` e ele passou logo depois, à mão — sem
+            # as linhas da falha não havia como achar a raiz.
+            _linhas = [l for l in saida.split("\n")
+                       if "FALHA" in l or "Traceback" in l or "Error" in l]
+            for _l in (_linhas or saida.strip().split("\n")[-5:])[:12]:
+                print(f"         | {_l[:150]}")
+            # E A SAIDA INTEIRA VAI PARA O DISCO (09/12): o `conferir.py`
+            # que chama este arquivo so repete as linhas que COMECAM com
+            # FALHA — as de cima sumiam, e a segunda reprovacao seguida
+            # chegou sem causa outra vez.
+            _arq_f = os.path.join(tempfile.gettempdir(),
+                                  "checar_mutacao_prechecagem.txt")
+            with open(_arq_f, "w", encoding="utf-8") as _fh:
+                _fh.write(f"$ {' '.join(cmd)}  (codigo {codigo})\n{saida}")
+            print(f"FALHA  saida inteira em {_arq_f}")
             falhas += 1
 
     for nome, arquivo, certo, errado, cmd in MUTACOES:
