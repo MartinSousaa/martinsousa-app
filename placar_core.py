@@ -4694,6 +4694,16 @@ if __name__ == "__main__":
     _TRELLO_FALSO["acoes"] = [
         _acao_falsa(i, _agora_inc - timedelta(hours=2, minutes=i * 40), i % 37)
         for i in range(3000)]           # ~83 dias, 3 páginas por fatia
+    # A LEITURA COMPLETA REPETE AÇÃO, DE PROPÓSITO (09/12): as fatias vizinhas
+    # se sobrepõem 1 minuto (`_fatias_do_periodo`), e a ação que cai nesse
+    # minuto vem nas duas. Com ações a cada 40 min isso acontecia ou não
+    # conforme o segundo em que o teste rodava — e a 2ª passada do @ reprovou
+    # duas vezes por isso. Uma ação PLANTADA na sobreposição torna o caso
+    # real permanente: a base sempre traz uma repetida.
+    _fat_inc = _fatias_do_periodo(_desde_padrao(), min(FATIAS_PARALELAS, 20))
+    _borda_inc = datetime.fromisoformat(_fat_inc[0][0].replace("Z", "+00:00")) \
+        + timedelta(seconds=30)
+    _TRELLO_FALSO["acoes"].append(_acao_falsa(80000, _borda_inc, 7))
     _desde_inc = _desde_padrao()
     _get_orig = _rq_inc.get
     _rq_inc.get = _get_falso
@@ -4701,11 +4711,15 @@ if __name__ == "__main__":
         _acoes_cache.clear()
         _BASE_CRU.clear()
         _pc1 = _acoes_cru_cache(_desde_inc, 20)
+        _acoes_base_inc = DIAGNOSTICO_POR_FILTRO["cru"].get("acoes", 0)
         ok("leitura por partes: a primeira é completa e guarda a base",
            bool(_BASE_CRU.get("base"))
            and "completa (sem base" in DIAGNOSTICO_POR_FILTRO["cru"].get("leitura", ""))
-        ok("leitura por partes: a completa traz as 3000 ações",
-           sum(len(set(a["id"] for a in l)) for l in _pc1.values()) == 3000)
+        ok("leitura por partes: a completa traz as 3001 ações",
+           sum(len(set(a["id"] for a in l)) for l in _pc1.values()) == 3001)
+        ok("leitura por partes: a ação plantada na sobreposição vem repetida "
+           "na completa (o caso real que o teste tem de carregar)",
+           sum(a["id"] == "a080000" for a in _pc1.get("c7", [])) == 2)
 
         # Chegam ações novas — uma delas no mesmo segundo da mais nova da
         # base, e a mais nova da base volta na janela de sobreposição.
@@ -4724,16 +4738,24 @@ if __name__ == "__main__":
         _ref = _acoes_cru(_desde_inc, 20, _diag_ref)
         ok("leitura por partes: cache vencido pede UMA página, não 120 dias "
            f"({_chamadas_inc} chamada(s))", _chamadas_inc == 1)
+        # A régua compara CONJUNTOS: a repetição da borda entre fatias é da
+        # leitura completa (inofensiva, `_fatias_do_periodo`), e a de
+        # referência pode cair noutra hora cheia, com outras bordas.
         ok("leitura por partes: o resultado é, cartão a cartão, o da leitura completa",
-           _por_ids(_pc2) == {c: sorted(set(v)) for c, v in _por_ids(_ref).items()})
+           {c: sorted(set(v)) for c, v in _por_ids(_pc2).items()}
+           == {c: sorted(set(v)) for c, v in _por_ids(_ref).items()})
+        _ids_pc2 = [a["id"] for l in _pc2.values() for a in l]
         ok("leitura por partes: a ação da sobreposição não entra duas vezes",
-           all(len(l) == len(set(a["id"] for a in l)) for l in _pc2.values()))
+           all(_ids_pc2.count(_k) == 1
+               for _k in ["a000000"] + [a["id"] for a in _novas]))
+        ok("leitura por partes: a repetida da base não vira três",
+           _ids_pc2.count("a080000") == 2)
         ok("leitura por partes: a nova vem antes no cartão (mais nova primeiro)",
            [a["date"] for a in _pc2["c4"]] == sorted((a["date"] for a in _pc2["c4"]),
                                                      reverse=True))
         ok("leitura por partes: o diagnóstico diz que leu só as novas",
            DIAGNOSTICO_POR_FILTRO["cru"].get("leitura") == "só as novas: 6"
-           and DIAGNOSTICO_POR_FILTRO["cru"].get("acoes") == 3006)
+           and DIAGNOSTICO_POR_FILTRO["cru"].get("acoes") == _acoes_base_inc + 6)
 
         # As 6h: base de ontem → leitura completa, mesmo com cache vencido.
         _acoes_cache.clear()
