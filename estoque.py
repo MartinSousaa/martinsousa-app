@@ -2160,6 +2160,20 @@ if __name__ == "__main__":
        and len({m["lote"] for m in _ao}) == 1
        and {m["custo_unit"] for m in _ao if m["origem"] == ATACADO} == {"40.00"}
        and pecas_por_origem(_zp, _zm) == {VAREJO: 10, ATACADO: 3})
+    # O FULL DE CADA CONTA (dono, 09/12): 2 no primeiro Full → 5; a variação
+    # ganha 1 no segundo; zero e o FÍSICO não gravam; o físico não mexe.
+    _f1, _f2 = list(FULLS)[0], list(FULLS)[1]
+    _af = linhas_de_ajuste_full([(_zp[0], _f1, 3), (_zp[1], _f2, 1), (_zp[0], _f2, 0), (_zp[0], FISICO, 4)],
+                                "l", "x", "aj", movs=_zm)
+    _sf = saldos(_zm + _af)
+    _af2 = linhas_de_ajuste_full([(_zp[0], _f1, -2)], "l", "x", "aj", movs=_zm)
+    ok("linhas_de_ajuste_full: cada Full vai ao digitado, sobra como varejo, falta zera; físico intocado",
+       _sf[(_zp[0]["id"], _f1)] == 5 and _sf[(_zp[1]["id"], _f2)] == 1
+       and _sf[(_zp[0]["id"], FISICO)] == 10 and len(_af) == 2
+       and all(m["origem"] == VAREJO and m["tipo"] == AJUSTE_CONTAGEM for m in _af)
+       and len({m["lote"] for m in _af}) == 1
+       and saldos(_zm + _af2).get((_zp[0]["id"], _f1)) == 0
+       and all(m["local"] == _f1 for m in _af2))
     ok("foto_principal: a de capa vence; sem ela, a da variação; vazia não conta",
        foto_principal({"foto_id": "V", "foto_produto": "P"}) == "P"
        and foto_principal({"foto_id": "V", "foto_produto": "  "}) == "V" and foto_principal({}) is None)
