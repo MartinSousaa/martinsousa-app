@@ -912,6 +912,28 @@ def linhas_de_ajuste_origem(ajustes, quem, quando, obs):
             for p, o, d in ajustes if d]
 
 
+def linhas_de_ajuste_full(ajustes, quem, quando, obs, movs=()):
+    """O Full de cada conta no que foi DIGITADO (dono, 09/12: «cada produto
+    precisa ter o estoque disponível para modificações, tanto o físico quanto
+    full»). `ajustes` = [(variação, local_full, diferença)]. Pura.
+
+    Sobrou: entra como VAREJO (não há como saber de qual compra era — a mesma
+    regra da Contagem). Faltou: sai VAREJO primeiro, como toda saída
+    (`repartir`), na origem que existe NAQUELE Full."""
+    lote = _id("L")
+    saldo_o = saldos_por_origem(movs)
+    fora = []
+    for p, loc, d in ajustes:
+        if not d or not eh_full(loc):
+            continue
+        partes = [(VAREJO, d)] if d > 0 else [(o, -n) for o, n in repartir(saldo_o, p["id"], loc, -d)]
+        fora += [{"id": _id("M"), "lote": lote, "quando": quando, "tipo": AJUSTE_CONTAGEM, "local": loc,
+                  "produto_id": p["id"], "qtd": str(n), "custo_unit": f"{custo_de(p, o):.2f}", "quem": quem,
+                  "obs": obs, "desfaz": "", "origem": o}
+                 for o, n in partes]
+    return fora
+
+
 def marcados_de(linhas):
     """{produto_id: marcado_em} da aba de compras. Pura."""
     return {str(l.get("produto_id")): l.get("marcado_em") for l in linhas if l.get("produto_id")}
