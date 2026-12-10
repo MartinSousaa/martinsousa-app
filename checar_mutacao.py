@@ -5742,6 +5742,45 @@ MUTACOES = [
         None,
         ["python3", "checar_interacao.py"],
     ),
+    # ── 10/12: O TERMÔMETRO DA META NA TV ───────────────────────────────
+    # Dono: a equipe via o ponteiro da pontuação em 100% e parava de olhar o
+    # resto. O termômetro só chega a 100 com TODOS os critérios.
+    (
+        "o termometro da TV volta a marcar 100% com um criterio de fora",
+        "placar_core.py",
+        "    if batidos < len(medidos):\n        media = min(media, 99.0)\n",
+        "    if False:\n        media = min(media, 99.0)\n",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o retrabalho dentro do teto volta a contar menos de 100 no termometro",
+        "placar_core.py",
+        "    if r <= t:\n        return 100.0, True\n",
+        "    if r <= 0:\n        return 100.0, True\n",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o Tempo Critico volta a ficar na tela com o cartao concluido",
+        "placar.py",
+        "                and not is_interrompido and not concluido):",
+        "                and not is_interrompido):",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "os interrompidos voltam ao Em Andamento da TV",
+        "placar.py",
+        "    if not and_html:\n        and_html = '<div style=\"font-size:10px;color:#555;padding:8px;\">Nenhum em andamento</div>'",
+        "    for c in (d.get(\"pausados_lista\") or []):\n        and_html += c[\"card\"]\n"
+        "    if not and_html:\n        and_html = '<div style=\"font-size:10px;color:#555;padding:8px;\">Nenhum em andamento</div>'",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o concluido sem pontuacao volta a sair do laco sem ser contado",
+        "placar_core.py",
+        '                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl})\n',
+        "                pass\n",
+        ["python3", "placar_core.py"],
+    ),
 ]
 
 

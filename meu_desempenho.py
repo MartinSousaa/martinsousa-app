@@ -21,7 +21,7 @@ roda UMA vez para o time inteiro a cada 5 minutos (`resumo_do_mes`, com
 cache) — e não uma vez por pessoa, nem a cada tecla. O que é do instante
 (cartão rodando agora, duas demandas) lê o board, que já tem cache próprio.
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import streamlit as st
 
@@ -370,33 +370,180 @@ def _quadro_de_fechamento(u, agora, res, pendencias):
     return True
 
 
+# ── LOGIN DE DEMONSTRAÇÃO (dono, 09/12) ──────────────────────────────────────
+#
+# «Números fictícios, somente para eu poder acessar para visualizar os layouts
+# e informações se estão corretas, até para criar apresentações com prints sem
+# precisar acessar através do login de um deles.»
+#
+# O padrão é o do `home_gestao.EXEMPLO`: valor fictício, marcado na tela.
+#
+# POR QUE CRIAR O LOGIN NÃO BASTAVA: `pagina` só desenha para quem está na
+# equipe medida (`aparece_para`), e pôr este login na aba `equipe` o faria
+# entrar em `placar_core.MEMBROS_ATIVOS` — lido pelo Painel de Metas, pela
+# Análise de Metas, pelo headcount e pela folha. Uma pessoa a mais com 0 ponto
+# mexeria na meta coletiva e na média de TODO MUNDO. Então o login fica FORA
+# da equipe, e esta tela é a única que o reconhece.
+#
+# E OS NÚMEROS SAEM DOS PRODUTORES DE VERDADE (Forma 7): `resumo_da_pessoa`,
+# `folha_mes.ponto_da_pessoa/apurar/metas/aplicar_ajustes` e
+# `relogio_ponto.pendencia_do_dia`. Dicionário escrito à mão aqui mediria o meu
+# entendimento da forma do dado — que é justamente o que costuma estar errado —
+# e mudança no `folha_mes` passaria sem avisar.
+#
+# NÃO ESCREVE NADA: o login de exemplo não lê planilha, Trello ou RHiD nesta
+# tela, não recebe o botão de assinar a folha e não abre o pedido de abono.
+LOGIN_DEMO = "operacao"
+NOME_EXEMPLO = "Exemplo"
+USER_EXEMPLO = "exemplo"
+SALARIO_EXEMPLO = 2400.0
+# Dia fixo, para o print de hoje ser igual ao de amanhã: 14/09/2026, 10h30.
+DATA_EXEMPLO = datetime(2026, 9, 14, 10, 30)
+
+
+def eh_demo(usuario_logado):
+    """Este login é o de demonstração? Pura.
+
+    Sem caixa e sem acento, como `auth.so_operacional` faz: «Operação»
+    digitado com cedilha é o mesmo login que «Operacao».
+    """
+    import unicodedata as _ud
+    txt = "".join(c for c in _ud.normalize("NFD", str(usuario_logado or ""))
+                  if _ud.category(c) != "Mn").strip().lower()
+    return txt == LOGIN_DEMO
+
+
+def _dias_do_exemplo(ini, fim, hoje):
+    """Os dias da RHiD do período, fictícios, na forma que
+    `relogio_ponto._pontualidade_rhid_intervalo` devolve e
+    `folha_mes.ponto_da_pessoa` lê. Puro.
+
+    Um dia com batida ímpar (o ajuste pendente que a tela avisa) e um dia de
+    30 min a mais, para o banco de horas não aparecer zerado no print.
+    """
+    import relogio_ponto as _rp
+    d_hoje = _so_data(hoje)
+    fora, d = [], ini
+    while d <= fim:
+        util = d.weekday() < 5 and not _pc.nome_do_feriado(d)
+        reg = {"data": d.isoformat(), "dia_util": util,
+               "fechado": d < d_hoje, "faltou": False,
+               "batidas": [], "min_trab": 0.0, "min_abono": 0.0,
+               "minutos_abonados": 0.0, "pendencia": "", "saldo_banco": None}
+        if util:
+            if d.day == 3:
+                # Entrada sem saída: vira "incompleta" em `pendencia_do_dia`.
+                reg["batidas"] = ["08:58", "12:03", "13:05"]
+                reg["min_trab"] = 425.0
+            else:
+                reg["batidas"] = ["08:58", "12:03", "13:05", "18:02"]
+                reg["min_trab"] = 510.0 if d.day in (8, 9) else 480.0
+            reg["pendencia"] = ((_rp.pendencia_do_dia(
+                reg, d_hoje.isoformat(), util) or {}).get("tipo", ""))
+        fora.append(reg)
+        d += timedelta(days=1)
+    return fora
+
+
+def exemplo(hoje=None):
+    """O `res` do colaborador com número fictício, montado pelos produtores
+    reais. Puro: nenhuma leitura de planilha, Trello ou RHiD.
+
+    A forma é a de `resumo_do_mes`: o que `resumo_da_pessoa` devolve, mais a
+    chave "dinheiro" montada como `folha_mes.do_mes` monta a dela.
+    """
+    import explicacao_metas as _ex
+    import folha_mes as _fm
+    hoje = hoje or DATA_EXEMPLO
+    ano, mes = hoje.year, hoje.month
+    u = USER_EXEMPLO
+    # A apuração do mês, na forma que `analise_metas._analisar_meses` devolve.
+    dados = [{"filtro_mes": (ano, mes),
+              "pts_membro": {u: 1120.0},
+              "cfg": {"meta_" + u: 1500, "jornada_diaria_min": 480},
+              "saldo": 18400.0, "meta_eq": 21000.0}]
+    _col, _maxx, _ind, _ind_maxx = True, False, False, False
+    _pt, _ps = _ex.bonus_percentuais(_col, _maxx, _ind, _ind_maxx)
+    bonus = {u: {"col": _col, "maxx": _maxx, "ind": _ind, "ind_maxx": _ind_maxx,
+                 "pct_time": _pt, "pct_seu": _ps,
+                 "crit_n": [("pontualidade", True), ("ociosidade", False),
+                            ("tempo médio de execução", False)],
+                 "crit_x": [],
+                 "el": {"entra_col": True, "motivos_col": [], "entra_maxx": False},
+                 "sit_pen": {"bateu_col": True}}}
+    # O ponto, pelo mesmo caminho da folha de verdade.
+    ini, fim = _fm.periodo(ano, mes)
+    pp = _fm.ponto_da_pessoa(_dias_do_exemplo(ini, fim, hoje), ini, fim, hoje, 480.0)
+    pont = {u: {"pend": list(pp["pendencias"])}}
+    res = resumo_da_pessoa(u, dados, bonus, pont, hoje)
+    _banco_ant = 180.0
+    f = _fm.apurar(SALARIO_EXEMPLO, pp["min_trab"], pp["min_abono"], pp["devidas_min"],
+                   _banco_ant, pp["faltas"], False, [],
+                   horas_do_mes_min=pp["horas_do_mes_min"])
+    f["banco_anterior_min"] = _banco_ant
+    linhas, pct, valor = _fm.metas(SALARIO_EXEMPLO, bonus[u])
+    extra = _fm.aplicar_ajustes(f, valor, None)
+    res["dinheiro"] = {"folha": f, "metas": linhas, "pct_metas": pct,
+                       "metas_valor": valor, **extra,
+                       "faltas": pp["faltas"], "domingo_nas": [],
+                       "devidas_min": pp["devidas_min"],
+                       "horas_do_mes_min": pp["horas_do_mes_min"],
+                       "pendencias": pp["pendencias"], "dias": pp["dias"],
+                       "periodo": (ini.isoformat(), fim.isoformat()),
+                       "pagamento": _fm.dia_do_pagamento(ano, mes).isoformat(),
+                       "total": round(f["salario_pagar"] + extra["metas_pagar"], 2)}
+    res["pendencias"] = list(pp["pendencias"])
+    return res
+
+
+def _aviso_exemplo():
+    """A tela diz que é exemplo. Sem isto, o print vira número de verdade na
+    cabeça de quem olha — e o mesmo aviso existe no `home_gestao`."""
+    st.warning("🧪 **TELA DE DEMONSTRAÇÃO — todos os números são fictícios.** "
+               "Este acesso existe para conferir layout e tirar print; ele não "
+               "está na equipe medida, não altera indicador de ninguém e não "
+               f"grava nada. Mês do exemplo: {DATA_EXEMPLO:%m/%Y}.")
+
+
 def pagina(usuario_logado):
-    u = _pc.username_do_login(usuario_logado)
-    if not aparece_para(usuario_logado):
+    # UMA TELA, DUAS FONTES (dono, 09/12): o login de demonstração troca o
+    # DADO, nunca o desenho. Copiar o desenho para uma tela de exemplo seria a
+    # Forma 5 — a demonstração passaria a mostrar um layout que a equipe não vê.
+    _demo = eh_demo(usuario_logado)
+    u = USER_EXEMPLO if _demo else _pc.username_do_login(usuario_logado)
+    if not _demo and not aparece_para(usuario_logado):
         st.info("Esta tela mostra o desempenho de quem está na equipe "
                 "medida. Seu usuário não está nela.")
         return
-    _alertas_do_instante(u)
+    if _demo:
+        _aviso_exemplo()
+        agora = DATA_EXEMPLO
+        res = exemplo(agora)
+    else:
+        _alertas_do_instante(u)
 
-    agora = _pc.agora_br()
-    with st.spinner("Lendo o seu mês…"):
-        try:
-            res = (resumo_do_mes(agora.year, agora.month) or {}).get(u)
-        except Exception as e:
-            st.error(f"Não consegui montar o seu resumo: {str(e)[:160]}")
+        agora = _pc.agora_br()
+        with st.spinner("Lendo o seu mês…"):
+            try:
+                res = (resumo_do_mes(agora.year, agora.month) or {}).get(u)
+            except Exception as e:
+                st.error(f"Não consegui montar o seu resumo: {str(e)[:160]}")
+                return
+        if not res:
+            st.warning("Ainda não há dado do mês para mostrar.")
             return
-    if not res:
-        st.warning("Ainda não há dado do mês para mostrar.")
-        return
 
-    nome = _pc.MEMBROS_ATIVOS.get(u, u).split(" ")[0]
+    nome = NOME_EXEMPLO if _demo else _pc.MEMBROS_ATIVOS.get(u, u).split(" ")[0]
     st.markdown(f"## Olá, {nome} 👋")
     st.caption(f"Seu mês até agora · {res['decorridos']} de {res['uteis']} "
                "dias úteis · atualiza a cada 5 minutos")
     _pend_ab = pendencias_em_aberto(res["pendencias"], agora)
     # O ÚLTIMO DIA DO MÊS (30/11): o quadro já traz o ponto; sem ele, o aviso
     # de sempre.
-    if not _quadro_de_fechamento(u, agora, res, _pend_ab):
+    # O quadro de fechamento abre o pedido de abono, que GRAVA na planilha
+    # (`analise_metas._secao_pedido_abatimento`): a demonstração fica com o
+    # aviso de sempre.
+    if _demo or not _quadro_de_fechamento(u, agora, res, _pend_ab):
         _alerta_de_ponto(_pend_ab, agora)
 
     c1, c2 = st.columns([1.3, 1])
@@ -486,12 +633,27 @@ def holerite_a_assinar(hoje, assinados_ant, u):
 
 
 def _meu_holerite(u, agora, res):
-    """O holerite do colaborador, igual ao do dono, e o botão de assinar."""
+    """O holerite do colaborador, igual ao do dono, e o botão de assinar.
+
+    Na demonstração o MESMO bloco é desenhado, mas sem ler as assinaturas
+    gravadas e sem o botão de assinar: assinar grava na planilha
+    (`holerite.assinar`), e o acesso de print não escreve nada.
+
+    QUEM É A DEMONSTRAÇÃO SAI DO `u`, e não de um parâmetro novo: a linha
+    `_meu_holerite(u, agora, res)` é a âncora de `checar_mutacao.py:4673`, a
+    guarda que prova que o holerite não some do painel do colaborador. Mudar a
+    chamada deixaria aquela guarda sem o trecho para mutar — e ela é de outra
+    conversa (Otimização/Layout), que eu não edito.
+    """
     import holerite as _hl
     d = res.get("dinheiro")
     if not d:
         return
-    nome = _pc.MEMBROS_ATIVOS.get(u, u)
+    demo = (u == USER_EXEMPLO)
+    nome = NOME_EXEMPLO if demo else _pc.MEMBROS_ATIVOS.get(u, u)
+    if demo:
+        _bloco_holerite(u, nome, (agora.year, agora.month), d, None, False)
+        return
     ano, mes = agora.year, agora.month
     ant = (ano - 1, 12) if mes == 1 else (ano, mes - 1)
     try:
@@ -817,5 +979,96 @@ if __name__ == "__main__":
        _brl_md(2100.0) in _j9 and f"### {_brl_md(_d9['metas_pagar'])} ·" in _j9
        and f"Total previsto do mês: {_brl_md(2100.0 + _d9['metas_pagar'])}" in _j9
        and "abatidos das metas" in _j9 and "repasse do lucro" in _j9)
+    # ── A TELA DE DEMONSTRAÇÃO (dono, 09/12) ─────────────────────────────────
+    # O CAMINHO INTEIRO, como o Studio desenha (Forma 6: a guarda que exercita
+    # a função isolada não vê o campo vazio ao lado). `pagina` é chamada com o
+    # login de exemplo, e as TRÊS portas de dado real são trocadas por uma que
+    # explode: se a demonstração tocar planilha, Trello ou RHiD, isto reprova.
+    ok("eh_demo: com e sem cedilha, sem caixa — e não confunde com outro login",
+       eh_demo("Operacao") and eh_demo("Operação") and eh_demo("OPERACAO")
+       and not eh_demo("operacional") and not eh_demo("expedicao")
+       and not eh_demo(""))
+    _chamadas = []
+
+    class _StD:
+        def __getattr__(self, nome):
+            if nome == "columns":
+                return lambda n, **k: [self] * (n if isinstance(n, int) else len(n))
+            if nome in ("container", "expander", "spinner", "form", "sidebar"):
+                return lambda *a, **k: self
+
+            def _reg(*a, **k):
+                _chamadas.append((nome, " ".join(str(x) for x in a)))
+            return _reg
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _fonte_real(*a, **k):
+        raise AssertionError("a demonstração leu a fonte real")
+
+    _g = {n: globals()[n] for n in ("st", "resumo_do_mes", "_assinaturas_guardadas",
+                                    "_alertas_do_instante", "_quadro_de_fechamento")}
+    globals()["st"] = _StD()
+    # O nome do laço NÃO pode ser `_n`: `_n` é o formatador de número deste
+    # módulo (`_n`, acima), e sobrescrevê-lo quebra a tela que o teste mede.
+    for _porta9 in ("resumo_do_mes", "_assinaturas_guardadas", "_alertas_do_instante",
+                    "_quadro_de_fechamento"):
+        globals()[_porta9] = _fonte_real
+    try:
+        pagina("Operação")
+        _erro_demo = ""
+    except Exception as e:
+        _erro_demo = f"{type(e).__name__}: {e}"
+    finally:
+        globals().update(_g)
+    _txt_demo = " ".join(t for _nm, t in _chamadas)
+    ok("demonstração: a Home INTEIRA desenha por `pagina`, sem ler fonte real"
+       + (f" [{_erro_demo}]" if _erro_demo else ""), _erro_demo == "")
+    ok("demonstração: a tela AVISA que o número é fictício",
+       "TELA DE DEMONSTRAÇÃO" in _txt_demo and "fictícios" in _txt_demo)
+    _ex9 = exemplo()
+    ok("demonstração: o nome é o de exemplo, não o login nem um colaborador",
+       f"Olá, {NOME_EXEMPLO}" in _txt_demo and "Operaç" not in _txt_demo)
+    ok("demonstração: o salário, a meta e o total do exemplo estão na tela",
+       _brl_md(SALARIO_EXEMPLO) in _txt_demo
+       and f"{_ex9['dinheiro']['metas_pagar']:.2f}".replace(".", ",") in _txt_demo
+       and f"**{_n(_ex9['pts'])}** de {_n(_ex9['meta'])} pts" in _txt_demo)
+    # NÃO ESCREVE: assinar a folha e pedir abono gravam na planilha. O único
+    # botão da tela é o de assinar, e ele não pode nem ser oferecido.
+    ok("demonstração: nenhum botão — nada de assinar folha nem pedir abono",
+       not any(_nm == "button" for _nm, _t in _chamadas))
+    # GUARDA DE CONTEÚDO, e não de "não explodiu" (Forma 6): `_meu_holerite`
+    # engole a exceção da leitura das assinaturas e SAI CALADO. Sem medir o que
+    # foi desenhado, tirar o `demo=` da chamada deixava o holerite desaparecer
+    # com a guarda verde — foi o que a mutação M2 mostrou.
+    ok("demonstração: o holerite é desenhado, e sem erro de leitura de assinatura",
+       "🧾 Meu holerite" in _txt_demo
+       and "Não consegui ler as assinaturas" not in _txt_demo
+       and "💰 Meu mês em dinheiro" in _txt_demo)
+    # O ponto pendente do exemplo é o que `relogio_ponto.pendencia_do_dia`
+    # devolve, e não um dicionário escrito por mim (Forma 7).
+    import relogio_ponto as _rp9
+    _p9 = _ex9["pendencias"][0]
+    ok("demonstração: a pendência vem de `pendencia_do_dia`, com a forma dela",
+       _p9 == _rp9.pendencia_do_dia({"data": _p9["data"], "batidas": _p9["batidas"]},
+                                    "2026-09-14", True))
+    # DERIVA (Forma 5): chave nova em `folha_mes.do_mes` tem de aparecer aqui,
+    # ou a demonstração passa a mostrar um holerite diferente do real.
+    import ast as _ast9
+    import inspect as _insp9
+    import folha_mes as _fm9
+    _arv9 = _ast9.parse(_insp9.getsource(_fm9.do_mes))
+    _ch9 = {k.value for n in _ast9.walk(_arv9) if isinstance(n, _ast9.Dict)
+            for k in n.keys if isinstance(k, _ast9.Constant) and isinstance(k.value, str)}
+    _ch9 &= {"folha", "metas", "pct_metas", "metas_valor", "faltas", "domingo_nas",
+             "devidas_min", "horas_do_mes_min", "pendencias", "dias", "periodo",
+             "pagamento", "total"} | _ch9
+    _faltando9 = sorted(_ch9 - set(_ex9["dinheiro"]) - {"erro"})
+    ok("demonstração: o dinheiro tem toda chave que `folha_mes.do_mes` monta"
+       + (f" [falta: {_faltando9}]" if _faltando9 else ""), not _faltando9)
     print("\nfalhas:", falhas)
     raise SystemExit(1 if falhas else 0)
