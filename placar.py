@@ -1166,8 +1166,10 @@ def _tv_full_html(
     # "Quero algo com os termômetros, mas que ele só bata 100% caso todos os
     # tópicos que compõem a meta sejam atingidos." A equipe via o ponteiro da
     # PONTUAÇÃO em 100% e parava de olhar o resto. Cada critério entra com o
-    # seu % CUMPRIDO (100 = atingido), e o ponteiro é a média deles —
-    # `placar_core.termometro_da_meta`, que segura em 99 enquanto faltar um.
+    # seu % CUMPRIDO (100 = atingido). O ponteiro é a PONTUAÇÃO (critério
+    # `base`), e cada outro critério fora da meta desconta um pouco (dono,
+    # 11/12) — `placar_core.termometro_da_meta`, que segura em 99 enquanto
+    # faltar um.
     import placar_core as _pc_pen
     _pen_n_pct, _pen_n_txt = _pc_pen.barra_penalidades(n_pen, max_pen_n)
     _pen_x_pct, _pen_x_txt = _pc_pen.barra_penalidades(n_pen, max_pen_x)
@@ -1194,6 +1196,7 @@ def _tv_full_html(
         cs = [
             {"nome": "Pontuação" + (f" +{maxx_pct-100}%" if maxx else " do mês"),
              "pct": float(p_pts or 0), "ok": float(p_pts or 0) >= 100,
+             "base": True,
              "desc": f"{saldo_eq:,.0f} / {alvo:,.0f} pts (c/ penalidades -{pen_total:.0f})"},
             {"nome": "Prioritários P8-P10 sem atraso",
              "pct": float(pct_pri_ok or 0), "ok": float(pct_pri_ok or 0) >= 100,
