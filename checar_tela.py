@@ -5135,9 +5135,17 @@ def _meu_desempenho(conta):
         _pc_md.agora_br = lambda: _dt_md(2026, 10, 26, 10, tzinfo=_pc_md.FUSO)
         _md._assinaturas_guardadas = lambda a, m: {}
         try:
-            _md.pagina("Beatriz")
+            # AS QUATRO SUB-ABAS, UMA A UMA (10/12). A tela virou Desempenho
+            # com Visão Geral, Individual, Coletivo e Holerite, e cada uma
+            # desenha coisa diferente. Medir só a que abre daria três quartos
+            # da tela por bons sem ninguém ter olhado — a Forma 6.
+            for _sub_md in _md.ABAS:
+                f._chaves.clear()
+                f.session_state["desemp_sub"] = _sub_md
+                _md.pagina("Beatriz")
         finally:
             _pc_md.agora_br, _md._assinaturas_guardadas = _g_ag_md, _g_as_md
+            f.session_state.pop("desemp_sub", None)
         _j = " ".join(_txt)
         # O ÚLTIMO DIA DO MÊS (dono, 30/11): o quadro com a trava, os
         # critérios reprovados e o pedido de abono na mesma tela.
@@ -5145,6 +5153,14 @@ def _meu_desempenho(conta):
         # O pedido é o da Análise de Metas: o módulo dela desenha no MESMO
         # duplo (uma tela, um registro de chaves), e lê os abonos sem planilha.
         import abonos as _ab_md
+        # DOIS DIAS SÃO DUAS PASSADAS, E NÃO UMA (10/12). As duas chamadas de
+        # `pagina` aqui simulam o dia 26 e o dia 31 — em produção, dois
+        # desenhos separados, cada um com o seu registro de chaves. Mantê-los
+        # no mesmo registro fazia qualquer widget COM CHAVE da tela (a barra de
+        # sub-abas de Desempenho, desde 10/12) parecer chave repetida, que é o
+        # alarme falso que ensina a ignorar o verificador. O registro é zerado
+        # entre os dois; dentro de cada passada ele continua acusando.
+        f._chaves.clear()
         _pc_md.agora_br = lambda: _dt_md(2026, 10, 31, 10, tzinfo=_pc_md.FUSO)
         _md._assinaturas_guardadas = lambda a, m: {}
         _g_am_st, _g_ab_car = _am_md.st, _ab_md.carregar
@@ -5166,11 +5182,20 @@ def _meu_desempenho(conta):
               and "assinatura é liberada no dia 30/10" in _j, _j[-500:])
         conta("Meu desempenho: a tela monta com saudação, meta e meta coletiva",
               "Olá, Beatriz" in _j and "600" in _j and "1.500" in _j, _j[:200])
-        conta("Meu desempenho: a pontuação reprovada aparece no que puxa a meta",
-              "Pontuação (600 de 1.000 pts)" in _j and "Fora da meta coletiva" in _j, _j[-300:])
-        conta("Meu desempenho: o ajuste de ponto pendente vira aviso no topo, com o prazo e a regra",
+        # A TELA PASSOU A ESCREVER O RÓTULO DA APURAÇÃO (10/12), e não um texto
+        # próprio: "pontuação (600 de 1.000 pts)" é o que
+        # `analise_metas._criterios_individuais` devolve. Era esse o ponto da
+        # mudança — um nome, uma resposta —, então a guarda mede o rótulo dele.
+        conta("Meu desempenho: a pontuação reprovada aparece no resumo da meta",
+              "pontuação (600 de 1.000 pts)" in _j
+              and "não entra na meta do time" in _j, _j[-300:])
+        # A ORDEM INVERTEU EM 10/12, por decisão do dono: a Visão Geral abre
+        # com o RESUMO das duas metas e os avisos vêm abaixo dele. A guarda
+        # mede a ordem nova — ordem antiga em guarda nova é travar a redação
+        # de ontem (Forma 2).
+        conta("Meu desempenho: o ajuste de ponto pendente vem abaixo do resumo, com o prazo e a regra",
               "de ponto pendente" in _j and "falta não remunerada" in _j
-              and _j.index("de ponto pendente") < _j.index("Minha meta individual"), _j[:300])
+              and _j.index("Meta individual") < _j.index("de ponto pendente"), _j[:300])
         conta("Meu desempenho: o dia sem batida pede a justificativa na RHiD",
               "09/10" in _j and "justificativa pelo app da RHiD" in _j, "")
         conta("Meu desempenho: duas demandas fora do Desativar geram o aviso",

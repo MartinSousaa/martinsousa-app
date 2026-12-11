@@ -2880,6 +2880,54 @@ def pct_criterio_penalidade(qtd, teto, pts_destrava, saldo):
     return min(pct_da_meta(saldo, 0, pts_destrava), 99.9)
 
 
+def pct_criterio_retrabalho(pct_retrab, teto):
+    """(pct, ok) do critério "retrabalho abaixo de X%" — CUMPRIDO, não consumido.
+
+    A barra do Painel é `1 - retrabalho/teto`: 100% só com retrabalho ZERO.
+    Com 5% de retrabalho e teto de 10% ela marca 50%, vermelha, com o
+    critério cumprido. Para o termômetro da TV isso não serve (dono, 10/12:
+    ele bate 100% quando TODOS os critérios forem atingidos — e só então):
+    um critério cumprido que conta 50% trava o termômetro para sempre.
+
+    Dentro do teto: 100. Acima: teto ÷ retrabalho, e nunca 100 — mesma
+    regra de `pct_criterio_penalidade` e do tempo médio. Sem cartão
+    concluído (`None`) não há retrabalho: cumprido.
+    """
+    if pct_retrab is None:
+        return 100.0, True
+    r = max(float(pct_retrab or 0), 0.0)
+    t = max(float(teto or 0), 0.0)
+    if r <= t:
+        return 100.0, True
+    return min(t / r * 100.0, 99.9), False
+
+
+def termometro_da_meta(criterios):
+    """(pct, batidos, medidos) do termômetro da TV. Puro.
+
+    Dono, 10/12: a equipe via o ponteiro da PONTUAÇÃO em 100% e achava que a
+    meta estava batida, sem olhar os outros critérios. O termômetro passa a
+    ser a média dos critérios, cada um limitado a 100 — e só chega a 100
+    quando todos estão cumpridos. Com um critério de fora ele para em 99,
+    porque 99,6 arredondado na tela vira "100%", e esse é o engano exato
+    que isto existe para acabar.
+
+    `criterios` é uma lista de dicts com `pct` e `ok`. `ok=None` é critério
+    sem alvo ou sem dado (o tempo médio de um mês sem configuração): fica de
+    fora da média e da contagem, como a cor azul dele já diz que a falta não
+    é da equipe.
+    """
+    medidos = [c for c in (criterios or []) if c.get("ok") is not None]
+    if not medidos:
+        return 0.0, 0, 0
+    media = sum(min(max(float(c.get("pct") or 0), 0.0), 100.0)
+                for c in medidos) / len(medidos)
+    batidos = sum(1 for c in medidos if c["ok"])
+    if batidos < len(medidos):
+        media = min(media, 99.0)
+    return media, batidos, len(medidos)
+
+
 def barra_penalidades(qtd, teto):
     """(pct_consumido, "0/5") — a barra de penalidades das telas. Pura.
 
@@ -3287,6 +3335,12 @@ def contar_cartoes(listas, cards, membros_map, id_p, id_t, id_i, filtro_mes=None
         "correcao_concl": 0,  # cartões "CORREÇÃO DE FOTOS" concluídos no mês (retrabalho)
         "total_concl": 0,     # total de cartões concluídos no mês
         "concluido_sem_membro": [],  # cartões concluídos no mês sem membro atribuído
+        # Concluídos no mês SEM pontuação, em coluna que pontua. Até aqui o
+        # laço só dava `continue` neles: saíam da soma sem ninguém contar, e a
+        # TV não tinha como mostrar o quadro "Concluídos s/ Pontuação"
+        # (dono, 10/12). Coluna que não pontua (LISTAS_SEM_PONTUACAO) não
+        # entra — ali a falta de pontos é a regra, não um esquecimento.
+        "concluido_sem_pts": [],
         "tempo_membro_lista": {},  # membro -> coluna -> [minutos] (medido por etiqueta)
         # Busca de demanda, na mesma forma e fora das contas de execucao.
         "analise_lista": {},
@@ -3462,6 +3516,8 @@ def contar_cartoes(listas, cards, membros_map, id_p, id_t, id_i, filtro_mes=None
 
         # ── PONTUAÇÃO: somente concluídos no mês ──────────────────────────────
         if pt is None:
+            if not coluna_em(nl, LISTAS_SEM_PONTUACAO):
+                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl})
             continue
         if coluna_em(nl, LISTAS_SEM_PONTUACAO):
             continue
@@ -4181,13 +4237,52 @@ if __name__ == "__main__":
        # duas: a coletiva e a MAXX
        and _ast_pen.get_source_segment(_src_am, _fn_am).count("barra_penalidades(") >= 2
        and "barra_penalidades(" in _insp_pc.getsource(_pl_tv._tv_full_html))
+    # 10/12: "Tempo Crítico" sai da tela de Atenção quando o cartão é
+    # CONCLUÍDO (dono: "quando ele for concluído ele sairá da tela de
+    # Atenção, certo?"). Não saía: o alerta olhava só a etiqueta EM
+    # ANDAMENTO, e cartão concluído com a etiqueta esquecida ficava ocupando
+    # a vaga da próxima demanda. Roda `_alertas_tv_list` de verdade, com o
+    # tempo e as ações trocados — a instância que o `placar` enxerga.
+    import sys as _sys_tc
+    _pc_tc = _sys_tc.modules.get("placar_core") or _sys_tc.modules["__main__"]
+    _g_tc = (_pc_tc.tempo_execucao_min, _pc_tc._buscar_acoes_board,
+             _pc_tc.cfg_coluna, _pc_tc.colunas_sem_config)
+    try:
+        _pc_tc.tempo_execucao_min = lambda _cid, _ac: (999, None)
+        _pc_tc._buscar_acoes_board = lambda *a, **k: []
+        _pc_tc.cfg_coluna = lambda _nl: {"prioridade": 5, "tempo_min": 60}
+        _pc_tc.colunas_sem_config = lambda _ls: []
+
+        def _c_tc(cid, concl):
+            return {"id": cid, "idList": "LT", "name": cid, "idMembers": ["m1"],
+                    "dueComplete": concl, "labels": [{"name": "EM ANDAMENTO"}],
+                    "dateLastActivity": "2026-12-10T10:00:00.000Z"}
+        _al_tc = _pl_tv._alertas_tv_list(
+            {"LT": "CRIATIVO FOTOS (NOVAS: 10/VAR.:2)"},
+            [_c_tc("rodando", False), _c_tc("concluido", True)],
+            {"m1": "myrelladesouza"})
+        _crit_tc = sorted(a["nome"] for a in _al_tc if "Tempo Crítico" in a["lab"])
+        ok("Tempo Crítico: cartão concluído sai da tela de Atenção, o que roda fica",
+           _crit_tc == ["rodando"])
+        if _crit_tc != ["rodando"]:
+            print(f"       Tempo Crítico na tela: {_crit_tc}")
+    finally:
+        (_pc_tc.tempo_execucao_min, _pc_tc._buscar_acoes_board,
+         _pc_tc.cfg_coluna, _pc_tc.colunas_sem_config) = _g_tc
+    # 10/12: "Em Andamento" da TV sem os INTERROMPIDOS (dono). Por AST: o
+    # comentário que explica a saída não conta, só código que lê a lista.
+    import ast as _ast_pz, textwrap as _tw_pz
+    _arv_pz = _ast_pz.parse(_tw_pz.dedent(_insp_pc.getsource(_pl_tv._tv_full_html)))
+    ok("a TV não lista os interrompidos no Em Andamento",
+       not any(isinstance(_n, _ast_pz.Constant) and _n.value == "pausados_lista"
+               for _n in _ast_pz.walk(_arv_pz)))
     # 07/10: na TV o bloco das metas tinha 22% fixos da altura e cortava a
     # 5a e a 6a linha. O layout mede o que as caixas pedem antes de repartir.
     _src_tvh = _insp_pc.getsource(_pl_tv._tv_full_html)
     ok("a TV mede a altura que as metas pedem, e nao corta as ultimas linhas",
        "ult.offsetTop + ult.offsetHeight" in _src_tvh
        and _src_tvh.index("ult.offsetTop + ult.offsetHeight")
-       < _src_tvh.index("var hBt = avail - hM - hS - hB;"))
+       < _src_tvh.index("var hBt = avail - hS - hB;"))
     # e mede o CONTEUDO, nao a caixa: medir a caixa esticada fazia o bloco
     # crescer a cada atualizacao (07/10, o espaco vazio na TV).
     ok("a TV nao mede a caixa esticada (o bloco crescia a cada minuto)",
@@ -4237,6 +4332,27 @@ if __name__ == "__main__":
        and barra_penalidades(5, 5) == (100.0, "5/5")
        and barra_penalidades(7, 5) == (100.0, "7/5")
        and barra_penalidades(0, 0) == (0.0, "0/0"))
+    # 10/12: o termômetro da TV só chega a 100 com TODOS os critérios.
+    _crit_t = [{"pct": 100, "ok": True}, {"pct": 100, "ok": True},
+               {"pct": 99.8, "ok": False}]
+    ok("termômetro: um critério de fora segura em 99 — 99,9 viraria '100%' na tela",
+       termometro_da_meta(_crit_t) == (99.0, 2, 3))
+    ok("termômetro: todos cumpridos dão 100, e pontuação acima de 100 não compensa",
+       termometro_da_meta([{"pct": 140, "ok": True}, {"pct": 100, "ok": True}])
+       == (100.0, 2, 2)
+       and termometro_da_meta([{"pct": 140, "ok": True}, {"pct": 60, "ok": False}])[0] == 80.0)
+    ok("termômetro: critério sem alvo (ok=None) fica fora da média e da contagem",
+       termometro_da_meta([{"pct": 100, "ok": True}, {"pct": 0, "ok": None}])
+       == (100.0, 1, 1)
+       and termometro_da_meta([]) == (0.0, 0, 0))
+    ok("retrabalho DENTRO do teto é critério cumprido (a barra antiga dava 50%)",
+       pct_criterio_retrabalho(5, 10) == (100.0, True)
+       and pct_criterio_retrabalho(10, 10) == (100.0, True)
+       and pct_criterio_retrabalho(None, 10) == (100.0, True))
+    ok("retrabalho acima do teto: teto ÷ real, nunca 100",
+       pct_criterio_retrabalho(12.5, 10) == (80.0, False)
+       and pct_criterio_retrabalho(10.001, 10)[0] < 100
+       and pct_criterio_retrabalho(3, 0) == (0.0, False))
 
     # E A TELA MOSTRA A META EFETIVA, não a configurada — por AST, porque o
     # nome antigo continua no arquivo de propósito: é ele que o velocímetro
@@ -4574,6 +4690,29 @@ if __name__ == "__main__":
         # E A COMPARACAO PRECISA TER OLHADO ALGUMA COISA: uma guarda que
         # compara zero chaves fica verde para sempre.
         ok("e a comparacao olhou as chaves de verdade", _medidas >= 300)
+        # 10/12: "Concluídos s/ Pontuação" da TV. O cartão sem o campo de
+        # pontos saía do laço por `continue` sem ser contado; o da coluna que
+        # não pontua (análise) continua fora — ali não é esquecimento.
+        # Julho, e não setembro: offline não há ação de conclusão, e cartão
+        # tocado DENTRO da janela de 120 dias fica sem mês (`_mes_card`) — o
+        # filtro de setembro mediria uma lista vazia e passaria com qualquer
+        # código. Antes da janela, a última atividade É a conclusão.
+        _jul = "2026-07-20T10:00:00.000Z"
+        _sem_pt = dict(_card_d("k", "L1", 0, ["m1"], data=_jul), customFieldItems=[])
+        _sem_pt_an = dict(_card_d("l", "L3", 0, ["m1"], data=_jul), customFieldItems=[])
+        _com_pt = _card_d("m", "L1", 40, ["m1"], data=_jul)
+        for _mes_sp in (None, (2026, 7)):
+            _d_sp = _pc_vis._processar(_LISTAS_D, [_sem_pt, _sem_pt_an, _com_pt],
+                                       _MEMBROS_D, "idp", "idt", "idi", _mes_sp)
+            ok(f"concluído sem pontuação entra na conta, o da análise não (mês={_mes_sp})",
+               [c["card"] for c in _d_sp.get("concluido_sem_pts", [])] == ["k"]
+               # e o mês mediu cartão de verdade: o com pontos pontuou
+               and _d_sp.get("pts_equipe") == 40)
+        # O mês de fora não traz o cartão: a lista segue o filtro do mês.
+        _d_ago = _pc_vis._processar(_LISTAS_D, [_sem_pt], _MEMBROS_D,
+                                    "idp", "idt", "idi", (2026, 8))
+        ok("concluído sem pontuação de outro mês não entra",
+           _d_ago.get("concluido_sem_pts") == [])
     finally:
         _pc_vis.MEMBROS_ATIVOS.clear()
         _pc_vis.MEMBROS_ATIVOS.update(_guarda_mb)

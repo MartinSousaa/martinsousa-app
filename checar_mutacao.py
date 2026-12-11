@@ -5260,6 +5260,85 @@ MUTACOES = [
         None,
         ["python3", "checar_tela.py"],
     ),
+    # ── A TELA DESEMPENHO, COM AS QUATRO SUB-ABAS (dono, 10/12) ─────────────
+    (
+        'o dia de assinar volta a ser o 29 cru, caindo em domingo (10/12)',
+        "meu_desempenho.py",
+        [('    while not _pc.eh_dia_util(d):\n        d -= timedelta(days=1)\n'
+          '    return d\n\n\ndef vespera_de_assinar',
+          '    return d\n\n\ndef vespera_de_assinar')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'a vespera do holerite volta a ser limite-1, podendo cair no sabado (10/12)',
+        "meu_desempenho.py",
+        [('    d = dia_de_assinar(ano, mes) - timedelta(days=1)\n'
+          '    while not _pc.eh_dia_util(d):\n        d -= timedelta(days=1)\n    return d',
+          '    d = dia_de_assinar(ano, mes) - timedelta(days=1)\n    return d')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'o alerta do holerite volta a cobrar quem ja assinou (10/12)',
+        "meu_desempenho.py",
+        [('    if ja_assinou:\n        return None\n',
+          '    if False:\n        return None\n')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'a meta MAXX some do painel individual do colaborador (10/12)',
+        "meu_desempenho.py",
+        [('    _quadro_de_meta(\n        "\u2b50 " + _expl.NOME_IND_MAXX.upper()',
+          '    (lambda *a, **k: None)(\n        "\u2b50 " + _expl.NOME_IND_MAXX.upper()')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'a meta MAXX some do painel coletivo do colaborador (10/12)',
+        "meu_desempenho.py",
+        [('    _quadro_de_meta(\n        "\u2b50 " + _expl.NOME_COL_MAXX.upper()',
+          '    (lambda *a, **k: None)(\n        "\u2b50 " + _expl.NOME_COL_MAXX.upper()')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'o exemplo volta a inventar os criterios a mao, e nao a apurar (10/12)',
+        "meu_desempenho.py",
+        [('    bonus = _am_ex.apuracao_bonus(dados, [u], pont=_pont_ex, ocio=_ocio_ex,\n'
+          '                                  tem_ponto=True, medias_exec={u: 100.0})',
+          "    bonus = {u: {'col': True, 'maxx': False, 'ind': False, 'ind_maxx': False,\n"
+          "                 'pct_time': 12.0, 'pct_seu': 0.0,\n"
+          "                 'crit_n': [('pontualidade', True)], 'crit_x': [],\n"
+          "                 'el': {'entra_col': True, 'motivos_col': [], 'entra_maxx': False},\n"
+          "                 'sit_pen': {'bateu_col': True}}}")],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'o critério que não dá para medir volta a parecer reprovado (10/12)',
+        "meu_desempenho.py",
+        [('    else:\n        marca, cor, cls = "\u26aa", "#8a8a8a", "off"\n',
+          '    else:\n        marca, cor, cls = "\u274c", "#E34948", "bad"\n')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'o cartão do indicador perde a linha PARA BATER (10/12)',
+        "meu_desempenho.py",
+        [("    if acao:\n        corpo += ('<div style=\"margin-top:6px;",
+          "    if False:\n        corpo += ('<div style=\"margin-top:6px;")],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'a seta sem registro volta a abrir expander vazio (10/12)',
+        "meu_desempenho.py",
+        [('    if seta and not seta_vazia:\n', '    if seta:\n')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
     (
         'a busca da triagem volta a ler o nome como padrao: "+" nao acha (30/10)',
         "triagem.py",
@@ -5512,6 +5591,29 @@ MUTACOES = [
         ["python3", "mp_tela.py"],
     ),
     (
+        'a promoção encerrada volta a jogar fora o preço que o ML mandou (10/12)',
+        "promocoes_historico.py",
+        [('                                   "desconto_pct": _desconto(it)[2]})',
+          '                                   "desconto_pct": ""})')],
+        None,
+        ["python3", "promocoes_historico.py"],
+    ),
+    (
+        'o % calculado pelas vendas volta a vencer o % oficial da promoção (10/12)',
+        "promocoes_historico.py",
+        [('        usadas = oficiais or [f for f in ("vendas",) if f in pcts]',
+          '        usadas = list(pcts)')],
+        None,
+        ["python3", "promocoes_historico.py"],
+    ),
+    (
+        'venda cancelada volta a somar no R$ da promoção (10/12)',
+        "promocoes_historico.py",
+        [('        if cancelada(v.get("situacao")):\n            continue\n', '')],
+        None,
+        ["python3", "promocoes_historico.py"],
+    ),
+    (
         'a assinatura da Shopee volta a esquecer o token e a loja (12/11)',
         "shopee_api.py",
         [('    base = f"{partner_id}{caminho}{ts}{access_token}{shop_id}"', '    base = f"{partner_id}{caminho}{ts}"')],
@@ -5718,6 +5820,45 @@ MUTACOES = [
           'c3.number_input("entrando", min_value=0, step=1, value=0,')],
         None,
         ["python3", "checar_interacao.py"],
+    ),
+    # ── 10/12: O TERMÔMETRO DA META NA TV ───────────────────────────────
+    # Dono: a equipe via o ponteiro da pontuação em 100% e parava de olhar o
+    # resto. O termômetro só chega a 100 com TODOS os critérios.
+    (
+        "o termometro da TV volta a marcar 100% com um criterio de fora",
+        "placar_core.py",
+        "    if batidos < len(medidos):\n        media = min(media, 99.0)\n",
+        "    if False:\n        media = min(media, 99.0)\n",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o retrabalho dentro do teto volta a contar menos de 100 no termometro",
+        "placar_core.py",
+        "    if r <= t:\n        return 100.0, True\n",
+        "    if r <= 0:\n        return 100.0, True\n",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o Tempo Critico volta a ficar na tela com o cartao concluido",
+        "placar.py",
+        "                and not is_interrompido and not concluido):",
+        "                and not is_interrompido):",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "os interrompidos voltam ao Em Andamento da TV",
+        "placar.py",
+        "    if not and_html:\n        and_html = '<div style=\"font-size:10px;color:#555;padding:8px;\">Nenhum em andamento</div>'",
+        "    for c in (d.get(\"pausados_lista\") or []):\n        and_html += c[\"card\"]\n"
+        "    if not and_html:\n        and_html = '<div style=\"font-size:10px;color:#555;padding:8px;\">Nenhum em andamento</div>'",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o concluido sem pontuacao volta a sair do laco sem ser contado",
+        "placar_core.py",
+        '                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl})\n',
+        "                pass\n",
+        ["python3", "placar_core.py"],
     ),
 ]
 
