@@ -66,6 +66,12 @@ MIN_CONTRIB_NORMAL = 80
 MIN_CONTRIB_MAXX = 100
 MAX_ADV_NORMAL = 2
 MAX_ADV_MAXX = 1
+# FALTA/ATRASO NÃO JUSTIFICÁVEL (dono, 11/12). Teto por mês: 1 na normal (a
+# 2ª já tira a meta) e 0 na MAXX (a 1ª já tira). Alterável na Configuração de
+# Metas; aqui ficam só os padrões, para a explicação não ficar sem número
+# quando o mês ainda não foi configurado.
+MAX_FALTAS_NJ_NORMAL = 1
+MAX_FALTAS_NJ_MAXX = 0
 
 
 def bonus_percentuais(col_mensal, col_maxx, ind_mensal, ind_maxx):
@@ -178,7 +184,8 @@ def _topico(emoji, titulo, o_que, como, cor):
         f'color:var(--ms-texto-sec);margin-top:4px;">{como}</div></div>')
 
 
-def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None):
+def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None,
+                          nj_n=None, nj_x=None):
     """O que cada indicador mede e como e contado, em duas linhas cada.
 
     Os numeros vem das constantes de verdade — as folgas sao lidas do
@@ -198,6 +205,16 @@ def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None):
     _mc_x = MIN_CONTRIB_MAXX if mc_x is None else int(mc_x)
     _ad_n = MAX_ADV_NORMAL if ad_n is None else int(ad_n)
     _ad_x = MAX_ADV_MAXX if ad_x is None else int(ad_x)
+    _nj_n = MAX_FALTAS_NJ_NORMAL if nj_n is None else int(nj_n)
+    _nj_x = MAX_FALTAS_NJ_MAXX if nj_x is None else int(nj_x)
+    # "no máximo 0" não se lê: o que a pessoa precisa entender é que a
+    # primeira ocorrência já tira. A frase muda com o número, e não o
+    # contrário.
+    _nj_frase_n = ("nenhuma — a <b>1ª</b> já tira a meta" if _nj_n == 0
+                   else f"no máximo <b>{_nj_n}</b> no mês — a "
+                        f"<b>{_nj_n + 1}ª</b> já tira a meta")
+    _nj_frase_x = ("nenhuma: a <b>1ª</b> já tira" if _nj_x == 0
+                   else f"no máximo <b>{_nj_x}</b>")
 
     st.markdown(
         '<div style="font-size:16px;font-weight:700;margin:20px 0 8px 0;">'
@@ -228,6 +245,18 @@ def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None):
          f"perdendo a remuneração do dia e do domingo conforme a lei "
          f"trabalhista · <b>3ª</b> no mesmo mês repete o dia em casa e perde o "
          f"domingo."),
+
+        ("🚷", "Falta/Atraso não justificável", "#C0392B",
+         "Falta ou atraso sem um motivo previsto — e quem decide é o gestor.",
+         "Justificável é o que tem comprovação e está previsto em lei ou na "
+         "política da empresa: atestado médico, consulta marcada, acidente, "
+         "falecimento de familiar e situações equivalentes. O que não se "
+         "enquadra entra aqui. O <b>atraso</b> não justificável pode ser "
+         "lançado como uma ocorrência deste indicador, pela mesma régua da "
+         f"falta. Na {NOME_IND}: {_nj_frase_n}. Na {NOME_IND_MAXX}: "
+         f"{_nj_frase_x}. A contagem é do mês e zera quando o mês vira — não "
+         "há como compensar dentro dele. Achou que uma ocorrência foi "
+         "lançada por engano, fale com o gestor."),
 
         ("⏱️", "Ociosidade", "#4A90D9",
          "Tempo do seu dia <b>sem nenhum cartão EM ANDAMENTO</b> no seu nome.",
@@ -262,7 +291,8 @@ def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None):
 
 def render(expandido=True, chave_salario="expl_salario",
            min_contrib_n=None, min_contrib_x=None,
-           max_adv_n=None, max_adv_x=None):
+           max_adv_n=None, max_adv_x=None,
+           max_nj_n=None, max_nj_x=None):
     """Painel didático: como as metas viram dinheiro no salário.
 
     A tabela usa o salário que a própria pessoa digita. Sem isso a explicação
@@ -476,7 +506,7 @@ def render(expandido=True, chave_salario="expl_salario",
             '<b>setembro</b>.</span>'
             '</div>', unsafe_allow_html=True)
 
-        _explicar_indicadores(_mc_n, _mc_x, _ad_n, _ad_x)
+        _explicar_indicadores(_mc_n, _mc_x, _ad_n, _ad_x, max_nj_n, max_nj_x)
 
         st.caption("Mais abaixo, no seu card, a mesma conta aparece com as "
                    "metas que já estão valendo neste mês.")
@@ -494,4 +524,54 @@ if __name__ == "__main__":
     _ok = len(_alins) >= 3 and "center" in _alins and not any("!important" in a for a in _alins)
     print(("ok    " if _ok else "FALHA ")
           + f"render: cabeçalhos {_alins}, sem !important (o Streamlit apagaria)")
-    raise SystemExit(0 if _ok else 1)
+    falhas = 0 if _ok else 1
+
+    def ok(nome, cond):
+        global falhas
+        falhas += not cond
+        print(("ok    " if cond else "FALHA ") + nome)
+
+    # ── FALTA/ATRASO NÃO JUSTIFICÁVEL (dono, 11/12) ──────────────────────────
+    # "no máximo 0" não se lê. O que a pessoa precisa entender é que a
+    # primeira ocorrência já tira — e a frase muda com o número, e não o
+    # contrário. Medido no TEXTO DESENHADO, nunca no código.
+    _rec = []
+
+    class _StD:
+        def markdown(self, x, **k):
+            _rec.append(str(x))
+
+        def __getattr__(self, _n):
+            return lambda *a, **k: None
+
+    _real = globals()["st"]
+    globals()["st"] = _StD()
+    try:
+        _explicar_indicadores(nj_n=1, nj_x=0)
+        _t1 = " ".join(_rec)
+        _rec.clear()
+        _explicar_indicadores(nj_n=3, nj_x=2)
+        _t3 = " ".join(_rec)
+    finally:
+        globals()["st"] = _real
+        _rec.clear()
+    ok("o indicador novo é explicado, com o nome que o dono deu",
+       "Falta/Atraso não justificável" in _t1)
+    ok("teto 0 vira «a 1ª já tira», e não «no máximo 0»",
+       "a <b>1ª</b> já tira" in _t1 and "no máximo <b>0</b>" not in _t1)
+    ok("teto 1 diz que a 2ª tira; teto 3 diz que a 4ª tira",
+       "a <b>2ª</b> já tira a meta" in _t1
+       and "a <b>4ª</b> já tira a meta" in _t3)
+    ok("o número vem do argumento, e não do padrão do código",
+       "no máximo <b>3</b>" in _t3 and "no máximo <b>2</b>" in _t3)
+    # OS PADRÕES EXISTEM para o mês que ainda não foi configurado.
+    ok("MAX_FALTAS_NJ_NORMAL é 1 e MAX_FALTAS_NJ_MAXX é 0",
+       MAX_FALTAS_NJ_NORMAL == 1 and MAX_FALTAS_NJ_MAXX == 0)
+    # A EXPLICAÇÃO NÃO CARREGA EXEMPLO DE CASO REAL (dono, 11/12: «pelo amor
+    # de Deus, não use esses exemplos, pois são reais internos aqui»).
+    ok("a explicação não usa nenhum exemplo de caso interno",
+       not any(_x in _t1.lower() for _x in
+               ("carro quebr", "irmão", "ajudar os pais", "na estrada")))
+
+    print("\nfalhas:", falhas)
+    raise SystemExit(1 if falhas else 0)
