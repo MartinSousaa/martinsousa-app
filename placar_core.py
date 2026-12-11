@@ -2917,12 +2917,24 @@ def termometro_da_meta(criterios):
     fora da média e da contagem, como a cor azul dele já diz que a falta não
     é da equipe.
     """
+    # Dono, 11/12, com a TV mostrando 94% e faltando 35% da pontuação: "não
+    # pode mostrar para eles que está nessa % sendo que falta mais de 30% da
+    # pontuação". A média escondia a pontuação atrás de cinco critérios
+    # verdes. Agora, com um critério marcado `base` (a pontuação), o
+    # termômetro É a pontuação — e cada outro critério fora da meta DESCONTA
+    # (100 − pct) / nº de critérios: cai um pouco, nunca sobe.
     medidos = [c for c in (criterios or []) if c.get("ok") is not None]
     if not medidos:
         return 0.0, 0, 0
-    media = sum(min(max(float(c.get("pct") or 0), 0.0), 100.0)
-                for c in medidos) / len(medidos)
     batidos = sum(1 for c in medidos if c["ok"])
+    _lim = lambda c: min(max(float(c.get("pct") or 0), 0.0), 100.0)
+    base = [c for c in medidos if c.get("base")]
+    if base:
+        desconto = sum(100.0 - _lim(c) for c in medidos
+                       if not c.get("base") and not c["ok"]) / len(medidos)
+        media = max(_lim(base[0]) - desconto, 0.0)
+    else:
+        media = sum(_lim(c) for c in medidos) / len(medidos)
     if batidos < len(medidos):
         media = min(media, 99.0)
     return media, batidos, len(medidos)
@@ -4341,6 +4353,19 @@ if __name__ == "__main__":
        termometro_da_meta([{"pct": 140, "ok": True}, {"pct": 100, "ok": True}])
        == (100.0, 2, 2)
        and termometro_da_meta([{"pct": 140, "ok": True}, {"pct": 60, "ok": False}])[0] == 80.0)
+    # 11/12, a TV de verdade: 6.066 de 9.300 pts (65%) e os outros cinco
+    # verdes mostravam 94%. Com a pontuação como base, mostra 65%.
+    _tv_11 = [{"pct": 6066 / 9300 * 100, "ok": False, "base": True}] + [
+        {"pct": 100.0, "ok": True} for _ in range(5)]
+    ok("termômetro: com a pontuação em 65% e o resto verde, mostra 65 — não 94",
+       round(termometro_da_meta(_tv_11)[0]) == 65
+       and termometro_da_meta(_tv_11)[1:] == (5, 6))
+    _tv_11b = [dict(_tv_11[0])] + [{"pct": 50.0, "ok": False}] + _tv_11[2:]
+    ok("termômetro: outro critério caindo DESCONTA da pontuação (65 − 50/6)",
+       abs(termometro_da_meta(_tv_11b)[0] - (6066 / 9300 * 100 - 50 / 6)) < 0.01)
+    ok("termômetro: pontuação batida e um critério de fora segura em 99",
+       termometro_da_meta([{"pct": 120, "ok": True, "base": True},
+                           {"pct": 99.9, "ok": False}])[0] == 99.0)
     ok("termômetro: critério sem alvo (ok=None) fica fora da média e da contagem",
        termometro_da_meta([{"pct": 100, "ok": True}, {"pct": 0, "ok": None}])
        == (100.0, 1, 1)
