@@ -924,7 +924,10 @@ def _alertas_tv_list(listas, cards, membros_map):
                 })
 
         # ── 4. Tempo de execução >= 1.5× tempo médio ───────────────────────────
-        if (is_andamento or is_filmagem) and tempo_medio > 0 and not is_interrompido:
+        # Concluído sai (dono, 10/12): com a etiqueta EM ANDAMENTO esquecida no
+        # cartão fechado, o alerta ficava ocupando a vaga da próxima demanda.
+        if ((is_andamento or is_filmagem) and tempo_medio > 0
+                and not is_interrompido and not concluido):
             try:
                 tempo_exec, _ = _pc_al.tempo_execucao_min(card["id"], _acoes_al)
                 if tempo_exec >= tempo_medio * FATOR_VENCIMENTO:
@@ -1035,40 +1038,15 @@ def _tv_full_html(
     # do navegador e mostra a faixa vermelha se os dados envelhecerem — uma TV
     # congelada precisa se anunciar, senao mostra numeros plausiveis e velhos.
     gerado_epoch=0,
+    # Dono, 10/12 — o termômetro da meta e os dois quadros novos. O retrabalho
+    # REAL (e não a barra 1-real/teto) e os vereditos de penalidade de
+    # `situacao_metas`, que já contam o abatimento por pontuação.
+    pct_retrab_real=None, pen_ok_col=None, pen_ok_maxx=None,
+    n_concl_sem_pts=0, n_concl_sem_mb=0,
 ):
     def fp(v): return f"{'%.1f'%v if v<10 else '%.0f'%v}%"
 
-    # Gauge META MENSAL
-    ax_m, ay_m = _g_pt(pct_eq, 78)
-    nx_m, ny_m = _g_pt(pct_eq, 72)
-    fill_m = (f'<path d="M 12 92 A 78 78 0 0 1 {ax_m} {ay_m}" fill="none" '
-              f'stroke="{cor_ritmo}" stroke-width="11" stroke-linecap="butt"/>'
-              if pct_eq >= 0.5 else "")
-
-    # Gauge META MAXX
-    ax_x, ay_x = _g_pt(pct_maxx, 78)
-    nx_x, ny_x = _g_pt(pct_maxx, 72)
-    fill_x = (f'<path d="M 12 92 A 78 78 0 0 1 {ax_x} {ay_x}" fill="none" '
-              f'stroke="#FFD700" stroke-width="11" stroke-linecap="butt"/>'
-              if pct_maxx >= 0.5 else "")
-
-    # Pendentes por coluna
-    pend_html = ""
-    if pend_lista:
-        max_q = max(pend_lista.values()) or 1
-        for nl, qtd in sorted(pend_lista.items(), key=lambda x: -x[1]):
-            pct_b = qtd / max_q * 100
-            is_red = "URGENTE" in nl.upper()
-            fc = "#E34948" if is_red else "#EDA100"
-            nc = "red" if is_red else ""
-            nl_s = (nl[:28]+"…") if len(nl)>28 else nl
-            pend_html += (f'<div class="pend-item">'
-                          f'<div class="pend-header"><span>{nl_s}</span>'
-                          f'<span class="pend-num {nc}">{qtd}</span></div>'
-                          f'<div class="pend-track"><div class="pend-fill" '
-                          f'style="width:{pct_b:.0f}%;background:{fc};"></div></div></div>')
-
-    # Desempenho por colaborador (abaixo de pendentes por coluna)
+    # Desempenho por colaborador
     desempenho_html = ""
     # So a contribuicao para a COLETIVA, como no Painel (dono, 02/10): a meta
     # individual nao aparece na TV que a equipe inteira olha.
@@ -1097,17 +1075,10 @@ def _tv_full_html(
         and_html += (f'<div class="card-base">'
                      f'<div class="card-and-nome">{nome}</div>'
                      f'<div class="card-and-sub">{ls} · <span>{ms}</span></div></div>')
-    # Parados com EM ANDAMENTO ainda no cartao: aparecem aqui, apagados e com o
-    # motivo, para a equipe ver o que ha para retomar. Nao entram no contador.
-    for c in (d.get("pausados_lista") or []):
-        ms = ", ".join(MEMBROS_ATIVOS.get(u,u) for u in c.get("membros",[])) or "—"
-        nome = (c["card"][:42]+"…") if len(c["card"])>42 else c["card"]
-        ls   = (c["lista"][:28]+"…") if len(c["lista"])>28 else c["lista"]
-        and_html += (f'<div class="card-base" style="opacity:.62;'
-                     f'border-left:3px solid #EDA100;">'
-                     f'<div class="card-and-nome">⏸ {nome}</div>'
-                     f'<div class="card-and-sub">{ls} · <span>{ms}</span>'
-                     f' · <span style="color:#EDA100;">{c["motivo"]}</span></div></div>')
+    # Os INTERROMPIDOS saíram daqui (dono, 10/12): "Em Andamento" na TV é
+    # o que está rodando agora. Antes os parados apareciam apagados, com ⏸ e
+    # o motivo, e tomavam o espaço de quem está produzindo. O Painel do
+    # Studio continua listando os parados à parte ("⏸️ Parados").
     if not and_html:
         and_html = '<div style="font-size:10px;color:#555;padding:8px;">Nenhum em andamento</div>'
 
@@ -1164,44 +1135,14 @@ def _tv_full_html(
     desc_pri   = ("Nenhum cartão prioritário (P8-P10) atrasado" if atrasados == 0
                   else f"{atrasados} prioritário(s) atrasado(s)")
 
-    # Coletiva: threshold bars (verde ↔ vermelho), progresso sempre verde
-    _cor_tv_eq       = "#1BAF7A"  # progresso — sempre verde
-    _cor_tv_pri      = "#1BAF7A" if pct_pri_ok      >= 100 else "#E34948"
-    _cor_tv_retrab_n = "#1BAF7A" if pct_retrab_n    >= 100 else "#E34948"
-    _cor_tv_cmb      = "#1BAF7A" if pct_com_membro  >= 99.5 else "#E34948"
-    # MAXX: threshold bars (amarelo ↔ vermelho), progresso sempre amarelo
-    _cor_tv_maxx     = "#FFD700"  # progresso — sempre amarelo
-    _cor_tv_prix     = "#FFD700" if pct_pri_ok      >= 100 else "#E34948"
-    _cor_tv_retrab_x = "#FFD700" if pct_retrab_x    >= 100 else "#E34948"
-    _cor_tv_cmbx     = "#FFD700" if pct_com_membro  >= 99.5 else "#E34948"
     # Mesma legenda do painel: quem monta a descrição é quem calcula o
     # percentual. Antes a TV recebia a lista de cartões ABERTOS sem membro,
     # enquanto a barra media os em andamento e concluídos — 100% com faltantes
     # listados embaixo.
     _tv_sem_mb_desc = sem_membro_desc or "Em andamento e concluídos"
 
-    def _tv_barra_tm(cor_ok, tm=None):
-        """A barra do tempo medio no formato da TV, ou nada se nao houver dado.
-
-        `tm` e o indicador do card em questao: a coletiva e a MAXX podem ter
-        alvos diferentes, e a TV precisa mostrar cada card com o alvo dele.
-        """
-        tm = tm if tm is not None else tm_eq
-        if not tm:
-            return ""
-        import placar_core as _pc_tm
-        cor = _pc_tm.cor_tempo_medio(tm, cor_ok)
-        pct = float(tm.get("pct") or 0)
-        return (
-            f'<div class="barra-item"><div class="barra-header">'
-            f'<span>{tm["rotulo"]}</span>'
-            f'<span style="color:{cor};font-weight:700;">{pct:.0f}%</span></div>'
-            f'<div class="barra-track"><div class="barra-fill" '
-            f'style="width:{min(pct,100):.1f}%;background:{cor};"></div></div>'
-            f'<div class="barra-desc">{tm["desc"]}</div></div>')
-
     def _tv_faltam(por_pen, travado, rot):
-        """(classe, valor, rotulo) do mini-card FALTAM da TV."""
+        """(classe, valor, rotulo) do quadro PONTOS P/ META da TV."""
         if travado:
             return "red", "—", "teto estourado"
         if por_pen:
@@ -1209,17 +1150,118 @@ def _tv_full_html(
         return "amarelo", None, rot
 
     _cl_f_n, _v_f_n, _sub_f_n = _tv_faltam(faltam_por_pen, faltam_travado, "pts")
-    _cl_f_x, _v_f_x, _sub_f_x = _tv_faltam(faltam_maxx_por_pen,
-                                           faltam_maxx_travado, "p/ bônus")
     _v_f_n = _v_f_n if _v_f_n is not None else f"{faltam:,.0f}"
-    _v_f_x = _v_f_x if _v_f_x is not None else f"{faltam_maxx:,.0f}"
+    _pill_f, _cor_f = (("urgente", "#E34948") if _cl_f_n == "red"
+                       else ("atencao", "#EDA100"))
 
-    # A barra de penalidades ENCHE com as penalidades (dono, 07/10).
+    # Os dois quadros de conferência: zero é verde, qualquer coisa é revisar.
+    def _pill_conf(n):
+        return (("atencao", "#EDA100", "Revisar") if n
+                else ("ok", "#1BAF7A", "ok"))
+    _pill_sp, _cor_sp, _bdg_sp = _pill_conf(n_concl_sem_pts)
+    _pill_sm, _cor_sm, _bdg_sm = _pill_conf(n_concl_sem_mb)
+
+    # ── O TERMÔMETRO DA META (dono, 10/12) ──────────────────────────────────
+    #
+    # "Quero algo com os termômetros, mas que ele só bata 100% caso todos os
+    # tópicos que compõem a meta sejam atingidos." A equipe via o ponteiro da
+    # PONTUAÇÃO em 100% e parava de olhar o resto. Cada critério entra com o
+    # seu % CUMPRIDO (100 = atingido), e o ponteiro é a média deles —
+    # `placar_core.termometro_da_meta`, que segura em 99 enquanto faltar um.
     import placar_core as _pc_pen
     _pen_n_pct, _pen_n_txt = _pc_pen.barra_penalidades(n_pen, max_pen_n)
     _pen_x_pct, _pen_x_txt = _pc_pen.barra_penalidades(n_pen, max_pen_x)
-    _tv_barra_tm_n = _tv_barra_tm("#1BAF7A")
-    _tv_barra_tm_x = _tv_barra_tm("#FFD700", tm_mx or tm_eq)
+
+    def _cor_crit(c, cor_ok):
+        if c["ok"] is None:
+            return "#4A90D9"          # sem alvo/sem dado: falta configuração
+        if c["ok"]:
+            return cor_ok
+        return "#EDA100" if c["pct"] >= 80 else "#E34948"
+
+    def _criterios(maxx):
+        cor_ok = "#FFD700" if maxx else "#1BAF7A"
+        p_pts = pct_maxx if maxx else pct_eq
+        alvo = meta_maxx_pts if maxx else meta_eq
+        teto_r = max_retrab_x if maxx else max_retrab_n
+        teto_p = max_pen_x if maxx else max_pen_n
+        pen_ok = pen_ok_maxx if maxx else pen_ok_col
+        if pen_ok is None:
+            pen_ok = n_pen <= teto_p
+        pct_pen = pct_pen_x if maxx else pct_pen_n
+        r_pct, r_ok = _pc_pen.pct_criterio_retrabalho(pct_retrab_real, teto_r)
+        tm = (tm_mx or tm_eq) if maxx else tm_eq
+        cs = [
+            {"nome": "Pontuação" + (f" +{maxx_pct-100}%" if maxx else " do mês"),
+             "pct": float(p_pts or 0), "ok": float(p_pts or 0) >= 100,
+             "desc": f"{saldo_eq:,.0f} / {alvo:,.0f} pts (c/ penalidades -{pen_total:.0f})"},
+            {"nome": "Prioritários P8-P10 sem atraso",
+             "pct": float(pct_pri_ok or 0), "ok": float(pct_pri_ok or 0) >= 100,
+             "desc": desc_pri},
+            {"nome": f"Retrabalho até {teto_r}%", "pct": r_pct, "ok": r_ok,
+             "desc": desc_retrab},
+            # A barra de penalidades ENCHE de vermelho com as ocorrências e
+            # mostra a contagem (dono, 07/10). O que entra no termômetro é o
+            # critério CUMPRIDO: dentro do teto (ou abatido), 100.
+            {"nome": f"Até {teto_p} penalidades",
+             "pct": 100.0 if pen_ok else min(float(pct_pen or 0), 99.9),
+             "ok": bool(pen_ok),
+             "desc": f"{n_pen} ocorrência(s) / máx {teto_p}",
+             "fill": _pen_x_pct if maxx else _pen_n_pct,
+             "valor": _pen_x_txt if maxx else _pen_n_txt, "cor_fill": "#E34948"},
+            {"nome": "Cartões com membro", "pct": float(pct_com_membro or 0),
+             "ok": float(pct_com_membro or 0) >= 100, "desc": _tv_sem_mb_desc},
+        ]
+        if tm:
+            # `ok` None = mês sem alvo ou sem medição: fica fora da conta.
+            _ok_tm = tm.get("ok") if tm.get("definida", True) else None
+            cs.append({"nome": tm["rotulo"], "pct": float(tm.get("pct") or 0),
+                       "ok": _ok_tm, "desc": tm["desc"],
+                       "cor_fill": _pc_pen.cor_tempo_medio(tm, cor_ok)})
+        return cs
+
+    def _linha_crit(c, cor_ok):
+        cor = _cor_crit(c, cor_ok)
+        marca = "—" if c["ok"] is None else ("✓" if c["ok"] else "✗")
+        fill = c.get("fill", min(max(c["pct"], 0), 100))
+        valor = c.get("valor") or f"{min(c['pct'], 100):.0f}%"
+        return (f'<div class="crit"><div class="crit-h">'
+                f'<span><span style="color:{cor};">{marca}</span> {c["nome"]}</span>'
+                f'<span style="color:{cor};">{valor}</span></div>'
+                f'<div class="crit-t"><div class="crit-f" style="width:{fill:.1f}%;'
+                f'background:{c.get("cor_fill") or cor};"></div></div>'
+                f'<div class="crit-d">{c["desc"]}</div></div>')
+
+    def _caixa(maxx):
+        cor_ok = "#FFD700" if maxx else "#1BAF7A"
+        cs = _criterios(maxx)
+        pct, bat, med = _pc_pen.termometro_da_meta(cs)
+        cor = cor_ok if (med and bat == med) else ("#EDA100" if pct >= 80 else "#E34948")
+        ax, ay = _g_pt(pct, 78)
+        nx, ny = _g_pt(pct, 66)
+        arco = (f'<path d="M 12 92 A 78 78 0 0 1 {ax} {ay}" fill="none" '
+                f'stroke="{cor}" stroke-width="13"/>' if pct >= 0.5 else "")
+        svg = (f'<svg class="gauge-svg" viewBox="0 0 180 104" xmlns="http://www.w3.org/2000/svg">'
+               f'<path d="M 12 92 A 78 78 0 0 1 168 92" fill="none" stroke="#2e2e2e" stroke-width="13"/>'
+               f'{arco}'
+               f'<line x1="90" y1="92" x2="{nx}" y2="{ny}" stroke="{cor}" stroke-width="3" stroke-linecap="round"/>'
+               f'<circle cx="90" cy="92" r="6" fill="#222" stroke="{cor}" stroke-width="2"/>'
+               f'<text x="12" y="103" text-anchor="middle" fill="#555" font-size="8" font-family="Arial">0</text>'
+               f'<text x="168" y="103" text-anchor="middle" fill="#555" font-size="8" font-family="Arial">100%</text>'
+               f'</svg>')
+        nome = "⭐ META MAXX" if maxx else "🏆 META MENSAL"
+        cl = "ouro" if maxx else "verde"
+        linhas = "".join(_linha_crit(c, cor_ok) for c in cs)
+        return (f'<div class="meta-box {cl}-border">'
+                f'<div class="meta-gauge">{svg}'
+                f'<div class="gauge-pct" style="color:{cor};">{fp(pct)}</div>'
+                f'<div class="meta-nome {cl}">{nome}</div>'
+                f'<div class="meta-sub">{bat} de {med} critérios batidos</div></div>'
+                f'<div class="meta-crits">{linhas}</div></div>')
+
+    _caixa_col = _caixa(False)
+    _caixa_mx = _caixa(True)
+
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -1234,77 +1276,37 @@ html,body{{width:100%;height:100%;overflow:hidden;background:#1a1a1a;color:#e0e0
 .tv-root{{position:absolute;top:0;left:0;width:100%;height:100%;overflow:hidden;}}
 #tv-carimbo{{position:absolute;top:2px;right:8px;font-size:8px;color:#6a6a6a;letter-spacing:.3px;z-index:99;}}
 #tv-carimbo.velho{{color:#E34948;font-weight:700;}}
-.bloco-metas{{position:absolute;left:10px;right:10px;top:5px;height:212px;display:-webkit-box;display:-webkit-flex;display:flex;gap:6px;overflow:hidden;}}
-.bloco-metas>div{{-webkit-flex:1;flex:1;overflow:hidden;}}
-.mini-cards{{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;gap:3px;height:100%;}}
-.mini-card{{-webkit-flex:1 1 45%;flex:1 1 45%;background:#252525;border-radius:5px;padding:3px 6px;border:1px solid #444;text-align:center;overflow:hidden;}}
-.mini-card.verde{{border-color:#1BAF7A;background:#0d2e1f;}}
-.mini-card.amarelo{{border-color:#EDA100;background:#2a1e05;}}
-.mini-card.ouro{{border-color:#FFD700;background:#2a2000;}}
-.mini-card.red{{border-color:#E34948;background:#2a1500;}}
-.mc-label{{font-size:6px;text-transform:uppercase;letter-spacing:.4px;display:block;}}
-.mc-label.verde{{color:#1BAF7A;}}.mc-label.amarelo{{color:#EDA100;}}.mc-label.ouro{{color:#FFD700;}}.mc-label.red{{color:#E34948;}}
-.mc-val{{font-size:13px;font-weight:700;display:block;line-height:1.1;}}
-.mc-val.verde{{color:#e0f5ec;}}.mc-val.amarelo{{color:#fae8b0;}}.mc-val.ouro{{color:#fff5cc;}}.mc-val.red{{color:#fae8b0;}}
-.mc-sub{{font-size:6px;display:block;}}
-.mc-sub.verde{{color:#1BAF7A;}}.mc-sub.amarelo{{color:#EDA100;}}.mc-sub.ouro{{color:#FFD700;}}.mc-sub.red{{color:#E34948;}}
-.bloco-titulo{{font-size:7px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;margin-bottom:3px;}}
-.bloco-titulo.verde{{color:#1BAF7A;}}.bloco-titulo.ouro{{color:#FFD700;}}
-.gauge-col{{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;-webkit-box-align:center;-webkit-align-items:center;align-items:center;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;gap:4px;height:100%;}}
-.gauge-svg{{height:90px;width:auto;}}
-.rit-tv{{margin-top:3px;padding:2px 6px;border:1px solid;border-radius:4px;text-align:center;max-width:100%;}}
-.rit-p{{font-weight:700;font-size:9px;white-space:nowrap;}}
-.rit-s{{color:#aaa;font-size:8px;white-space:nowrap;}}
-/* Tela mais baixa que o projeto -- e o que o zoom faz: a 150%, 1080px de janela
-   viram 720px de CSS. As alturas dos blocos sao fracao da janela, entao a faixa
-   de metas cai de 212 para 140px; as fontes e o velocimetro nao mudam, e quem
-   cedia era o velocimetro, espremido de 90 para 60px. E ele o indicador, entao
-   quem cede agora e o texto: o rotulo "META MENSAL" sai (o bloco ja se chama
-   Meta Mensal a esquerda), a caixa do ritmo perde moldura e segunda linha, e
-   sobra so a frase do ritmo -- que e a informacao. */
-@media (max-height: 980px) {{
-  .gauge-svg{{-webkit-flex:0 0 auto;flex:0 0 auto;}}
-  .gauge-col .gauge-label{{display:none;}}
-  .gauge-pct{{font-size:26px;}}
-  .rit-tv{{margin-top:1px;padding:0;border:0;background:none !important;}}
-  .rit-s{{display:none;}}
-}}
-/* Abaixo disto nem o velocimetro inteiro cabe: 200% de zoom deixam a faixa com
-   104px, e so o mostrador tem 90. Aqui ele volta a poder encolher -- menor e
-   pior que grande, mas melhor que cortado pela metade. */
-@media (max-height: 730px) {{
-  .gauge-svg{{-webkit-flex:1 1 auto;flex:1 1 auto;}}
-}}
-.gauge-info{{text-align:center;}}
-.gauge-pct{{font-size:30px;font-weight:700;line-height:1;}}
-.gauge-pct.verde{{color:#1BAF7A;}}.gauge-pct.ouro{{color:#FFD700;}}
-.gauge-label{{font-size:10px;color:#aaa;margin-top:3px;}}
+.bloco-metas{{position:absolute;left:10px;right:10px;top:5px;height:50%;display:-webkit-box;display:-webkit-flex;display:flex;gap:6px;overflow:hidden;}}
+.meta-box{{-webkit-flex:1;flex:1;background:#1f1f1f;border-radius:8px;padding:.6rem 1rem;overflow:hidden;display:-webkit-box;display:-webkit-flex;display:flex;gap:1.4rem;-webkit-box-align:start;-webkit-align-items:flex-start;align-items:flex-start;}}
+.meta-box.verde-border{{border:1px solid #1BAF7A33;}}.meta-box.ouro-border{{border:1px solid #FFD70033;}}
+.meta-gauge{{-webkit-flex:0 0 34%;flex:0 0 34%;text-align:center;-webkit-align-self:center;align-self:center;}}
+.gauge-svg{{width:100%;height:auto;max-height:11rem;display:block;}}
+.gauge-pct{{font-size:3.6rem;font-weight:900;line-height:1;margin-top:-.4rem;}}
+.meta-nome{{font-size:1.5rem;font-weight:800;margin-top:.3rem;}}
+.meta-nome.verde{{color:#1BAF7A;}}.meta-nome.ouro{{color:#FFD700;}}
+.meta-sub{{font-size:1.2rem;color:#aaa;margin-top:.2rem;}}
+.meta-crits{{-webkit-flex:1;flex:1;padding-top:.5rem;}}
+.crit{{margin-bottom:.55rem;}}
+.crit-h{{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-pack:justify;-webkit-justify-content:space-between;justify-content:space-between;font-size:1.2rem;font-weight:700;white-space:nowrap;}}
+.crit-h .crit-v{{color:#999;font-weight:400;}}
+.crit-t{{background:#2e2e2e;border-radius:.4rem;height:.7rem;overflow:hidden;margin:.25rem 0 .15rem;}}
+.crit-f{{height:100%;border-radius:.4rem;}}
+.crit-d{{font-size:.95rem;color:#888;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
 #som-btn{{position:fixed;bottom:14px;right:14px;background:#1a1a1aee;border:1px solid #444;border-radius:8px;padding:8px 14px;color:#aaa;font-size:13px;cursor:pointer;z-index:9999;-webkit-user-select:none;user-select:none;}}
 #som-btn.ativo{{color:#1BAF7A;border-color:#1BAF7A;}}
-.tip-maxx{{-webkit-animation:glow-tip 2.4s ease-in-out infinite;animation:glow-tip 2.4s ease-in-out infinite;}}
-@-webkit-keyframes glow-tip{{0%,100%{{-webkit-filter:drop-shadow(0 0 4px #FFD700);}}50%{{-webkit-filter:drop-shadow(0 0 10px #FFD700);}}}}
-@keyframes glow-tip{{0%,100%{{filter:drop-shadow(0 0 4px #FFD700);}}50%{{filter:drop-shadow(0 0 10px #FFD700);}}}}
-.bloco-status{{position:absolute;left:10px;right:10px;top:220px;height:72px;display:-webkit-box;display:-webkit-flex;display:flex;gap:4px;overflow:hidden;-webkit-flex-wrap:nowrap;flex-wrap:nowrap;}}
-.pill{{-webkit-flex:1;flex:1;background:#252525;border-radius:6px;padding:6px 4px;text-align:center;border:1px solid #444;overflow:hidden;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;}}
-.pill-val{{font-size:20px;font-weight:700;display:block;line-height:1.1;}}
-.pill-label{{font-size:9px;color:#aaa;text-transform:uppercase;letter-spacing:.3px;display:block;margin-bottom:2px;}}
-.pill-badge{{font-size:8px;display:block;padding:1px 0;margin-top:2px;}}
-.pill.urgente{{background:#E3494820;border-color:#E34948;}}.pill.urgente .pill-val{{color:#E34948;}}
-.pill.atencao{{background:#EDA10020;border-color:#EDA100;}}.pill.atencao .pill-val{{color:#EDA100;}}
-.pill.ok{{background:#1BAF7A20;border-color:#1BAF7A;}}.pill.ok .pill-val{{color:#1BAF7A;}}
-.bloco-barras{{position:absolute;left:10px;right:10px;top:296px;height:255px;display:-webkit-box;display:-webkit-flex;display:flex;gap:6px;overflow:hidden;}}
-.barra-box{{-webkit-flex:1;flex:1;background:#252525;border-radius:6px;padding:5px 10px;overflow:hidden;}}
-.barra-box.verde-border{{border:1px solid #1BAF7A33;}}.barra-box.ouro-border{{border:1px solid #FFD70033;}}
-.barra-item{{margin-bottom:3px;}}
-.barra-header{{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-pack:justify;-webkit-justify-content:space-between;justify-content:space-between;font-size:8px;margin-bottom:1px;}}
-.barra-track{{background:#3a3a3a;border-radius:2px;height:4px;overflow:hidden;}}
-.barra-fill{{height:100%;border-radius:2px;}}
-.barra-desc{{font-size:6px;color:#777;margin-top:1px;}}
+.bloco-status{{position:absolute;left:10px;right:10px;height:11%;display:-webkit-box;display:-webkit-flex;display:flex;gap:6px;overflow:hidden;-webkit-flex-wrap:nowrap;flex-wrap:nowrap;}}
+.pill{{-webkit-flex:1;flex:1;background:#252525;border-radius:6px;padding:.3rem .4rem;text-align:center;border:1px solid #444;overflow:hidden;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;}}
+.pill-val{{font-size:2.4rem;font-weight:800;display:block;line-height:1.1;}}
+.pill-label{{font-size:1rem;color:#bbb;text-transform:uppercase;letter-spacing:.3px;display:block;margin-bottom:.15rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
+.pill-badge{{font-size:.85rem;display:block;padding:1px 0;margin:.2rem auto 0;width:90%;border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
+.pill.urgente{{background:#E3494814;border-color:#E3494888;}}.pill.urgente .pill-val{{color:#E34948;}}
+.pill.atencao{{background:#EDA10014;border-color:#EDA10088;}}.pill.atencao .pill-val{{color:#EDA100;}}
+.pill.ok{{background:#1BAF7A14;border-color:#1BAF7A88;}}.pill.ok .pill-val{{color:#1BAF7A;}}
 .bloco-bottom{{position:absolute;left:10px;right:10px;top:555px;height:521px;display:-webkit-box;display:-webkit-flex;display:flex;gap:6px;overflow:hidden;}}
-.sub-bloco-pend{{width:13%;height:100%;overflow:hidden;padding-right:4px;}}
-.sub-bloco-and{{width:21%;height:100%;overflow:hidden;}}
-.sub-bloco-fila{{width:29%;height:100%;overflow:hidden;}}
-.sub-bloco-alerta{{width:36%;height:100%;overflow:hidden;}}
+/* "Pendentes por Coluna" saiu (dono, 10/12): a largura dele foi para os tres que ficaram. */
+.sub-bloco-and{{width:31%;height:100%;overflow:hidden;}}
+.sub-bloco-fila{{width:32%;height:100%;overflow:hidden;}}
+.sub-bloco-alerta{{width:37%;height:100%;overflow:hidden;}}
 .sub-titulo{{font-size:12px;font-weight:700;margin-bottom:4px;padding-bottom:3px;border-bottom:1px solid #2e2e2e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
 .cards-col{{overflow:hidden;}}
 .card-base{{background:#252525;border:1px solid #3a3a3a;border-radius:6px;padding:8px 12px;overflow:hidden;margin-bottom:4px;}}
@@ -1351,108 +1353,26 @@ html,body{{width:100%;height:100%;overflow:hidden;background:#1a1a1a;color:#e0e0
        O script no rodape pinta de vermelho quando passa de 5 minutos. -->
   <div id="tv-carimbo" data-gerado="{agora_str}">atualizado {agora_str}</div>
 
-  <div class="bloco-metas" id="tv-bm">
-    <div>
-      <div class="bloco-titulo verde">🏆 Meta Mensal</div>
-      <div class="mini-cards">
-        <div class="mini-card verde"><span class="mc-label verde">Meta</span><span class="mc-val verde">{meta_eq:,.0f}</span><span class="mc-sub verde">pts/mês</span></div>
-        <div class="mini-card amarelo"><span class="mc-label amarelo">Atual</span><span class="mc-val amarelo">{saldo_eq:,.0f}</span><span class="mc-sub amarelo">{fp(pct_eq)} da meta{variacao_txt}</span></div>
-        <div class="mini-card {_cl_f_n}"><span class="mc-label {_cl_f_n}">Faltam</span><span class="mc-val {_cl_f_n}">{_v_f_n}</span><span class="mc-sub {_cl_f_n}">{_sub_f_n}</span></div>
-        <div class="mini-card amarelo"><span class="mc-label amarelo">Em Aberto</span><span class="mc-val amarelo">{pts_pendentes:,.0f}</span><span class="mc-sub amarelo">pendentes</span></div>
-      </div>
-    </div>
-    <div class="gauge-col">
-      <svg class="gauge-svg" viewBox="0 0 180 100" xmlns="http://www.w3.org/2000/svg">
-        <path d="M 12 92 A 78 78 0 0 1 168 92" fill="none" stroke="#2e2e2e" stroke-width="11" stroke-linecap="butt"/>
-        {fill_m}
-        <line x1="12" y1="92" x2="18" y2="92" stroke="#666" stroke-width="1.5"/>
-        <line x1="90" y1="14" x2="90" y2="21" stroke="#444" stroke-width="1.5"/>
-        <line x1="168" y1="92" x2="162" y2="92" stroke="#444" stroke-width="1.5"/>
-        <text x="8" y="89" text-anchor="end" fill="#555" font-size="7" font-family="Arial">0</text>
-        <text x="172" y="89" text-anchor="start" fill="#555" font-size="7" font-family="Arial">100%</text>
-        <line x1="90" y1="92" x2="{nx_m}" y2="{ny_m}" stroke="{cor_ritmo}" stroke-width="2.5" stroke-linecap="round"/>
-        <circle cx="90" cy="92" r="5" fill="#222" stroke="{cor_ritmo}" stroke-width="1.5"/>
-        <circle cx="{nx_m}" cy="{ny_m}" r="3.5" fill="{cor_ritmo}"/>
-      </svg>
-      <div class="gauge-info">
-        <div class="gauge-pct" style="color:{cor_ritmo};">{fp(pct_eq)}</div>
-        <div class="gauge-label">🏆 META MENSAL</div>
-      </div>
-      {ritmo_tv_html}
-    </div>
-    <div class="gauge-col">
-      <svg class="gauge-svg" viewBox="0 0 180 100" xmlns="http://www.w3.org/2000/svg">
-        <path d="M 12 92 A 78 78 0 0 1 168 92" fill="none" stroke="#2e2e2e" stroke-width="11" stroke-linecap="butt"/>
-        {fill_x}
-        <line x1="12" y1="92" x2="18" y2="92" stroke="#666" stroke-width="1.5"/>
-        <line x1="90" y1="14" x2="90" y2="21" stroke="#444" stroke-width="1.5"/>
-        <line x1="168" y1="92" x2="162" y2="92" stroke="#444" stroke-width="1.5"/>
-        <text x="8" y="89" text-anchor="end" fill="#555" font-size="7" font-family="Arial">0</text>
-        <text x="172" y="89" text-anchor="start" fill="#555" font-size="7" font-family="Arial">100%</text>
-        <!-- Sem a classe de brilho: aqui o glow e um filter CSS, que tambem
-             tem a regiao presa a caixa do elemento, e a caixa de uma linha
-             horizontal tem altura zero. O pulso dourado fica no tip-maxx, que e
-             um circulo e nunca degenera. -->
-        <line x1="90" y1="92" x2="{nx_x}" y2="{ny_x}" stroke="#FFD700" stroke-width="2.5" stroke-linecap="round"/>
-        <circle cx="90" cy="92" r="5" fill="#222" stroke="#FFD700" stroke-width="1.5"/>
-        <circle class="tip-maxx" cx="{nx_x}" cy="{ny_x}" r="3.5" fill="#FFD700"/>
-      </svg>
-      <div class="gauge-info">
-        <div class="gauge-pct ouro">{fp(pct_maxx)}</div>
-        <div class="gauge-label">⭐ META MAXX</div>
-      </div>
-    </div>
-    <div>
-      <div class="bloco-titulo ouro">⭐ Meta Maxx</div>
-      <div class="mini-cards">
-        <div class="mini-card ouro"><span class="mc-label ouro">Maxx</span><span class="mc-val ouro">{meta_maxx_pts:,.0f}</span><span class="mc-sub ouro">+{maxx_pct-100}% meta</span></div>
-        <div class="mini-card amarelo"><span class="mc-label amarelo">Saldo c/ pen.</span><span class="mc-val amarelo">{saldo_eq:,.0f}</span><span class="mc-sub amarelo">{fp(pct_maxx)} Maxx</span></div>
-        <div class="mini-card {_cl_f_x}"><span class="mc-label {_cl_f_x}">Faltam</span><span class="mc-val {_cl_f_x}">{_v_f_x}</span><span class="mc-sub {_cl_f_x}">{_sub_f_x}</span></div>
-        <div class="mini-card red"><span class="mc-label red">Penalidades</span><span class="mc-val red">-{pen_total:,.0f}</span><span class="mc-sub red">{n_pen} ocorrência(s)</span></div>
-      </div>
-    </div>
+  <!-- Dono, 10/12: o ponteiro da PONTUACAO batia 100% e a equipe achava que
+       a meta estava batida. O ponteiro agora e o TERMOMETRO DA META: a media
+       dos criterios, que so chega a 100% com todos cumpridos. Do lado, as
+       linhas que o compoem. -->
+  <div class="bloco-metas" id="tv-bb">
+    {_caixa_col}
+    {_caixa_mx}
   </div>
 
   <div class="bloco-status" id="tv-bs">
-    <div class="pill atencao"><span class="pill-label">Cartões Pend.</span><span class="pill-val">{pend_total}</span><span class="pill-badge" style="background:#EDA10030;color:#EDA100;">Pendente</span></div>
-    <div class="pill atencao"><span class="pill-label">Pts Pendentes</span><span class="pill-val">{pts_pendentes:,.0f}</span><span class="pill-badge" style="background:#EDA10030;color:#EDA100;">Aberto</span></div>
+    <div class="pill ok"><span class="pill-label">Meta</span><span class="pill-val">{meta_eq:,.0f}</span><span class="pill-badge" style="background:#1BAF7A30;color:#1BAF7A;">pts/mês</span></div>
+    <div class="pill atencao"><span class="pill-label">Pontuação Atual</span><span class="pill-val">{saldo_eq:,.0f}</span><span class="pill-badge" style="background:#EDA10030;color:#EDA100;">{fp(pct_eq)} dos pontos{variacao_txt}</span></div>
+    <div class="pill {_pill_f}"><span class="pill-label">Pontos p/ Meta</span><span class="pill-val">{_v_f_n}</span><span class="pill-badge" style="background:{_cor_f}30;color:{_cor_f};">{_sub_f_n}</span></div>
+    <div class="pill {_pill_sp}"><span class="pill-label">Concluídos s/ Pontuação</span><span class="pill-val">{n_concl_sem_pts}</span><span class="pill-badge" style="background:{_cor_sp}30;color:{_cor_sp};">{_bdg_sp}</span></div>
     <div class="pill ok"><span class="pill-label">Em Andamento</span><span class="pill-val">{d.get("em_andamento",0)}</span><span class="pill-badge" style="background:#1BAF7A30;color:#1BAF7A;">Ativo</span></div>
-    <div class="pill urgente"><span class="pill-label">Atrasados</span><span class="pill-val">{d.get("atrasados",0)}</span><span class="pill-badge" style="background:#E3494830;color:#E34948;">Atenção</span></div>
-    <div class="pill urgente"><span class="pill-label">Desativar</span><span class="pill-val">{d.get("desativar",0)}</span><span class="pill-badge" style="background:#E3494830;color:#E34948;">Prioritário</span></div>
-    <div class="pill urgente"><span class="pill-label">Reativar</span><span class="pill-val">{d.get("reativar",0)}</span><span class="pill-badge" style="background:#E3494830;color:#E34948;">Normal</span></div>
-    <div class="pill urgente"><span class="pill-label">Urgentes</span><span class="pill-val">{n_urgentes}</span><span class="pill-badge" style="background:#E3494830;color:#E34948;">Crítico</span></div>
-    <div class="pill atencao"><span class="pill-label">Falta Info</span><span class="pill-val">{d.get("falta_info",0)}</span><span class="pill-badge" style="background:#EDA10020;color:#EDA100;">Pendente</span></div>
-    <div class="pill atencao"><span class="pill-label">Falta Pontuação</span><span class="pill-val">{d.get("falta_pts",0)}</span><span class="pill-badge" style="background:#EDA10020;color:#EDA100;">Revisar</span></div>
-    <div class="pill urgente"><span class="pill-label">Penalidades</span><span class="pill-val">-{pen_total:,.0f}</span><span class="pill-badge" style="background:#E3494820;color:#E34948;">Ocorrências</span></div>
-    <div class="pill atencao"><span class="pill-label">Sem Membro</span><span class="pill-val">{n_sem_mb}</span><span class="pill-badge" style="background:#EDA10020;color:#EDA100;">Revisar</span></div>
-  </div>
-
-  <div class="bloco-barras" id="tv-bb">
-    <div class="barra-box verde-border">
-      <div class="bloco-titulo verde" style="margin-bottom:5px;">📋 Meta Coletiva</div>
-      <div class="barra-item"><div class="barra-header"><span>Pontuação do mês</span><span style="color:{_cor_tv_eq};font-weight:700;">{fp(pct_eq)}</span></div><div class="barra-track"><div class="barra-fill" style="width:{min(pct_eq,100):.1f}%;background:{_cor_tv_eq};"></div></div><div class="barra-desc">{saldo_eq:,.0f} / {meta_eq:,} pts (inclui -{pen_total:.0f} penalidades)</div></div>
-      <div class="barra-item"><div class="barra-header"><span>Sem atraso em prioritários P8-P10</span><span style="color:{_cor_tv_pri};font-weight:700;">{pct_pri_ok:.0f}%</span></div><div class="barra-track"><div class="barra-fill" style="width:{min(pct_pri_ok,100):.1f}%;background:{_cor_tv_pri};"></div></div><div class="barra-desc">{desc_pri}</div></div>
-      <div class="barra-item"><div class="barra-header"><span>Retrabalho abaixo de {max_retrab_n}%</span><span style="color:{_cor_tv_retrab_n};font-weight:700;">{pct_retrab_n:.0f}%</span></div><div class="barra-track"><div class="barra-fill" style="width:{min(pct_retrab_n,100):.1f}%;background:{_cor_tv_retrab_n};"></div></div><div class="barra-desc">{desc_retrab}</div></div>
-      <div class="barra-item"><div class="barra-header"><span>Até {max_pen_n} penalidades</span><span style="color:#E34948;font-weight:700;">{_pen_n_txt}</span></div><div class="barra-track"><div class="barra-fill" style="width:{_pen_n_pct:.1f}%;background:#E34948;"></div></div><div class="barra-desc">{n_pen} ocorrência(s) / máx {max_pen_n}</div></div>
-      <div class="barra-item"><div class="barra-header"><span>Cartões com membro atribuído</span><span style="color:{_cor_tv_cmb};font-weight:700;">{pct_com_membro:.0f}%</span></div><div class="barra-track"><div class="barra-fill" style="width:{min(pct_com_membro,100):.1f}%;background:{_cor_tv_cmb};"></div></div><div class="barra-desc">{_tv_sem_mb_desc}</div></div>
-      {_tv_barra_tm_n}
-    </div>
-    <div class="barra-box ouro-border">
-      <div class="bloco-titulo ouro" style="margin-bottom:5px;">⭐ Meta Maxx Coletiva</div>
-      <div class="barra-item"><div class="barra-header"><span>Pontuação +{maxx_pct-100}% acima da meta</span><span style="color:{_cor_tv_maxx};font-weight:700;">{fp(pct_maxx)}</span></div><div class="barra-track"><div class="barra-fill" style="width:{min(pct_maxx,100):.1f}%;background:{_cor_tv_maxx};"></div></div><div class="barra-desc">{saldo_eq:,.0f} / {meta_maxx_pts:,.0f} pts (c/ penalidades -{pen_total:.0f})</div></div>
-      <div class="barra-item"><div class="barra-header"><span>Zero prioritários em atraso</span><span style="color:{_cor_tv_prix};font-weight:700;">{pct_pri_ok:.0f}%</span></div><div class="barra-track"><div class="barra-fill" style="width:{min(pct_pri_ok,100):.1f}%;background:{_cor_tv_prix};"></div></div><div class="barra-desc">{desc_pri}</div></div>
-      <div class="barra-item"><div class="barra-header"><span>Retrabalho abaixo de {max_retrab_x}%</span><span style="color:{_cor_tv_retrab_x};font-weight:700;">{pct_retrab_x:.0f}%</span></div><div class="barra-track"><div class="barra-fill" style="width:{min(pct_retrab_x,100):.1f}%;background:{_cor_tv_retrab_x};"></div></div><div class="barra-desc">{desc_retrab}</div></div>
-      <div class="barra-item"><div class="barra-header"><span>Até {max_pen_x} penalidades</span><span style="color:#E34948;font-weight:700;">{_pen_x_txt}</span></div><div class="barra-track"><div class="barra-fill" style="width:{_pen_x_pct:.1f}%;background:#E34948;"></div></div><div class="barra-desc">{n_pen} ocorrência(s) / máx {max_pen_x}</div></div>
-      <div class="barra-item"><div class="barra-header"><span>Cartões com membro atribuído</span><span style="color:{_cor_tv_cmbx};font-weight:700;">{pct_com_membro:.0f}%</span></div><div class="barra-track"><div class="barra-fill" style="width:{min(pct_com_membro,100):.1f}%;background:{_cor_tv_cmbx};"></div></div><div class="barra-desc">{_tv_sem_mb_desc}</div></div>
-      {_tv_barra_tm_x}
-    </div>
+    <div class="pill urgente"><span class="pill-label">Penalidade</span><span class="pill-val">-{pen_total:,.0f}</span><span class="pill-badge" style="background:#E3494830;color:#E34948;">{n_pen} ocorrência(s)</span></div>
+    <div class="pill {_pill_sm}"><span class="pill-label">Concluído s/ Membro</span><span class="pill-val">{n_concl_sem_mb}</span><span class="pill-badge" style="background:{_cor_sm}30;color:{_cor_sm};">{_bdg_sm}</span></div>
   </div>
 
   <div class="bloco-bottom" id="tv-bbt">
-    <div class="sub-bloco-pend">
-      <div class="sub-titulo" style="color:#EDA100;">🟠 Pendentes por Coluna</div>
-      {pend_html}
-    </div>
     <div class="sub-bloco-and">
       <div class="sub-titulo">▶️ Em Andamento</div>
       <div class="cards-col">{and_html}</div>
@@ -1481,17 +1401,19 @@ html,body{{width:100%;height:100%;overflow:hidden;background:#1a1a1a;color:#e0e0
 // ── Layout: calcula alturas reais em px a partir de window.innerHeight ──────
 function _aplicarLayout() {{
   var H = window.innerHeight || 1080;
+  // A FONTE ACOMPANHA A ALTURA DA JANELA. O zoom da TV muda a janela em px de
+  // CSS (a 150%, 1080 viram 720) e o texto em px fixo nao acompanhava: ou
+  // cortava, ou sobrava. As metas e os quadros medem em rem, e 1rem e 1/67 da
+  // altura — o mesmo desenho em qualquer zoom.
+  document.documentElement.style.fontSize = (H / 1080 * 16).toFixed(2) + 'px';
   var GAP = 3, PAD = 5;
-  var avail = H - PAD * 2 - GAP * 3;
-  var hM  = Math.round(avail * 0.20);
-  var hS  = Math.round(avail * 0.09);
-  var hB  = Math.round(avail * 0.22);
-  // AS METAS NAO PODEM SER CORTADAS. O texto tem tamanho fixo e a janela da
-  // TV e mais baixa que a do computador: com 22% fixos, o bloco cortava a
-  // partir da 5a linha e "Cartoes com membro" e "Tempo medio" sumiam so na
-  // TV (dono, 07/10). Mede o que as caixas pedem e tira da parte de baixo.
-  // Mede ATE O FIM DA ULTIMA LINHA, e nao a caixa: a caixa estica ate a
-  // altura do bloco, e medir ela fazia o bloco crescer 4px a cada
+  var avail = H - PAD * 2 - GAP * 2;
+  var hS  = Math.round(avail * 0.11);
+  var hB  = Math.round(avail * 0.50);
+  // AS METAS NAO PODEM SER CORTADAS. Mede o que as caixas pedem e tira da
+  // parte de baixo (dono, 07/10: "Cartoes com membro" e "Tempo medio" sumiam
+  // so na TV). Mede ATE O FIM DA ULTIMA LINHA, e nao a caixa: a caixa estica
+  // ate a altura do bloco, e medir ela fazia o bloco crescer 4px a cada
   // atualizacao ate o teto — o espaco vazio da TV no mesmo dia.
   var bb = document.getElementById('tv-bb');
   if (bb) {{
@@ -1500,17 +1422,19 @@ function _aplicarLayout() {{
       var ult = bb.children[i].lastElementChild;
       if (ult) {{ need = Math.max(need, ult.offsetTop + ult.offsetHeight + 8); }}
     }}
-    if (need > hB) {{ hB = Math.min(need, Math.round(avail * 0.40)); }}
+    // Cresce ate o teto e TAMBEM encolhe ate o piso: o que sobra das metas
+    // vai para Em Andamento, Fila e Alertas, em vez de ficar vazio no meio.
+    if (need > 0) {{ hB = Math.max(Math.round(avail * 0.36),
+                                   Math.min(need, Math.round(avail * 0.66))); }}
   }}
-  var hBt = avail - hM - hS - hB;
+  var hBt = avail - hS - hB;
   var y = PAD;
   function fix(id, top, h) {{
     var e = document.getElementById(id);
     if (e) {{ e.style.top = top + 'px'; e.style.height = h + 'px'; }}
   }}
-  fix('tv-bm',  y, hM);  y += hM  + GAP;
-  fix('tv-bs',  y, hS);  y += hS  + GAP;
   fix('tv-bb',  y, hB);  y += hB  + GAP;
+  fix('tv-bs',  y, hS);  y += hS  + GAP;
   fix('tv-bbt', y, hBt);
 }}
 _aplicarLayout();
@@ -2947,6 +2871,11 @@ def pagina_placar(usuario_logado, headless=False):
         tm_mx=_tm_mx,
         faltam_por_pen=_por_pen_col, faltam_maxx_por_pen=_por_pen_mx,
         faltam_travado=_travado_col, faltam_maxx_travado=_travado_mx,
+        pct_retrab_real=pct_retrab,
+        pen_ok_col=_sit_pen.get("pen_col_ok"),
+        pen_ok_maxx=_sit_pen.get("pen_maxx_ok"),
+        n_concl_sem_pts=len(d.get("concluido_sem_pts") or []),
+        n_concl_sem_mb=len(d.get("concluido_sem_membro") or []),
     )
     if _write_tv_static(_html_tv) and headless:
         TV_STATUS["motivo"] = ""   # chegou ate aqui e gravou: a volta valeu
