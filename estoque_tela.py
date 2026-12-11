@@ -1006,6 +1006,27 @@ def _ch_vqa(pf, pid):
     return f"{pf}vqa_{pid}"
 
 
+def _ch_vfull(pf, pid, loc):
+    """O Full de UMA conta da variação (dono, 09/12)."""
+    return f"{pf}vfl_{loc}_{pid}"
+
+
+def ajustes_de_full(variacoes, digitado, saldo):
+    """[(variação, local_full, diferença)] do Full digitado em CADA conta
+    contra o saldo dela. `digitado` = {(pid, local): n}; `saldo` =
+    estoque.saldos. Pura."""
+    fora = []
+    for v in variacoes:
+        for loc in E.FULLS:
+            dig = digitado.get((v["id"], loc))
+            if dig is None:
+                continue
+            dif = int(dig) - int(saldo.get((v["id"], loc), 0))
+            if dif:
+                fora.append((v, loc, dif))
+    return fora
+
+
 def ajustes_de_quantidade(variacoes, dig_varejo, dig_atacado, saldo_o):
     """[(variação, origem, diferença)] do físico digitado em CADA origem
     contra o que existe nela (dono, 26/11: dois campos, varejo e atacado).
@@ -1105,13 +1126,18 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
         if erro_e:
             _avisar(f"Nada foi gravado — {erro_e}", erro=True)
             return
-    ajustes, movs_ag = [], []
+    ajustes, ajustes_full, movs_ag = [], [], []
     if painel:
         _pp, movs_ag, _cc = E.carregar()
         ajustes = ajustes_de_quantidade(
             variacoes, {v["id"]: ss.get(_ch_vq(pf, v["id"])) for v in variacoes if _ch_vq(pf, v["id"]) in ss},
             {v["id"]: ss.get(_ch_vqa(pf, v["id"])) for v in variacoes if _ch_vqa(pf, v["id"]) in ss},
             E.saldos_por_origem(movs_ag))
+        # O FULL DE CADA CONTA (dono, 09/12): os mesmos campos, um por conta.
+        ajustes_full = ajustes_de_full(
+            variacoes, {(v["id"], loc): ss.get(_ch_vfull(pf, v["id"], loc)) for v in variacoes
+                        for loc in E.FULLS if _ch_vfull(pf, v["id"], loc) in ss},
+            E.saldos(movs_ag))
     blocos = []
     # O quadro de variação nova é DESTE Salvar? Aberto no «✎ editar» da
     # Entrada, ele tem o prefixo do produto; aberto na ficha ou no Estoque
@@ -1142,12 +1168,16 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
         if trava:
             _avisar(f"Nada foi gravado — {trava}", erro=True)
             return
-    if ajustes:
+    if ajustes or ajustes_full:
         # Peça a MAIS numa origem sem SKU e custo dela fica sem preço — a
-        # mesma trava da entrada (25/11), com o produto já editado.
+        # mesma trava da entrada (25/11), com o produto já editado. A peça a
+        # mais no Full entra como VAREJO (`linhas_de_ajuste_full`).
         _base_a = {**p0, **(mud or {}).get(p0["id"], {})}
         for _o in E.ORIGENS:
-            trava = entrada_sem_preco([(_base_a, sum(d for _v, o, d in ajustes if o == _o and d > 0))], _o)
+            _mais = sum(d for _v, o, d in ajustes if o == _o and d > 0)
+            if _o == E.VAREJO:
+                _mais += sum(d for _v, _l, d in ajustes_full if d > 0)
+            trava = entrada_sem_preco([(_base_a, _mais)], _o)
             if trava:
                 _avisar(f"Nada foi gravado — {trava}", erro=True)
                 return
@@ -1166,7 +1196,8 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
                 _avisar(f"Nada foi gravado — {erro_cod}", erro=True)
                 return
     tirar = fotos_a_tirar(variacoes, por_var, ss.get, pf)
-    if (mud is None and not blocos and not var_mud and not var_fotos and not ajustes and not qtd_ent
+    if (mud is None and not blocos and not var_mud and not var_fotos and not ajustes and not ajustes_full
+            and not qtd_ent
             and not cod_mud and not tirar):
         _avisar("Nada para gravar: nenhum campo mudou.", erro=True)
         return
@@ -1239,6 +1270,14 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
             for v, _o, _d in ajustes:
                 ss.pop(_ch_vq(pf, v["id"]), None)
                 ss.pop(_ch_vqa(pf, v["id"]), None)
+        if ajustes_full:
+            E.gravar_movimentos(E.linhas_de_ajuste_full(ajustes_full, quem, _quando(),
+                                                        "ajuste no Estoque cadastrado", movs=movs_ag))
+            partes.append("✓ Full corrigido: " + ", ".join(
+                f"{E.nome_completo(v)} {'+' if d > 0 else ''}{d} no {E.FULLS[loc]}"
+                for v, loc, d in ajustes_full) + ".")
+            for v, loc, _d in ajustes_full:
+                ss.pop(_ch_vfull(pf, v["id"], loc), None)
         if tudo:
             E.atualizar_produtos(tudo)
             # Os campos voltam ao que foi gravado; as fotos nascem vazias.
@@ -3837,6 +3876,26 @@ def _variacoes_do_painel(variacoes, saldo, quem, pf):
     _tf = sum(q for (pid, loc), q in saldo.items() if pid in _ids and E.eh_full(loc))
     st.caption(f"Total do produto no físico: **{_tv} no varejo · {_ta} no atacado**"
                + (f" · {_tf} no Full" if _tf else ""))
+    # O FULL DE CADA CONTA, EDITÁVEL (dono, 09/12: «não aparece a opção de
+    # alterar o estoque Full, nem o estoque aparece… cada produto precisa ter
+    # o estoque disponível para modificações, tanto o físico quanto full»).
+    # Um campo por conta; mudou, o «Salvar tudo» grava a diferença como ajuste.
+    st.markdown("**Estoque Full** — por conta")
+    _lf = [0.6 + 2.4] + [1] * len(E.FULLS)
+    hf = st.columns(_lf)
+    for i, nome_f in enumerate(E.FULLS.values(), 1):
+        hf[i].caption(nome_f.replace("Full ", ""))
+    for v in variacoes:
+        cf = st.columns(_lf, vertical_alignment="center")
+        cf[0].markdown(_esc(E.capitalizar(str(v.get("variacao") or "")) or E.capitalizar(v.get("nome"))))
+        for i, (loc, nome_f) in enumerate(E.FULLS.items(), 1):
+            ss.setdefault(_ch_vfull(pf, v["id"], loc), int(saldo.get((v["id"], loc), 0)))
+            cf[i].number_input(nome_f, step=1, key=_ch_vfull(pf, v["id"], loc), label_visibility="collapsed",
+                               help=f"Peças no {nome_f}. Mude para corrigir: grava um ajuste.")
+    _sem_conta = sum(q for (pid, loc), q in saldo.items() if pid in _ids and loc == E.FULL)
+    if _sem_conta:
+        st.caption(f"{_sem_conta} peça(s) no Full sem conta (gravadas antes da separação por conta) "
+                   "ficam fora destes campos.")
     # O QUE JÁ FOI CADASTRADO ANTES (17/11): produto sem nome COM estoque ao
     # lado das variações — as peças contam duas vezes. Um clique arruma.
     pai = pai_sem_nome(variacoes) if len(variacoes) > 1 else None
@@ -5575,6 +5634,23 @@ if __name__ == "__main__":
        _qo[(_qv[0]["id"], E.FISICO, E.VAREJO)] == 7 and _qo[(_qv[0]["id"], E.FISICO, E.ATACADO)] == 2
        and _qo[(_qv[1]["id"], E.FISICO, E.VAREJO)] == 1 and len(_qa2) == 2
        and "key=_ch_vqa(pf, v[\"id\"])" in _src_vp2)
+    # O FULL DE CADA CONTA (dono, 09/12), pela cadeia: Marrom 9 no físico →
+    # 4 enviadas ao Full ML1 (linhas_de_saida) → digita ML1 1 e Shopee 1 3.
+    _fm = _qm + E.linhas_de_saida([(_qv[0], 4)], E.ENVIO_FULL, "l", "x", full="full_ml1", movs=_qm)
+    _fs = E.saldos(_fm)
+    _fa = ajustes_de_full(_qv, {(_qv[0]["id"], "full_ml1"): 1, (_qv[0]["id"], "full_shopee1"): 3,
+                                (_qv[1]["id"], "full_ml1"): 0}, _fs)
+    _fz = E.linhas_de_ajuste_full(_fa, "l", "x", "aj", movs=_fm)
+    _fd = E.saldos(_fm + _fz)
+    _src_vp3 = _insp.getsource(_variacoes_do_painel)
+    ok("Full: um campo por conta; o digitado vira ajuste NAQUELE Full e o físico não mexe",
+       _fs.get((_qv[0]["id"], "full_ml1")) == 4
+       and sorted((loc, d) for _v, loc, d in _fa) == [("full_ml1", -3), ("full_shopee1", 3)]
+       and _fd.get((_qv[0]["id"], "full_ml1")) == 1 and _fd.get((_qv[0]["id"], "full_shopee1")) == 3
+       and _fd.get((_qv[0]["id"], E.FISICO)) == _fs.get((_qv[0]["id"], E.FISICO)) == 5
+       and all(m["tipo"] == E.AJUSTE_CONTAGEM and E.eh_full(m["local"]) for m in _fz)
+       and "key=_ch_vfull(pf, v[\"id\"], loc)" in _src_vp3
+       and "ajustes_full" in _insp.getsource(_salvar_produto))
     _em, _ef, _ee = edicoes_de_variacao(_qv, {_qv[0]["id"]: " Amarelo  e Verde ", _qv[1]["id"]: "Verde"},
                                         {_qv[1]["id"]: "F"})
     ok("variações: nome mudado e foto entram; vazio e repetido são recusados",
