@@ -5860,6 +5860,34 @@ MUTACOES = [
         "                pass\n",
         ["python3", "placar_core.py"],
     ),
+    (
+        "a 2a passada volta a pular a mutacao num codigo que ela nao mediu",
+        "conferir.py",
+        '    return (dados.get("digital") == digital\n            and int(dados.get("passadas", 0)) >= 1\n',
+        '    return (True\n            and int(dados.get("passadas", 0)) >= 1\n',
+        ["python3", "conferir.py", "--autoteste"],
+    ),
+    (
+        "o conferir volta a pular a mutacao sem olhar a marca do codigo",
+        "conferir.py",
+        '    _mut_ja = (not rapido and "--completo" not in sys.argv\n               and mutacao_ja_verde())\n',
+        '    _mut_ja = (not rapido and "--completo" not in sys.argv\n               and True)\n',
+        ["python3", "conferir.py", "--autoteste"],
+    ),
+    (
+        "o paralelo da mutacao volta a perder uma entrada",
+        "checar_mutacao.py",
+        "            fatias[k % n].append(i)\n            k += 1\n",
+        "            if i != len(entradas) - 1:\n                fatias[k % n].append(i)\n            k += 1\n",
+        ["python3", "checar_mutacao.py", "--autoteste"],
+    ),
+    (
+        "uma fatia que morreu calada volta a contar como verde",
+        "checar_mutacao.py",
+        "    if not achou:\n        return 1, f\"terminou",
+        "    if not achou:\n        return 0, f\"terminou",
+        ["python3", "checar_mutacao.py", "--autoteste"],
+    ),
 ]
 
 
@@ -6145,12 +6173,14 @@ def soltar_a_trava(caminho=None, pid=None):
 
 def main():
     falhas = 0
+    _fatia = fatia_pedida(sys.argv)
 
     # ANTES DE MUTAR QUALQUER COISA: os comandos conseguem reprovar?
     #
     # Entrada cujo comando sai 0 sempre esta verde por acidente, e verde por
     # acidente e pior que vermelho: ele conta como guarda e nao e.
-    _sem_codigo = comandos_sem_codigo_de_saida()
+    # (So o pai confere: as fatias sao copias do mesmo codigo.)
+    _sem_codigo = [] if _fatia else comandos_sem_codigo_de_saida()
     if _sem_codigo:
         falhas += 1
         _tot = sum(n for _, n, _ in _sem_codigo)
@@ -6181,12 +6211,149 @@ def main():
             print("AVISO  a execucao anterior foi morta no meio e deixou "
                   f"{', '.join(_voltaram)} MUTADO(S). Devolvi ao original "
                   "antes de comecar.")
-        return _conferir_as_mutacoes(falhas)
+        if _fatia:
+            return _conferir_as_mutacoes(falhas, fatia=_fatia)
+        _n = quantas_fatias()
+        # Aninhado (o auto-teste rodando o `main` numa pasta de mentira):
+        # em fila, como sempre foi — copia de copia nao mede nada.
+        if (_n <= 1 or "--serial" in sys.argv
+                or os.environ.get("CHECAR_MUTACAO_NIVEL")):
+            return _conferir_as_mutacoes(falhas)
+        return _em_paralelo(falhas, _n)
     finally:
         soltar_a_trava()
 
 
-def _conferir_as_mutacoes(falhas):
+# ─────────────────────────────────────────────────────────────────────────
+# EM PARALELO, EM COPIAS DO REPOSITORIO (dono, 11/12)
+#
+# 650 entradas em fila levavam ~2h por passada: 17 delas rodam o
+# `checar_navegador` (274s cada) e 86 o `checar_tela` (20s cada). O pedido
+# foi reduzir o tempo SEM perder precisao — entao nada aqui escolhe,
+# amostra ou pula entrada: cada uma das 650 roda o MESMO comando de antes.
+#
+# O que muda e ONDE. Cada fatia trabalha numa copia inteira do repositorio
+# (com o `.git`, porque `checar_impacto` e a digital leem o git), com um
+# TMPDIR so dela — `checar_ordem`, `inter_auto` e `presenca` gravam em
+# caminho fixo do temp, e duas fatias ali se atropelariam como as duas
+# instancias de 30/09.
+#
+# E o repositorio de verdade deixa de ser mutado: um KILL no meio agora
+# deixa uma copia descartavel suja, e nao o `imagem.py` de producao.
+# ─────────────────────────────────────────────────────────────────────────
+def quantas_fatias():
+    """Quantas copias em paralelo. CHECAR_MUTACAO_FATIAS manda; senao, os
+    nucleos da maquina, ate 4 (o navegador abre Chromium em cada uma)."""
+    try:
+        return max(1, int(os.environ["CHECAR_MUTACAO_FATIAS"]))
+    except (KeyError, ValueError):
+        return max(1, min(4, os.cpu_count() or 1))
+
+
+def fatia_pedida(argv):
+    """`--fatia k/n` -> (k, n). Sem a flag, ou flag torta, None."""
+    if "--fatia" not in argv:
+        return None
+    try:
+        k, n = argv[argv.index("--fatia") + 1].split("/")
+        k, n = int(k), int(n)
+    except (IndexError, ValueError):
+        return None
+    return (k, n) if 0 <= k < n else None
+
+
+def fatiar(entradas, n):
+    """Indices de cada fatia. TODA entrada cai em EXATAMENTE uma fatia.
+
+    Rodizio dentro de cada comando, continuando de um comando para o outro:
+    as 17 do navegador se espalham pelas fatias em vez de cairem todas na
+    mesma — e a mais lenta das fatias e quem decide o tempo total."""
+    grupos = {}
+    for i, m in enumerate(entradas):
+        grupos.setdefault(tuple(m[4]), []).append(i)
+    fatias = [[] for _ in range(n)]
+    k = 0
+    for cmd in sorted(grupos):
+        for i in grupos[cmd]:
+            fatias[k % n].append(i)
+            k += 1
+    return fatias
+
+
+def comandos_da_fatia(entradas, k, n):
+    """A pre-conferencia ("o comando passa SEM mutacao?") tambem se divide:
+    cada comando distinto roda uma vez, numa fatia so."""
+    cmds = sorted({tuple(m[4]) for m in entradas})
+    return [c for j, c in enumerate(cmds) if j % n == k]
+
+
+def falhas_da_fatia(texto, codigo):
+    """(falhas, por que desconfiar). Fatia que morreu sem dizer quantas
+    falhas teve CONTA como falha: silencio nao e verde."""
+    import re
+    achou = re.findall(r"^falhas: (\d+)\s*$", texto or "", re.M)
+    if not achou:
+        return 1, f"terminou (codigo {codigo}) sem dizer quantas falhas teve"
+    n = int(achou[-1])
+    if codigo != 0 and n == 0:
+        return 1, f"saiu com codigo {codigo} dizendo zero falhas"
+    return n, ""
+
+
+def _em_paralelo(falhas, n):
+    import shutil
+    base = tempfile.mkdtemp(prefix="checar_mutacao_")
+    manter = False
+    try:
+        procs = []
+        for k in range(n):
+            copia = os.path.join(base, f"copia{k}")
+            shutil.copytree(
+                RAIZ, copia, symlinks=True,
+                ignore=shutil.ignore_patterns(
+                    ".checar_mutacao.trava", ".checar_mutacao.socorro",
+                    "__pycache__"))
+            tmp = os.path.join(base, f"tmp{k}")
+            os.makedirs(tmp)
+            amb = dict(os.environ, TMPDIR=tmp)
+            amb.pop("CHECAR_MUTACAO_TRAVA", None)
+            amb.pop("CHECAR_MUTACAO_SOCORRO", None)
+            amb.pop("CHECAR_MUTACAO_FATIAS", None)
+            saida = open(os.path.join(base, f"saida{k}.txt"), "w+",
+                         encoding="utf-8")
+            p = subprocess.Popen(
+                [sys.executable,
+                 os.path.join(copia, os.path.basename(__file__)),
+                 "--fatia", f"{k}/{n}"],
+                cwd=copia, stdout=saida, stderr=subprocess.STDOUT, env=amb)
+            procs.append((k, p, saida))
+        for k, p, saida in procs:
+            p.wait()
+            saida.seek(0)
+            texto = saida.read()
+            saida.close()
+            print(f"── fatia {k + 1}/{n} ──")
+            print(texto.rstrip())
+            _f, _porque = falhas_da_fatia(texto, p.returncode)
+            if _porque:
+                print(f"FALHA  a fatia {k + 1}/{n} {_porque}")
+            falhas += _f
+        manter = bool(falhas)
+    finally:
+        if manter:
+            print(f"AVISO  copias mantidas para investigar: {base}")
+        else:
+            shutil.rmtree(base, ignore_errors=True)
+    if not falhas:
+        print(f"\nok    {len(MUTACOES)} defeitos reais reintroduzidos, "
+              f"todos reprovados ({n} fatias em paralelo)")
+    print(f"\nfalhas: {falhas}")
+    return 1 if falhas else 0
+
+
+def _conferir_as_mutacoes(falhas, fatia=None):
+    _k, _n = fatia or (0, 1)
+    _minhas = set(fatiar(MUTACOES, _n)[_k])
 
     # ANTES DE MUTAR, O VERDE TEM DE SER VERDE.
     #
@@ -6198,8 +6365,7 @@ def _conferir_as_mutacoes(falhas):
     # Mutacao so mede alguma coisa se o comando passar ANTES de mutar. Sem
     # esta conferencia, toda entrada deste arquivo pode estar verde porque o
     # verificador dela ja estava vermelho.
-    _comandos = {tuple(m[4]) for m in MUTACOES}
-    for cmd in sorted(_comandos):
+    for cmd in comandos_da_fatia(MUTACOES, _k, _n):
         codigo, saida = _roda(list(cmd))
         if _reprovou(codigo, saida):
             print(f"FALHA  `{' '.join(cmd)}` ja reprova SEM mutacao nenhuma "
@@ -6215,14 +6381,20 @@ def _conferir_as_mutacoes(falhas):
             # que chama este arquivo so repete as linhas que COMECAM com
             # FALHA — as de cima sumiam, e a segunda reprovacao seguida
             # chegou sem causa outra vez.
-            _arq_f = os.path.join(tempfile.gettempdir(),
-                                  "checar_mutacao_prechecagem.txt")
+            # NOME UNICO (11/12): com nome fixo, a proxima falha — ou o
+            # `main` aninhado do auto-teste — sobrescrevia este arquivo, e a
+            # causa da primeira reprovacao sumiu antes de ser lida.
+            _fd, _arq_f = tempfile.mkstemp(
+                prefix="checar_mutacao_prechecagem_", suffix=".txt")
+            os.close(_fd)
             with open(_arq_f, "w", encoding="utf-8") as _fh:
                 _fh.write(f"$ {' '.join(cmd)}  (codigo {codigo})\n{saida}")
             print(f"FALHA  saida inteira em {_arq_f}")
             falhas += 1
 
-    for nome, arquivo, certo, errado, cmd in MUTACOES:
+    for _i, (nome, arquivo, certo, errado, cmd) in enumerate(MUTACOES):
+        if _i not in _minhas:
+            continue
         caminho = os.path.join(RAIZ, arquivo)
         with open(caminho, encoding="utf-8") as fh:
             original = fh.read()
@@ -6288,7 +6460,7 @@ def _conferir_as_mutacoes(falhas):
             falhas += 1
 
     if not falhas:
-        print(f"\nok    {len(MUTACOES)} defeitos reais reintroduzidos, "
+        print(f"\nok    {len(_minhas)} defeitos reais reintroduzidos, "
               "todos reprovados")
     print(f"\nfalhas: {falhas}")
     return 1 if falhas else 0
@@ -6401,6 +6573,48 @@ def _autoteste():
     import shutil
     import tempfile
 
+    # ── O PARALELO NAO PODE PERDER NEM REPETIR ENTRADA (11/12) ─────────
+    #
+    # A promessa ao dono foi "menos tempo, mesma precisao". Ela vale se, e
+    # so se, toda entrada cair em exatamente uma fatia — com o MUTACOES de
+    # verdade, e nao com uma lista de mentira.
+    _erros_p = []
+    _todas = list(range(len(MUTACOES)))
+    for _n in (1, 2, 3, 4, 7):
+        _fs = fatiar(MUTACOES, _n)
+        if sorted(i for f in _fs for i in f) != _todas:
+            _erros_p.append(f"com {_n} fatias, alguma entrada sumiu ou "
+                            "repetiu")
+        _cmds = sorted({tuple(m[4]) for m in MUTACOES})
+        _cf = [c for k in range(_n) for c in comandos_da_fatia(
+            MUTACOES, k, _n)]
+        if sorted(_cf) != _cmds:
+            _erros_p.append(f"com {_n} fatias, a pre-conferencia perdeu ou "
+                            "repetiu comando")
+    # O navegador e o comando mais caro: espalhado, e nao numa fatia so.
+    _nav = [i for i, m in enumerate(MUTACOES)
+            if "checar_navegador.py" in m[4]]
+    _por = [len(set(f) & set(_nav)) for f in fatiar(MUTACOES, 4)]
+    if _nav and max(_por) - min(_por) > 1:
+        _erros_p.append(f"o navegador ficou desigual entre fatias: {_por}")
+    if fatia_pedida(["x", "--fatia", "1/4"]) != (1, 4):
+        _erros_p.append("--fatia 1/4 nao foi lido")
+    if fatia_pedida(["x", "--fatia", "4/4"]) or fatia_pedida(["x"]):
+        _erros_p.append("fatia fora do intervalo virou fatia")
+    if falhas_da_fatia("ok\n\nfalhas: 3\n", 1)[0] != 3:
+        _erros_p.append("as falhas de uma fatia nao foram somadas")
+    if falhas_da_fatia("ok\n\nfalhas: 0\n", 0) != (0, ""):
+        _erros_p.append("fatia verde virou falha")
+    if falhas_da_fatia("Traceback ...", 1)[0] != 1:
+        _erros_p.append("fatia que morreu calada contou como verde")
+    if falhas_da_fatia("falhas: 0", -9)[0] != 1:
+        _erros_p.append("fatia morta a tiro dizendo zero contou como verde")
+    for _e in _erros_p:
+        print(f"FALHA  {_e}")
+    if not _erros_p:
+        print(f"ok    {len(MUTACOES)} entradas: cada uma em exatamente uma "
+              "fatia, e fatia calada conta como falha")
+
     # ── PROFUNDIDADE 1, E NUNCA MAIS FUNDO ────────────────────────────
     #
     # Esta conferencia COPIA este arquivo para uma pasta temporaria e roda
@@ -6420,7 +6634,7 @@ def _autoteste():
     # ela nao abre mais ninguem — e diz isso, em vez de fingir que mediu.
     if os.environ.get("CHECAR_MUTACAO_NIVEL"):
         print("ok    (aninhado: nao abro processo, para nao virar bomba)")
-        return 0
+        return 1 if _erros_p else 0
     _AMB_FILHO = dict(os.environ, CHECAR_MUTACAO_NIVEL="1")
 
     falhas = []
@@ -6681,7 +6895,7 @@ def _autoteste():
     if not falhas:
         print("ok    a trava recusa a segunda instancia, o main obedece, "
               "e o socorro devolve o que um KILL deixou mutado")
-    return 1 if falhas else 0
+    return 1 if (falhas or _erros_p) else 0
 
 
 if __name__ == "__main__":

@@ -181,6 +181,10 @@ def _registrar_passada():
     if dados.get("digital") != digital:
         dados = {"digital": digital, "passadas": 0}
     dados["passadas"] = int(dados.get("passadas", 0)) + 1
+    # Passada só se registra numa corrida inteira, e corrida inteira só
+    # chega aqui com a mutação verde (rodada agora, ou já verde nesta
+    # mesma digital): a marca vale para ESTE código e morre com ele.
+    dados["mutacao_verde"] = True
     try:
         with open(ARQ_PASSADAS, "w", encoding="utf-8") as f:
             json.dump(dados, f)
@@ -231,6 +235,22 @@ def passadas_do_codigo_atual():
     return int(dados.get("passadas", 0)) if dados.get("digital") == digital else 0
 
 
+def mutacao_ja_verde():
+    """A mutação já passou inteira sobre ESTE código exato?"""
+    import json
+    digital = _digital_do_codigo()
+    if not digital:
+        return False
+    try:
+        with open(ARQ_PASSADAS, encoding="utf-8") as f:
+            dados = json.load(f)
+    except Exception:
+        return False
+    return (dados.get("digital") == digital
+            and int(dados.get("passadas", 0)) >= 1
+            and bool(dados.get("mutacao_verde")))
+
+
 def pode_subir():
     """(pode, recado). A trava que o dono pediu em 02/10."""
     n = passadas_do_codigo_atual()
@@ -254,9 +274,22 @@ def main():
         falhas.append("compileall")
         print(saida[-800:])
 
+    # A SEGUNDA PASSADA NAO REPETE A MUTACAO (dono, 11/12).
+    #
+    # A mutacao mede as guardas contra 650 defeitos; com a MESMA digital o
+    # resultado e o mesmo, e ela custava ~2h por passada. O que a Regra 10
+    # trava — editar depois de medir — a digital ja trava: qualquer edicao
+    # muda a digital, apaga esta marca, e a mutacao volta a rodar inteira.
+    # Todo o resto (os outros verificadores e os auto-testes) roda de novo.
+    _mut_ja = (not rapido and "--completo" not in sys.argv
+               and mutacao_ja_verde())
     for v in verificadores():
         if rapido and v == "checar_mutacao.py":
             print(f"  pulado  {v} (--rapido)")
+            continue
+        if _mut_ja and v == "checar_mutacao.py":
+            print(f"  ok     {v:22} já verde NESTE código na passada "
+                  "anterior — não repete (--completo força)")
             continue
         cmd = [sys.executable, v]
         if v == "checar_ordem.py":
@@ -446,7 +479,7 @@ if __name__ == "__main__":
         # Reprova por CÓDIGO ou por FALHA impressa: os verificadores desta
         # base não concordam, e exigir um só deixaria metade passar.
         ok("reprova quem sai com código != 0", _reprovou(1, ""))
-        ok("e quem imprime FALHA saindo com zero", _reprovou(0, "FALHA x"))
+        ok("e quem imprime a palavra de falha saindo com zero", _reprovou(0, "FALHA x"))
         ok("e não reprova o verde", not _reprovou(0, "ok tudo certo"))
 
         # ── A TRAVA DAS DUAS PASSADAS ───────────────────────────────────
@@ -465,8 +498,17 @@ if __name__ == "__main__":
             globals()["ARQ_PASSADAS"] = _os_t.path.join(
                 _tmp_t.mkdtemp(), "passadas.json")
             ok("sem passada nenhuma, não sobe", not pode_subir()[0])
+            # A MUTACAO SO SE PULA SOBRE O CODIGO QUE ELA MEDIU (11/12).
+            ok("sem passada, a mutação não está dada como verde",
+               not mutacao_ja_verde())
             ok("uma passada ainda não libera",
                _registrar_passada() == 1 and not pode_subir()[0])
+            ok("depois da 1ª passada inteira, a 2ª pode pular a mutação",
+               mutacao_ja_verde())
+            _dig["v"] = "AAA-editado"
+            ok("editou o código: a mutação volta a rodar inteira",
+               not mutacao_ja_verde())
+            _dig["v"] = "AAA"
             ok("a segunda, sobre o MESMO código, libera",
                _registrar_passada() == 2 and pode_subir()[0])
             # A CORRIDA RAPIDA NAO CONTA, e nao pode ZERAR o que ja houve:
@@ -488,6 +530,8 @@ if __name__ == "__main__":
             _esquecer_passadas()
             ok("reprovar esquece as passadas anteriores",
                passadas_do_codigo_atual() == 0)
+            ok("e reprovar também desfaz a mutação verde",
+               not mutacao_ja_verde())
             # E A REPROVAÇÃO DE OUTRO CÓDIGO NÃO PODE APAGAR AS MINHAS.
             #
             # O `checar_mutacao` roda `conferir.py --rapido` com o
@@ -519,6 +563,8 @@ if __name__ == "__main__":
            and "PASSOS 1, 2 E 7: VERDES" in _main_cf)
         ok("e ele diz quantas passadas faltam",
            "NÃO SUBIR" in _main_cf)
+        ok("a mutação só se pula pela marca do código medido",
+           "mutacao_ja_verde()" in _main_cf)
 
         print("\nfalhas:", falhas)
         sys.exit(1 if falhas else 0)
