@@ -82,6 +82,16 @@ def resumo_da_pessoa(u, dados, bonus, pont, hoje):
         # (placar_core.py:105). Aqui não se copia nada: `pts_destrava_col`,
         # `falta_prox` e `meta_col_efetiva` já vêm em número de lá, e é por
         # isso que o painel Coletivo não depende de pedido nenhum.
+        # CARTÕES DELE CONCLUÍDOS SEM PONTUAÇÃO (dono, 10/12): «traga quantos
+        # cartões eles possuem de cartão concluído que ainda não possuem
+        # pontuação e informe qual mês que eles foram concluídos». A lista vem
+        # de `placar_core.concluido_sem_pts`, que passou a carregar os membros;
+        # o mês é o do próprio período apurado, e não um palpite.
+        "sem_pts": [{"card": c.get("card", ""), "lista": c.get("lista", ""),
+                     "mes": r.get("label", "")}
+                    for r in dados
+                    for c in (r.get("concluido_sem_pts") or [])
+                    if u in (c.get("membros") or [])],
         "sit": dict(sit),
         # A PORTA DA META DO TIME, de `_elegibilidade` (analise_metas:1005):
         # pts, meta e o piso de cada nível, para a tela dizer quanto falta
@@ -585,7 +595,16 @@ def exemplo(hoje=None):
                       "adv_" + u: 0, "exec_ref_" + u: 120},
               "saldo": 18400.0, "meta_eq": 21000.0, "meta_maxx": 27300.0,
               "pen_qtd": 0, "total_concl": 24, "atrasados": 2,
-              "tempo_lista": {}, "pts_lista": {}}]
+              "tempo_lista": {}, "pts_lista": {},
+              # NA FORMA QUE `placar_core` grava (Forma 7): card, lista e os
+              # membros — é dos membros que a tela separa os cartões DELE.
+              "concluido_sem_pts": [
+                  {"card": "Caneca Medieval · 3 fotos", "lista": "EDIÇÃO",
+                   "membros": [u]},
+                  {"card": "Porta 2 Relógio + Jóias", "lista": "EDIÇÃO",
+                   "membros": [u]},
+                  {"card": "Álbum 200 fotos", "lista": "EDIÇÃO",
+                   "membros": ["outro"]}]}]
     # O BÔNUS SAI DO PRODUTOR REAL (Forma 7, corrigida em 10/12).
     #
     # Antes, `crit_n` era uma lista escrita À MÃO aqui dentro — três pares que
@@ -994,43 +1013,175 @@ def _como_funciona_coletivo():
 # (14%, máx 10%)" —, e não um texto remontado aqui. Dois textos para o mesmo
 # critério seriam duas versões da mesma regra, e a tela de entrada diria uma
 # coisa e a Análise de Metas outra.
-def _resumo_de_meta(titulo, bateu, fora, rodape):
+def _resumo_de_meta(titulo, bateu, fora, dentro, rodape):
+    """O quadrante da Visão Geral — o layout que o dono aprovou em 10/12.
+
+    `fora` é uma lista de dicionários: {"nome", "deveria", "esta", "acao"}.
+    `deveria`/`esta`/`acao` são opcionais: critério cujo número a apuração
+    ainda não devolve separado entra só com o `nome` e com o rótulo que ela
+    deu. Escrever um número aqui para preencher o espaço seria inventar — a
+    tela diz o que sabe, e diz quando não sabe.
+
+    Nada se recalcula: toda conta é subtração de números que a apuração já
+    devolveu (`pts`, `meta`, `sit`, `eleg`). A regra de cada critério continua
+    morando em quem a calcula."""
+    cor = "#1BAF7A" if bateu else "#E34948"
+    cab = (f'<div style="border:2px solid {cor};border-radius:10px;'
+           f'padding:12px 15px;background:{cor}14;margin-bottom:10px;">'
+           f'<div style="font-size:15px;font-weight:800;color:{cor};'
+           f'margin-bottom:7px;">{titulo}</div>')
     if bateu:
-        st.success(f"**{titulo}** · Todos os indicadores dentro da meta, "
-                   "continue assim e baterá ela.")
+        cab += ('<div style="font-size:13.5px;font-weight:700;color:#79e0b8;">'
+                "✅ Todos os indicadores dentro da meta, continue assim e "
+                "baterá ela.</div>")
+    else:
+        for i, f in enumerate(fora):
+            if i:
+                cab += ('<div style="height:1px;background:var(--ms-divisor);'
+                        'margin:10px 0;"></div>')
+            cab += ('<div style="font-size:13.5px;font-weight:700;'
+                    f'color:#ff9b9b;">Seu indicador <b>{f["nome"]}</b> está '
+                    "abaixo da meta!!!</div>")
+            if f.get("deveria") and f.get("esta"):
+                cab += ('<div style="font-size:13px;margin-top:3px;">Deveria '
+                        f'estar em <b>{f["deveria"]}</b> e está em '
+                        f'<b>{f["esta"]}</b>.</div>')
+            elif f.get("rotulo"):
+                cab += ('<div style="font-size:13px;margin-top:3px;">'
+                        f'{f["rotulo"]}</div>')
+            if f.get("acao"):
+                cab += ('<div style="margin-top:6px;padding:6px 10px;'
+                        'background:#4d4440;border-left:3px solid #EDA100;'
+                        'border-radius:0 4px 4px 0;font-size:12.5px;">▸ '
+                        f'{f["acao"]}</div>')
+            else:
+                cab += ('<div style="margin-top:6px;font-size:12px;'
+                        'color:var(--ms-texto-sec);">▸ O quanto falta deste '
+                        "indicador ainda não vem separado da apuração — "
+                        "o registro dele está na sub-aba do detalhe.</div>")
+    _d = ""
+    if dentro and not bateu:
+        _d = (f"O outro indicador está dentro. " if dentro == 1 else
+              f"Os outros {dentro} indicadores estão dentro. ")
+    cab += ('<div style="height:1px;background:var(--ms-divisor);'
+            'margin:10px 0 7px;"></div>'
+            '<div style="font-size:11.5px;color:var(--ms-texto-sec);">'
+            f'{_d}{rodape}</div></div>')
+    st.markdown(cab, unsafe_allow_html=True)
+
+
+def _por_dia(falta, res):
+    """"~X por dia útil" com os dias que SOBRAM, não com os do mês inteiro.
+
+    `uteis` e `decorridos` vêm de `_am._dias_uteis_periodo`, na apuração."""
+    restam = max(int(res.get("uteis", 0)) - int(res.get("decorridos", 0)), 0)
+    if restam <= 0 or falta <= 0:
+        return ""
+    return f" — cerca de <b>{_n_pts(falta / restam)} pts por dia útil</b>"
+
+
+def _fora_individual(res):
+    """Os critérios individuais fora da meta, com número onde ele existe."""
+    saida = []
+    for rot, ok in res.get("crit_n") or []:
+        if ok is not False:
+            continue
+        nome = _nome_do_criterio(rot)
+        item = {"nome": nome, "rotulo": rot}
+        if nome.startswith("PONTUA"):
+            falta = max(res["meta"] - res["pts"], 0)
+            item["deveria"] = f"{_n_pts(res['meta'])} pts"
+            item["esta"] = f"{_n_pts(res['pts'])} pts"
+            item["acao"] = (f"Precisa compensá-lo com <b>{_n_pts(falta)} pts"
+                            "</b> até o fim do mês"
+                            + _por_dia(falta, res)
+                            + " — para voltar a estar dentro da meta.")
+        saida.append(item)
+    return saida
+
+
+def _fora_coletivo(res):
+    """O mesmo para a meta do time. `sit` e `eleg` já trazem tudo em número."""
+    sit = res.get("sit") or {}
+    el = res.get("eleg") or {}
+    saida = []
+    if not sit.get("pts_col_ok"):
+        alvo = float(sit.get("meta_col_efetiva") or res["time"]["meta"] or 0)
+        atual = float(res["time"]["saldo"] or 0)
+        falta = max(alvo - atual, 0)
+        saida.append({
+            "nome": "PONTUAÇÃO DO TIME",
+            "deveria": f"{_n_pts(alvo)} pts", "esta": f"{_n_pts(atual)} pts",
+            "acao": (f"O time precisa de <b>{_n_pts(falta)} pts</b> até o fim "
+                     "do mês" + _por_dia(falta, res) + " no time inteiro."),
+        })
+    if not sit.get("pen_col_ok"):
+        saida.append({
+            "nome": "TETO DE PENALIDADES",
+            "deveria": f"até {sit.get('max_n', 0)}",
+            "esta": f"{sit.get('pen_efetiva', 0)}",
+            "acao": ("O time precisa compensá-lo com <b>"
+                     f"{_n_pts(sit.get('falta_prox') or 0)} pts acima da meta"
+                     "</b> para apagar a próxima ocorrência."),
+        })
+    if el and not el.get("entra_col", True):
+        _pct = float(el.get("pct") or 0)
+        _min = float(el.get("min_n") or 0)
+        _falta = max(el.get("meta", 0) * _min / 100.0 - el.get("pts", 0), 0)
+        item = {"nome": "PORTEIRO — MÍNIMO DA SUA META",
+                "deveria": f"{_min:.0f}% da sua meta",
+                "esta": f"{_pct:.0f}%",
+                "acao": ("Você não entra na meta do time enquanto não fizer "
+                         f"esse mínimo. Faltam <b>{_n_pts(_falta)} pts</b>.")}
+        if _pct >= _min:
+            # Fora por advertência, e não por pontuação: o motivo é outro, e
+            # quem o escreve é a apuração.
+            item = {"nome": "PORTEIRO",
+                    "rotulo": "; ".join(el.get("motivos_col") or [])}
+        saida.append(item)
+    return saida
+
+
+def _aviso_sem_pontuacao(res):
+    """Cartões concluídos dele que ficaram sem pontuação, e em que mês."""
+    itens = res.get("sem_pts") or []
+    if not itens:
         return
-    st.error(f"**{titulo}** · Seu indicador "
-             f"**{_nome_do_criterio(fora[0][0]) if fora else 'DA META'}** "
-             "está abaixo da meta!!!")
-    for _rot, _ in fora:
-        st.markdown(f"- {_rot}")
-    st.caption(rodape)
+    por_mes = {}
+    for c in itens:
+        por_mes[c["mes"]] = por_mes.get(c["mes"], 0) + 1
+    _linhas = " · ".join(f"{m} (<b>{q}</b>)" for m, q in sorted(por_mes.items()))
+    st.markdown(
+        '<div style="border:1px solid #EDA100;border-radius:8px;'
+        'padding:10px 13px;background:#EDA10014;margin-bottom:8px;">'
+        '<div style="font-weight:700;font-size:13.5px;">🧾 '
+        + (f'{len(itens)} cartão concluído ainda sem pontuação' if len(itens) == 1
+           else f'{len(itens)} cartões concluídos ainda sem pontuação')
+        + '</div>'
+        '<div style="font-size:12.5px;margin-top:4px;">Concluídos e com o '
+        'campo PONTOS vazio no Trello — eles não entram na sua soma até '
+        f'alguém preencher. Mês da conclusão: {_linhas}.</div></div>',
+        unsafe_allow_html=True)
 
 
 def _visao_geral(u, res, agora, _pend_ab, demo):
-    _fora_n = [(r, o) for r, o in res.get("crit_n") or [] if o is False]
+    _fora_n = _fora_individual(res)
+    _dentro_n = len([1 for _r, _o in res.get("crit_n") or [] if _o is True])
     _resumo_de_meta("🎯 Meta individual", res.get("bateu_ind"), _fora_n,
+                    _dentro_n,
                     "Detalhe, com o registro de cada indicador, na sub-aba "
                     "«Meu desempenho individual».")
     sit = res.get("sit") or {}
     el = res.get("eleg") or {}
-    _fora_c = []
-    if not sit.get("pts_col_ok"):
-        _fora_c.append((f"pontuação do time ({_n_pts(res['time']['saldo'])} de "
-                        f"{_n_pts(sit.get('meta_col_efetiva') or res['time']['meta'])} pts)",
-                        False))
-    if not sit.get("pen_col_ok"):
-        _fora_c.append((f"teto de penalidades ({sit.get('pen_efetiva', 0)} de "
-                        f"{sit.get('max_n', 0)} permitidas)", False))
-    if el and not el.get("entra_col", True):
-        for _m in el.get("motivos_col") or []:
-            _fora_c.append((f"você não entra na meta do time — {_m}", False))
+    _fora_c = _fora_coletivo(res)
+    _dentro_c = len([1 for _k in ("pts_col_ok", "pen_col_ok") if sit.get(_k)])
     _resumo_de_meta("👥 Meta coletiva",
                     bool(sit.get("bateu_col")) and bool(el.get("entra_col", True)),
-                    _fora_c,
+                    _fora_c, _dentro_c,
                     "Detalhe na sub-aba «Desempenho coletivo».")
 
     st.markdown("#### 🔔 Avisos para você se atentar")
+    _aviso_sem_pontuacao(res)
     # O QUADRO DO ÚLTIMO DIA DO MÊS já traz o ponto dentro dele; só quando ele
     # não aparece é que o aviso de sempre entra. Na demonstração o quadro fica
     # de fora: ele abre o pedido de abono, que GRAVA na planilha.
@@ -1054,16 +1205,14 @@ def _visao_geral(u, res, agora, _pend_ab, demo):
         st.warning(f"**O mês fecha em {_faltam} dia(s).** Depois de virar o "
                    "mês, pedido de abono e ajuste de ponto não são mais "
                    "aceitos.")
-    st.info("💬 **Qualquer dúvida sobre qualquer indicador de metas, pergunte "
-            "no chat ao lado** — ele lê a mesma apuração desta tela.")
+    st.markdown(
+        '<div style="border:1px dashed #5aa9e6;border-radius:8px;'
+        'padding:11px 14px;text-align:center;font-size:13.5px;'
+        'margin-top:10px;">💬 <b>Qualquer dúvida sobre qualquer indicador de '
+        'metas, pergunte no chat ao lado</b> — ele lê a mesma apuração '
+        'desta tela.</div>', unsafe_allow_html=True)
 
 
-# ── SUB-ABA 4: O HOLERITE ────────────────────────────────────────────────────
-#
-# Dono, 10/12: «crie depois de "Desempenho coletivo" o "Holerite" e jogue ele e
-# a assinatura dele para lá». O dinheiro do mês vem junto: é a conta que o
-# holerite fecha, e deixá-la na Visão Geral obrigaria a pessoa a trocar de aba
-# para conferir o próprio valor.
 def _aba_holerite(u, agora, res):
     _meu_mes_em_dinheiro(res)
     _meu_holerite(u, agora, res)
@@ -1805,9 +1954,80 @@ if __name__ == "__main__":
     ok("Visão Geral: resume as DUAS metas e manda para o chat",
        "Meta individual" in _fonte_vg and "Meta coletiva" in _fonte_vg
        and "chat ao lado" in _fonte_vg)
+    # AS DUAS FRASES DO DONO, MEDIDAS NO QUE É DESENHADO — e não no código
+    # (Forma 2). A guarda antiga procurava o texto no `getsource`, e reprovou
+    # quando a mesma frase passou a ser montada em duas linhas: ela media a
+    # redação do arquivo, não o que a equipe lê na tela.
+    _rec_vg = []
+
+    class _StVG:
+        def markdown(self, x, **k):
+            _rec_vg.append(str(x))
+
+        def __getattr__(self, _nome):
+            return lambda *a, **k: _rec_vg.append(" ".join(str(y) for y in a))
+
+    _st_vg = globals()["st"]
+    globals()["st"] = _StVG()
+    try:
+        _resumo_de_meta("🎯 Meta individual", True, [], 5, "rodapé")
+        _vg_ok = " ".join(_rec_vg)
+        _rec_vg.clear()
+        _resumo_de_meta("🎯 Meta individual", False,
+                        [{"nome": "OCIOSIDADE", "deveria": "10%", "esta": "14%",
+                          "acao": "Precisa compensá-lo com 6h06."}], 4, "rodapé")
+        _vg_bad = " ".join(_rec_vg)
+        _rec_vg.clear()
+        _resumo_de_meta("🎯 Meta individual", False,
+                        [{"nome": "TEMPO MÉDIO", "rotulo": "tempo médio (1h20)"}],
+                        4, "rodapé")
+        _vg_sem = " ".join(_rec_vg)
+    finally:
+        globals()["st"] = _st_vg
+        _rec_vg.clear()
     ok("Visão Geral: a frase do dono, para quem está dentro da meta",
-       "continue assim e baterá ela" in _insp_md.getsource(_resumo_de_meta)
-       and "está abaixo da meta!!!" in _insp_md.getsource(_resumo_de_meta))
+       "Todos os indicadores dentro da meta, continue assim e baterá ela"
+       in _vg_ok and "abaixo da meta" not in _vg_ok)
+    # O LAYOUT APROVADO EM 10/12: quadrante com borda, o nome do indicador, o
+    # "deveria estar X e está Y" e a linha do que fazer para compensar.
+    ok("Visão Geral: quem está fora vê o nome, o alvo, o atual e como compensar",
+       "está abaixo da meta!!!" in _vg_bad and "OCIOSIDADE" in _vg_bad
+       and "Deveria estar em <b>10%</b> e está em <b>14%</b>" in _vg_bad
+       and "Precisa compensá-lo com 6h06" in _vg_bad
+       and "border:2px solid #E34948" in _vg_bad)
+    ok("Visão Geral: quem está dentro vê o quadro verde, e fora o vermelho",
+       "border:2px solid #1BAF7A" in _vg_ok)
+    ok("Visão Geral: diz quantos indicadores estão dentro",
+       "Os outros 4 indicadores estão dentro" in _vg_bad)
+    # CRITÉRIO SEM NÚMERO NÃO GANHA NÚMERO INVENTADO (Forma 7). A apuração
+    # ainda não devolve o alvo de ociosidade, horas e tempo médio separado do
+    # rótulo; a tela mostra o rótulo e diz que o "quanto falta" não veio.
+    # A CADEIA REAL (Forma 7): os números não vêm de um dicionário escrito
+    # aqui. `exemplo()` monta o `res` pelos produtores de verdade, e a tela
+    # desenhada por `pagina` tem de mostrar o alvo, o atual e o que falta.
+    _ex_vg = exemplo()
+    _fi = _fora_individual(_ex_vg)
+    _fc = _fora_coletivo(_ex_vg)
+    ok("Visão Geral: a pontuação individual sai com alvo, atual e quanto falta",
+       any(f["nome"].startswith("PONTUA") and f.get("deveria") and f.get("acao")
+           for f in _fi))
+    _f_pts = [f for f in _fi if f["nome"].startswith("PONTUA")][0]
+    ok("Visão Geral: o quanto falta é meta menos pontos, sem recalcular regra",
+       _n_pts(_ex_vg["meta"] - _ex_vg["pts"]) in _f_pts["acao"]
+       and _n_pts(_ex_vg["meta"]) in _f_pts["deveria"]
+       and _n_pts(_ex_vg["pts"]) in _f_pts["esta"])
+    ok("Visão Geral: o porteiro do time diz quantos pts faltam para ENTRAR",
+       any("PORTEIRO" in f["nome"] and "Faltam" in (f.get("acao") or "")
+           for f in _fc))
+    ok("Visão Geral: os cartões sem pontuação são os DELE, com o mês",
+       len(_ex_vg["sem_pts"]) == 2
+       and all(x["mes"] for x in _ex_vg["sem_pts"]))
+    ok("demonstração: o aviso dos cartões sem pontuação chega à tela",
+       "cartões concluídos ainda sem pontuação" in _txt_demo
+       and "Mês da conclusão" in _txt_demo)
+    ok("Visão Geral: critério sem número não ganha número inventado",
+       "tempo médio (1h20)" in _vg_sem and "Deveria estar em" not in _vg_sem
+       and "ainda não vem separado da apuração" in _vg_sem)
     # O HOLERITE MUDOU DE CASA: sai da Visão Geral e vira sub-aba.
     ok("Holerite: mora na sub-aba própria, com o mês em dinheiro junto",
        "_meu_holerite(u, agora, res)" in _insp_md.getsource(_aba_holerite)
