@@ -470,7 +470,9 @@ def main():
             _lista = "Kits cadastrados" in _ktxt and "KITS=Kit Embaralhador + Bailarina (P/M)" in _ktxt
             pg.get_by_text("Saída", exact=True).click()
             pg.wait_for_timeout(2500)
-            pg.get_by_text("Venda", exact=True).click()
+            # O «Venda» do «Saída para», e não o do seletor do histórico
+            # (dono, 11/12: o histórico ganhou [Venda | Full] com o mesmo rótulo).
+            pg.locator(".st-key-est_dest").get_by_text("Venda", exact=True).click()
             pg.wait_for_timeout(1500)
             if _kcod:
                 pg.keyboard.type(_kcod.group(1), delay=8)
@@ -563,7 +565,9 @@ def main():
             # quem não clica e bipa o próximo deixa a unidade como está.
             pg.get_by_text("Saída", exact=True).click()
             pg.wait_for_timeout(2500)
-            pg.get_by_text("Venda", exact=True).click()
+            # O «Venda» do «Saída para», e não o do seletor do histórico
+            # (dono, 11/12: o histórico ganhou [Venda | Full] com o mesmo rótulo).
+            pg.locator(".st-key-est_dest").get_by_text("Venda", exact=True).click()
             pg.wait_for_timeout(1500)
             pg.locator(".st-key-est_bipe input").click()
             pg.keyboard.type("5901234123457", delay=8)

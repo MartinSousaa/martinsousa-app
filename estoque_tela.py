@@ -509,16 +509,34 @@ def _desfazer(lote, quem):
 
 # ── blocos da tela ───────────────────────────────────────────────────────────
 
-def _barra(saida=False):
+def _barra(saida=False, camera_ao_lado=False):
     # A CÂMERA EM TODA TELA QUE BIPA (dono, 11/11: "está acrescentando o
     # scanner pelo celular na aba de entrada?"). Ela morava só na Contagem —
     # a Forma 1 desta base. Mora aqui, junto da barra, e a chave é uma só:
     # ligada numa tela, continua ligada ao trocar de tela.
     # NA SAÍDA A CÂMERA FICA PEQUENA, À DIREITA DA BARRA, na mesma linha
-    # (dono, 11/12, layout aprovado). Nas outras telas, em cima, como era.
-    if not saida and st.toggle("📷 Usar a câmera do celular", key="est_cam"):
+    # (dono, 11/12, layout aprovado) — `_camera_da_saida`. Nas outras telas,
+    # em cima, como era.
+    if camera_ao_lado:
+        return _barra_da_saida()
+    if st.toggle("📷 Usar a câmera do celular", key="est_cam"):
         import streamlit.components.v1 as _comp
         _comp.html(_CAMERA, height=330)
+    _campo_do_bipe(False)
+
+
+def _barra_da_saida():
+    """A barra da Saída com a câmera pequena à direita (dono, 11/12). O campo
+    e a escuta do bipe são os MESMOS da `_barra` (`_campo_do_bipe`)."""
+    c2 = _campo_do_bipe(True)
+    if c2.toggle("📷 câmera do celular", key="est_cam"):
+        import streamlit.components.v1 as _comp
+        _comp.html(_CAMERA, height=330)
+
+
+def _campo_do_bipe(saida):
+    """O campo do bipe e a escuta que devolve o cursor a ele. Um só, para a
+    barra de todas as telas. Devolve a coluna da direita."""
     c1, c2 = st.columns([4, 1.3], vertical_alignment="center")
     with c1:
         st.text_input("Bipe ou digite o código de barras", key="est_bipe",
@@ -526,9 +544,6 @@ def _barra(saida=False):
                       placeholder=("🟢 pronto para bipar — não precisa clicar aqui" if saida
                                    else "▌ bipe o código…"),
                       label_visibility="collapsed")
-    if saida and c2.toggle("📷 câmera do celular", key="est_cam"):
-        import streamlit.components.v1 as _comp
-        _comp.html(_CAMERA, height=330)
     with c2:
         if not saida and st.button("➕ Produto sem código", key="est_btn_semcod", use_container_width=True,
                      help="Óculos e o que mais vier sem código: o Studio gera e imprime."):
@@ -544,6 +559,7 @@ def _barra(saida=False):
                    .replace("FOCAR", _json.dumps(_FOCAR)), height=0)
     except Exception:
         pass
+    return c2
 
 
 def _rot_col(txt):
@@ -2858,8 +2874,9 @@ def _saida(quem):
         return
     # 3) A barra, com a câmera pequena à direita. A «Quantidade» que ficava
     # aqui saiu (dono, 11/12): cada bipe é 1, e mais peças se acertam em
-    # «Quantidade que saiu», no cartão do bipe.
-    _barra(saida=True)
+    # «Quantidade que saiu», no cartão do bipe. Só a Saída leva a câmera ao
+    # lado: Troca, Quebra, Kits e Contagem ficam como eram.
+    _barra(saida=True, camera_ao_lado=True)
     por_id = {p["id"]: p for p in prods}
     saldo = E.saldos(movs)
     lotes = _lotes_de_quem(movs, quem)
@@ -2895,9 +2912,9 @@ def _saida(quem):
         with st.container(key="est_hist_caixa"):
             st.markdown(CSS_SAIDA, unsafe_allow_html=True)
             _lateral_saida(movs, por_id, saldo, quem)
-    st.caption("Cada bipe é 1 unidade e sai na hora. Mais peças: mude «Quantidade que saiu» e salve. "
-               "Código com mais de um modelo abre a janela para escolher. Código de kit ou de "
-               "quantidade tira todos os itens dele.")
+    st.caption("Cada bipe é 1 unidade e sai na hora; mais peças: mude «Quantidade que saiu» e salve. "
+               "Código com mais de um modelo abre a "
+               "janela para escolher. Código de kit ou de quantidade tira todos os itens dele.")
     _saida_manual(prods, saldo, quem)
 
 
@@ -5237,7 +5254,8 @@ if __name__ == "__main__":
     _src_sai = _insp.getsource(_saida)
     ok("saída: vistas no topo, «Saída para» e «Buscar por» na mesma linha, colunas 1:1 com o CSS de altura",
        _src_sai.index("VISTAS_SAIDA") < _src_sai.index("est_dest") < _src_sai.index("est_sai_modo")
-       < _src_sai.index("_barra(saida=True)") and "st.columns(2)" in _src_sai
+       < _src_sai.index("_barra(saida=True, camera_ao_lado=True)") and "st.columns(2)" in _src_sai
+       and all("camera_ao_lado" not in _insp.getsource(f) for f in (_baixas, _kits, _tela_contar))
        and "est_hist_caixa" in CSS_SAIDA and "position:absolute" in CSS_SAIDA
        and "\n" not in CSS_SAIDA)
     ok("saída: o cartão do bipe mostra as PEÇAS e «Salvar quantidade» acerta para 4 (não 1+4)",
