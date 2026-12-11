@@ -5888,6 +5888,13 @@ MUTACOES = [
         "    if not achou:\n        return 0, f\"terminou",
         ["python3", "checar_mutacao.py", "--autoteste"],
     ),
+    (
+        "o conferir em paralelo volta a dividir o mesmo temp entre os comandos",
+        "conferir.py",
+        "        os.makedirs(tmp, exist_ok=True)\n        return _roda(cmd, limite, dict(os.environ, TMPDIR=tmp))\n",
+        "        os.makedirs(tmp, exist_ok=True)\n        return _roda(cmd, limite)\n",
+        ["python3", "conferir.py", "--autoteste"],
+    ),
 ]
 
 
