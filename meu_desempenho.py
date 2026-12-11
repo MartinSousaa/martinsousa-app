@@ -107,7 +107,8 @@ def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos):
                 f"fim do mês ainda cabem no máximo <b>{_hm(cabe)}</b> parado — "
                 f"passou disso, o mês fecha acima dos {teto_pc:.0f}%."
                 + (f" São cerca de <b>{_hm(cabe / restam)}</b> por dia útil "
-                   f"nos {restam} que faltam." if restam else ""))
+                   f"nos <b>{restam}</b> dias úteis que faltam ({SEM_HOJE})."
+                   if restam else ""))
         else:
             _pc_fim = parado / disp_fim * 100 if disp_fim else 0.0
             saida["OCIOSIDADE"] = (
@@ -1215,14 +1216,31 @@ def _resumo_de_meta(titulo, bateu, fora, dentro, rodape):
     st.markdown(cab, unsafe_allow_html=True)
 
 
-def _por_dia(falta, res):
-    """"~X por dia útil" com os dias que SOBRAM, não com os do mês inteiro.
+def _dias_que_faltam(res):
+    """Dias úteis que sobram — e HOJE NÃO ENTRA.
 
-    `uteis` e `decorridos` vêm de `_am._dias_uteis_periodo`, na apuração."""
-    restam = max(int(res.get("uteis", 0)) - int(res.get("decorridos", 0)), 0)
+    `_am._dias_uteis_periodo:1371` conta o mês corrente ATÉ hoje, então hoje
+    já está em `decorridos`. O dono confirmou em 11/12 que pode ser assim, e
+    pediu que a tela diga: o divisor é de amanhã em diante, o que deixa o
+    ritmo exigido um pouco maior — e nunca menor do que a pessoa precisa."""
+    return max(int(res.get("uteis", 0)) - int(res.get("decorridos", 0)), 0)
+
+
+SEM_HOJE = "sem contar hoje"
+
+
+def _por_dia(falta, res, unidade="pts"):
+    """"~X por dia útil nos N que faltam, sem contar hoje". Puro.
+
+    O "sem contar hoje" não é enfeite: sem ele a pessoa divide por 13 e acha
+    que está no ritmo quando está atrás dele."""
+    restam = _dias_que_faltam(res)
     if restam <= 0 or falta <= 0:
         return ""
-    return f" — cerca de <b>{_n_pts(falta / restam)} pts por dia útil</b>"
+    _v = _n_pts(falta / restam) if unidade == "pts" else _hm(falta / restam)
+    _u = " pts" if unidade == "pts" else ""
+    return (f" — cerca de <b>{_v}{_u} por dia útil</b> nos <b>{restam}</b> "
+            f"dias úteis que faltam ({SEM_HOJE})")
 
 
 def _fora_individual(res):
@@ -2257,6 +2275,19 @@ if __name__ == "__main__":
        and _nums_tempo <= set(_re_g.findall(r"\d+h\d\d", _ex_ac.get("TEMPO", "")))
        and bool(_rot_horas) and "3h00" in _rot_horas[0]
        and "3h00" in _ex_ac.get("HORAS", ""))
+    # O DIVISOR DITO EM VOZ ALTA (dono, 11/12). Hoje já conta como decorrido,
+    # então o ritmo é de amanhã em diante — e quem não souber disso divide por
+    # um dia a mais e acha que está no ritmo estando atrás dele.
+    _pd = _por_dia(380.0, {"uteis": 21, "decorridos": 9})
+    ok("por dia: diz quantos dias faltam e que HOJE não entra",
+       "32 pts por dia útil" in _pd and "<b>12</b> dias úteis que faltam" in _pd
+       and SEM_HOJE in _pd)
+    ok("por dia: sem dia restante, não inventa divisão",
+       _por_dia(380.0, {"uteis": 21, "decorridos": 21}) == ""
+       and _por_dia(0.0, {"uteis": 21, "decorridos": 9}) == "")
+    ok("por dia: a ociosidade usa o mesmo divisor e o mesmo aviso",
+       SEM_HOJE in _a_neg.get("OCIOSIDADE", "")
+       and "dias úteis que faltam" in _a_neg["OCIOSIDADE"])
     ok("compensar: as três frases chegam à tela do colaborador",
        all(_s in _txt_demo for _s in ("O único caminho que resta é",
                                       "ainda cabem no máximo",
