@@ -912,6 +912,28 @@ def linhas_de_ajuste_origem(ajustes, quem, quando, obs):
             for p, o, d in ajustes if d]
 
 
+def linhas_de_ajuste_full(ajustes, quem, quando, obs, movs=()):
+    """O Full de cada conta no que foi DIGITADO (dono, 09/12: «cada produto
+    precisa ter o estoque disponível para modificações, tanto o físico quanto
+    full»). `ajustes` = [(variação, local_full, diferença)]. Pura.
+
+    Sobrou: entra como VAREJO (não há como saber de qual compra era — a mesma
+    regra da Contagem). Faltou: sai VAREJO primeiro, como toda saída
+    (`repartir`), na origem que existe NAQUELE Full."""
+    lote = _id("L")
+    saldo_o = saldos_por_origem(movs)
+    fora = []
+    for p, loc, d in ajustes:
+        if not d or not eh_full(loc):
+            continue
+        partes = [(VAREJO, d)] if d > 0 else [(o, -n) for o, n in repartir(saldo_o, p["id"], loc, -d)]
+        fora += [{"id": _id("M"), "lote": lote, "quando": quando, "tipo": AJUSTE_CONTAGEM, "local": loc,
+                  "produto_id": p["id"], "qtd": str(n), "custo_unit": f"{custo_de(p, o):.2f}", "quem": quem,
+                  "obs": obs, "desfaz": "", "origem": o}
+                 for o, n in partes]
+    return fora
+
+
 def marcados_de(linhas):
     """{produto_id: marcado_em} da aba de compras. Pura."""
     return {str(l.get("produto_id")): l.get("marcado_em") for l in linhas if l.get("produto_id")}
@@ -2138,6 +2160,20 @@ if __name__ == "__main__":
        and len({m["lote"] for m in _ao}) == 1
        and {m["custo_unit"] for m in _ao if m["origem"] == ATACADO} == {"40.00"}
        and pecas_por_origem(_zp, _zm) == {VAREJO: 10, ATACADO: 3})
+    # O FULL DE CADA CONTA (dono, 09/12): 2 no primeiro Full → 5; a variação
+    # ganha 1 no segundo; zero e o FÍSICO não gravam; o físico não mexe.
+    _f1, _f2 = list(FULLS)[0], list(FULLS)[1]
+    _af = linhas_de_ajuste_full([(_zp[0], _f1, 3), (_zp[1], _f2, 1), (_zp[0], _f2, 0), (_zp[0], FISICO, 4)],
+                                "l", "x", "aj", movs=_zm)
+    _sf = saldos(_zm + _af)
+    _af2 = linhas_de_ajuste_full([(_zp[0], _f1, -2)], "l", "x", "aj", movs=_zm)
+    ok("linhas_de_ajuste_full: cada Full vai ao digitado, sobra como varejo, falta zera; físico intocado",
+       _sf[(_zp[0]["id"], _f1)] == 5 and _sf[(_zp[1]["id"], _f2)] == 1
+       and _sf[(_zp[0]["id"], FISICO)] == 10 and len(_af) == 2
+       and all(m["origem"] == VAREJO and m["tipo"] == AJUSTE_CONTAGEM for m in _af)
+       and len({m["lote"] for m in _af}) == 1
+       and saldos(_zm + _af2).get((_zp[0]["id"], _f1)) == 0
+       and all(m["local"] == _f1 for m in _af2))
     ok("foto_principal: a de capa vence; sem ela, a da variação; vazia não conta",
        foto_principal({"foto_id": "V", "foto_produto": "P"}) == "P"
        and foto_principal({"foto_id": "V", "foto_produto": "  "}) == "V" and foto_principal({}) is None)
