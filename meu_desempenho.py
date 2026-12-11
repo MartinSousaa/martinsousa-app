@@ -66,6 +66,27 @@ def resumo_da_pessoa(u, dados, bonus, pont, hoje):
         "bonus_hoje": (b.get("pct_time", 0.0), b.get("pct_seu", 0.0)),
         "bonus_em_dia": (pot_time, pot_seu),
         "pendencias": list((pont.get(u) or {}).get("pend") or []),
+        # OS DOIS NÍVEIS, LADO A LADO (dono, 10/12): «não estão trazendo os
+        # indicadores da meta MAXX de cada um deles». A apuração já calcula os
+        # dois (`apuracao_bonus` monta `crit_n` e `crit_x`, analise_metas:1272);
+        # o resumo é que jogava `crit_x` fora e a tela só sabia do normal.
+        #
+        # Vão como LISTA DE PARES, do jeito que a apuração devolve — traduzir
+        # para dicionário aqui faria esta tela dizer o que é cada item, e quem
+        # diz isso é quem calcula.
+        "crit_n": list(crit),
+        "crit_x": list(b.get("crit_x") or []),
+        "bateu_ind": bool(b.get("ind")),
+        "bateu_ind_maxx": bool(b.get("ind_maxx")),
+        # A META DO TIME INTEIRA, como `situacao_metas` devolve
+        # (placar_core.py:105). Aqui não se copia nada: `pts_destrava_col`,
+        # `falta_prox` e `meta_col_efetiva` já vêm em número de lá, e é por
+        # isso que o painel Coletivo não depende de pedido nenhum.
+        "sit": dict(sit),
+        # A PORTA DA META DO TIME, de `_elegibilidade` (analise_metas:1005):
+        # pts, meta e o piso de cada nível, para a tela dizer quanto falta
+        # para ENTRAR — que é outra conta, e não bater a própria meta.
+        "eleg": dict(el),
     }
 
 
@@ -86,6 +107,19 @@ def resumo_do_mes(ano, mes):
     bonus = _am.apuracao_bonus(dados, membros, pont, ocio, tem_ponto, medias)
     hoje = _pc.agora_br()
     fora = {u: resumo_da_pessoa(u, dados, bonus, pont, hoje) for u in membros}
+    # OS GRÁFICOS LEEM DAQUI, E NÃO DE UMA SEGUNDA LEITURA DO BOARD (10/12).
+    #
+    # As sub-abas chamam `_chart_ind_pts`, `_chart_pontuacao_meta` e
+    # `_chart_linha_do_tempo`, e todas pedem o `dados` da apuração. Buscar o
+    # board de novo lá dentro custaria uma ida ao Trello A CADA clique de
+    # sub-aba — o passo 8 do protocolo, custo por passada.
+    #
+    # A MESMA lista vai para todos: é uma referência só, não seis cópias. E
+    # entra DENTRO do dicionário de cada pessoa, e não como chave nova no topo,
+    # porque quem mais lê este resultado (`folha_tela`) percorre as chaves
+    # esperando que cada uma seja um username.
+    for _r in fora.values():
+        _r["dados"] = dados
     # O MÊS EM DINHEIRO (dono, 30/10): salário pelo ponto e metas, da MESMA
     # apuração — a aba do dono (`folha_tela`) lê daqui também.
     # O SALÁRIO É DO PERÍODO (30→29), as metas do mês: a RHiD é lida de novo
@@ -279,6 +313,93 @@ MESES = ("JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO", "JULHO", "A
          "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO")
 
 
+# ── O DIA DE ASSINAR O HOLERITE (dono, 10/12) ────────────────────────────────
+#
+# «Eles precisam assinar o holerite deles todo dia 29 do mês, no dia 28 precisa
+# ter um alerta piscando no topo da tela (…) Caso esse dia venha cair em um dia
+# não útil, esses alertas precisam anteceder para o último dia útil antes.»
+#
+# O 29 não é número solto: é o fim do período que paga o mês
+# (`folha_mes._fim_do_periodo`, "do dia 30 do mês anterior até dia 29"). Quem
+# decide se um dia é útil é `placar_core.eh_dia_util` — a MESMA função que o
+# resto do Studio usa, com o calendário de feriados. Escrever `weekday() < 5`
+# aqui daria um sexto dono para a pergunta "este dia é útil?", e já custou
+# caro: o painel dizia 22 dias úteis e cobrava ociosidade de 23.
+DIA_DE_ASSINAR = 29
+
+
+def dia_de_assinar(ano, mes):
+    """A data-limite para assinar o holerite de (ano, mes). Pura.
+
+    Dia 29; caindo em sábado, domingo ou feriado, RECUA para o último dia
+    útil anterior — nunca avança, porque depois do 29 o período já fechou.
+    Fevereiro não tem 29 em ano comum: o teto é o último dia do mês.
+    """
+    import calendar as _cal
+    d = date(ano, mes, min(DIA_DE_ASSINAR, _cal.monthrange(ano, mes)[1]))
+    while not _pc.eh_dia_util(d):
+        d -= timedelta(days=1)
+    return d
+
+
+def vespera_de_assinar(ano, mes):
+    """O dia do aviso "AMANHÃ É DIA": o último dia útil ANTES do limite. Pura.
+
+    Não é `limite - 1`: se o limite recuou para a sexta, a véspera é a
+    quinta, e não o sábado — um aviso em dia que ninguém trabalha não avisa
+    ninguém."""
+    d = dia_de_assinar(ano, mes) - timedelta(days=1)
+    while not _pc.eh_dia_util(d):
+        d -= timedelta(days=1)
+    return d
+
+
+def alerta_do_holerite(hoje, ja_assinou=False):
+    """("vespera"|"limite", data_limite) quando há aviso a dar, ou None. Pura.
+
+    Quem já assinou não recebe aviso: o alerta existe para a ação que falta,
+    e repetir o chamado a quem cumpriu ensina a ignorar o alerta."""
+    d = _so_data(hoje)
+    if ja_assinou:
+        return None
+    limite = dia_de_assinar(d.year, d.month)
+    if d == limite:
+        return "limite", limite
+    if d == vespera_de_assinar(d.year, d.month):
+        return "vespera", limite
+    return None
+
+
+def html_do_alerta_holerite(aviso):
+    """O aviso piscando, numa linha só. Puro.
+
+    Numa linha porque o markdown do Streamlit fecha o bloco HTML em linha
+    vazia e parte tag quebrada em duas linhas num parágrafo (CLAUDE.md).
+
+    O piscar é `animation` em CSS, e não `st.rerun()` em laço: redesenhar a
+    tela para fazer um texto piscar roda a apuração inteira a cada segundo —
+    é o custo por passada do passo 8 do protocolo.
+
+    A cor NUNCA vai sozinha: a borda e o emoji acompanham o texto, que já
+    diz tudo para quem não distingue vermelho."""
+    tipo, limite = aviso
+    txt = ("AMANHÃ É DIA DE ASSINAR O HOLERITE" if tipo == "vespera"
+           else "DIA LIMITE PARA ASSINATURA DO HOLERITE")
+    dia = f"{limite.day:02d}/{limite.month:02d}"
+    sub = ("Abra a sub-aba <b>Holerite</b> e assine." if tipo == "limite"
+           else f"O prazo termina em {dia}. Abra a sub-aba <b>Holerite</b>.")
+    return (
+        '<div style="border:2px solid #E34948;border-radius:8px;'
+        'padding:10px 14px;margin:4px 0 12px;background:#4e3a3a;'
+        'animation:msPisca 1.1s ease-in-out infinite;">'
+        '<style>@keyframes msPisca{0%,100%{opacity:1}50%{opacity:.45}}</style>'
+        '<div style="font-size:16px;font-weight:800;color:#ff8f8f;">'
+        f'🚨 {txt}</div>'
+        '<div style="font-size:11px;color:var(--ms-texto-sec);margin-top:3px;">'
+        f'{sub}</div></div>'
+    )
+
+
 def ultimo_dia_do_mes(hoje):
     d = _so_data(hoje)
     return (d + timedelta(days=1)).month != d.month
@@ -458,19 +579,33 @@ def exemplo(hoje=None):
     ano, mes = hoje.year, hoje.month
     u = USER_EXEMPLO
     # A apuração do mês, na forma que `analise_metas._analisar_meses` devolve.
-    dados = [{"filtro_mes": (ano, mes),
-              "pts_membro": {u: 1120.0},
-              "cfg": {"meta_" + u: 1500, "jornada_diaria_min": 480},
-              "saldo": 18400.0, "meta_eq": 21000.0}]
-    _col, _maxx, _ind, _ind_maxx = True, False, False, False
-    _pt, _ps = _ex.bonus_percentuais(_col, _maxx, _ind, _ind_maxx)
-    bonus = {u: {"col": _col, "maxx": _maxx, "ind": _ind, "ind_maxx": _ind_maxx,
-                 "pct_time": _pt, "pct_seu": _ps,
-                 "crit_n": [("pontualidade", True), ("ociosidade", False),
-                            ("tempo médio de execução", False)],
-                 "crit_x": [],
-                 "el": {"entra_col": True, "motivos_col": [], "entra_maxx": False},
-                 "sit_pen": {"bateu_col": True}}}
+    dados = [{"filtro_mes": (ano, mes), "label": f"{mes:02d}/{ano}",
+              "pts_membro": {u: 1120.0}, "pen_membro": {u: 0},
+              "cfg": {"meta_" + u: 1500, "jornada_diaria_min": 480,
+                      "adv_" + u: 0, "exec_ref_" + u: 120},
+              "saldo": 18400.0, "meta_eq": 21000.0, "meta_maxx": 27300.0,
+              "pen_qtd": 0, "total_concl": 24, "atrasados": 2,
+              "tempo_lista": {}, "pts_lista": {}}]
+    # O BÔNUS SAI DO PRODUTOR REAL (Forma 7, corrigida em 10/12).
+    #
+    # Antes, `crit_n` era uma lista escrita À MÃO aqui dentro — três pares que
+    # eu inventei. Enquanto a tela só contava quantos critérios estavam fora,
+    # isso passava; a partir do momento em que ela DESENHA cada critério, a
+    # demonstração passaria a mostrar nomes que não existem no sistema, e a
+    # guarda estaria medindo o meu entendimento em vez do dele.
+    #
+    # `apuracao_bonus` é quem monta `crit_n`, `crit_x`, `el` e `sit_pen` na
+    # produção (analise_metas:1218). Fictício aqui é a ENTRADA — pontos,
+    # ociosidade, ponto —, nunca a conta.
+    import analise_metas as _am_ex
+    _ocio_ex = {u: {"disp": 9240.0, "ocio": 1290.0, "cards": 7950.0,
+                    "buracos": []}}
+    _pont_ex = {u: {"tol": 0, "tol_ent": 0, "tol_alm": 0, "atr": 0,
+                    "atr_ent": 0, "atr_alm": 0, "ocorr": [], "min_atr": 0.0,
+                    "banco": 0.0, "banco_antes": 180.0,
+                    "min_trab": 26880.0, "min_abono": 0.0}}
+    bonus = _am_ex.apuracao_bonus(dados, [u], pont=_pont_ex, ocio=_ocio_ex,
+                                  tem_ponto=True, medias_exec={u: 100.0})
     # O ponto, pelo mesmo caminho da folha de verdade.
     ini, fim = _fm.periodo(ano, mes)
     pp = _fm.ponto_da_pessoa(_dias_do_exemplo(ini, fim, hoje), ini, fim, hoje, 480.0)
@@ -503,6 +638,435 @@ def _aviso_exemplo():
                "Este acesso existe para conferir layout e tirar print; ele não "
                "está na equipe medida, não altera indicador de ninguém e não "
                f"grava nada. Mês do exemplo: {DATA_EXEMPLO:%m/%Y}.")
+
+
+# ── AS QUATRO SUB-ABAS (dono, 10/12) ─────────────────────────────────────────
+#
+# «Crie essas sub abas iguais as da imagem (Painel, Visão geral...)». A imagem
+# é a barra de marcação do Painel, que é `st.radio(horizontal=True)` — o mesmo
+# componente de `visao_geral.py:623`. NÃO é `st.tabs`: o st.tabs roda o corpo
+# de TODAS as abas a cada clique e devolve a escolhida para a primeira, e o
+# `checar_interacao.py` reprova por isso.
+#
+# A ordem é a do dono: a Visão Geral é a que abre.
+ABAS = ("📋 Visão Geral", "🎯 Meu desempenho individual",
+        "👥 Desempenho coletivo", "🧾 Holerite")
+CHAVE_ABA = "desemp_sub"
+
+
+def _aba_escolhida():
+    """A sub-aba aberta. Lê da URL na primeira passada, como o `_navegar`.
+
+    O `session_state` morre quando o Railway reinicia; sem a URL, o
+    colaborador voltava para a primeira sub-aba a cada deploy. E a escrita
+    acontece ANTES de o widget existir: depois dele, escrever na mesma chave
+    derruba a tela com StreamlitAPIException (app.py:_navegar)."""
+    if CHAVE_ABA not in st.session_state:
+        _da_url = str(st.query_params.get(CHAVE_ABA, "")).strip()
+        st.session_state[CHAVE_ABA] = _da_url if _da_url in ABAS else ABAS[0]
+    return st.radio("Sub-aba", ABAS, horizontal=True, key=CHAVE_ABA,
+                    label_visibility="collapsed")
+
+
+# ── OS CARTÕES DE INDICADOR ──────────────────────────────────────────────────
+#
+# O rótulo de cada critério vem PRONTO da apuração
+# (`analise_metas._criterios_individuais`): "ociosidade (14%, máx 10%)". Esta
+# tela não remonta esse texto nem recalcula o número — ela o exibe. Montar a
+# frase aqui seria um segundo dono do mesmo número (Forma 5), e foi a regra
+# que o dono escreveu em 09/12: conta errada na apuração vira pedido, nunca
+# conta nova na minha tela.
+def _nome_do_criterio(rotulo):
+    """"ociosidade (14%, máx 10%)" -> "OCIOSIDADE". Puro.
+
+    Só separa o nome do detalhe para a frase da Visão Geral — não toca em
+    número nenhum."""
+    return str(rotulo or "").split(" (")[0].strip().upper()
+
+
+def _cartao_de_indicador(rotulo, ok, acao="", seta="", seta_vazia=False):
+    """Um indicador: marca de estado, barra, o rótulo da apuração e a seta.
+
+    `ok=None` é "não dá para medir", e aparece SEMPRE — era disso que a
+    equipe reclamava: o critério sumia da tela e ninguém sabia que ele
+    existia. Cinza, com o motivo escrito, e não reprova a meta."""
+    if ok is True:
+        marca, cor, cls = "✅", "#1BAF7A", "ok"
+    elif ok is False:
+        marca, cor, cls = "❌", "#E34948", "bad"
+    else:
+        marca, cor, cls = "⚪", "#8a8a8a", "off"
+    larg = 100 if ok is True else (62 if ok is False else 0)
+    corpo = (
+        f'<div style="border:1px solid var(--ms-divisor);border-left:4px solid {cor};'
+        f'border-radius:7px;padding:8px 12px;background:var(--ms-metric-bg);'
+        f'margin-bottom:6px;{"opacity:.72;" if ok is None else ""}">'
+        f'<div style="font-weight:700;font-size:13px;">{marca} {rotulo}</div>'
+        f'<div style="height:5px;border-radius:3px;background:#5a5a5a;margin-top:6px;">'
+        f'<div style="height:5px;border-radius:3px;width:{larg}%;background:{cor};"></div></div>'
+    )
+    if acao:
+        corpo += ('<div style="margin-top:6px;padding:6px 9px;background:#4d4440;'
+                  'border-left:3px solid #EDA100;border-radius:0 4px 4px 0;'
+                  'font-size:12px;">▸ <b style="color:#ffcf6b;">PARA BATER:</b> '
+                  f'{acao}</div>')
+    corpo += "</div>"
+    st.markdown(corpo, unsafe_allow_html=True)
+    if seta and not seta_vazia:
+        with st.expander(f"▸ {seta}"):
+            st.caption("O registro deste indicador ainda não está exposto pela "
+                       "apuração. Pedido aberto aos Indicadores (10/12).")
+    elif seta:
+        st.caption(f"▸ {seta}")
+
+
+def _quadro_de_meta(titulo, cor, pct, veredito, ok, regua, desenha_itens):
+    """Um dos QUATRO quadrados: normal e MAXX, individual e coletiva.
+
+    Dono, 10/12: «deixe bem nomeado e em quadrados separados para eles
+    entenderem o que é um e o que é maxx». O nome de cada um é o que a equipe
+    já usa (`explicacao_metas.NOME_IND`, `NOME_IND_MAXX`, `NOME_COL`,
+    `NOME_COL_MAXX`) — inventar um sexto nome aqui seria a Forma 5 em texto."""
+    _v_cor = "#79e0b8" if ok else "#ff9b9b"
+    st.markdown(
+        f'<div style="border:2px solid {cor};border-radius:10px 10px 0 0;'
+        f'border-bottom:none;padding:10px 15px;background:{cor}22;">'
+        f'<div style="font-size:16px;font-weight:800;color:{cor};">{titulo}</div>'
+        f'<div style="font-size:12px;color:var(--ms-texto-sec);">paga '
+        f'<b style="color:{cor};font-size:14px;">+{pct:.0f}%</b> do salário</div>'
+        f'<div style="font-size:12.5px;font-weight:600;color:{_v_cor};'
+        f'margin-top:5px;">{veredito}</div>'
+        f'<div style="font-size:10.5px;color:var(--ms-texto-sec);margin-top:4px;'
+        f'letter-spacing:.4px;">{regua}</div></div>',
+        unsafe_allow_html=True)
+    desenha_itens()
+    st.markdown('<div style="height:10px;"></div>', unsafe_allow_html=True)
+
+
+def _n_pts(v):
+    return _n(v)
+
+
+# ── SUB-ABA 2: O DESEMPENHO INDIVIDUAL ───────────────────────────────────────
+def _aba_individual(u, res, agora):
+    import explicacao_metas as _expl
+    _falta_pts = max(res["meta"] - res["pts"], 0)
+    _acao_pts = (f"faltam <b>{_n_pts(_falta_pts)} pts</b> até o fim do mês."
+                 if _falta_pts else "")
+
+    def _itens(crit, acao_pts):
+        if not crit:
+            st.info("A apuração ainda não devolveu os critérios deste nível.")
+            return
+        for _rot, _ok in crit:
+            _nome = _nome_do_criterio(_rot)
+            _ac = acao_pts if (_ok is False and _nome.startswith("PONTUA")) else ""
+            _st = ""
+            if _nome.startswith("OCIOSIDADE"):
+                _st = "Ver o que gerou a ociosidade, trecho a trecho"
+            elif _nome.startswith("HORAS"):
+                _st = "Ver os dias de falta e de ausência"
+            elif _nome.startswith("TEMPO"):
+                _st = "Ver cartão a cartão, do mais demorado ao mais rápido"
+            elif _nome.startswith("ADVERT"):
+                _st = ("Sem registro para abrir: é número lançado pelo gestor "
+                       "na configuração do mês.")
+            _cartao_de_indicador(_rot, _ok, acao=_ac, seta=_st,
+                                 seta_vazia=_nome.startswith("ADVERT"))
+
+    _ok_n = res.get("bateu_ind")
+    _ok_x = res.get("bateu_ind_maxx")
+    _fora_n = [_nome_do_criterio(r) for r, o in res.get("crit_n") or [] if o is False]
+    _fora_x = [_nome_do_criterio(r) for r, o in res.get("crit_x") or [] if o is False]
+    _quadro_de_meta(
+        "🎯 " + _expl.NOME_IND.upper(), "#1BAF7A", _expl.PCT_INDIVIDUAL_MENSAL,
+        ("✅ Batida hoje — todos os indicadores medidos estão dentro." if _ok_n
+         else "❌ NÃO batida hoje — fora: " + ", ".join(_fora_n or ["—"])),
+        _ok_n,
+        f"RÉGUA NORMAL · ociosidade até {_expl.OCIO_META_NORMAL}% · "
+        f"advertências até {_expl.MAX_ADV_NORMAL} · pontuação {_n_pts(res['meta'])} pts",
+        lambda: _itens(res.get("crit_n"), _acao_pts))
+    _quadro_de_meta(
+        "⭐ " + _expl.NOME_IND_MAXX.upper(), "#EDA100", _expl.PCT_INDIVIDUAL_MAXX,
+        ("✅ Batida hoje — todos os indicadores medidos estão dentro." if _ok_x
+         else "❌ NÃO batida hoje — fora: " + ", ".join(_fora_x or ["—"])),
+        _ok_x,
+        f"RÉGUA MAXX · ociosidade até {_expl.OCIO_META_MAXX}% · "
+        f"advertências até {_expl.MAX_ADV_MAXX} · a MAXX TOMA O LUGAR da normal, não soma",
+        lambda: _itens(res.get("crit_x"), ""))
+    _graficos_individuais(u, res.get("dados") or [])
+    _como_funciona_individual()
+
+
+def _como_funciona_individual():
+    import explicacao_metas as _expl
+    st.markdown("#### 📖 Como funciona cada meta")
+    for _t, _d in (
+        ("Pontuação", "a soma dos pontos dos cartões que você concluiu no mês; "
+                      "cada tipo de cartão vale um tanto."),
+        ("Ociosidade", "tempo dentro do expediente batido no relógio em que "
+                       "nenhum cartão seu estava rodando. Almoço, folga e abono "
+                       "não entram na conta."),
+        ("Horas trabalhadas", "cumprir a jornada do mês. Abono e atestado contam "
+                              "como trabalhados; o banco de horas anterior pode "
+                              "cobrir o que faltou."),
+        ("Tempo médio de execução", "quanto tempo, em média, cada cartão seu "
+                                    "levou do início ao fim."),
+        ("Advertências", "lançadas pelo gestor. 1ª verbal · 2ª custa um dia e o "
+                         "domingo · 3ª estoura a meta."),
+    ):
+        st.markdown(f"**{_t}** — {_d}")
+    st.info(
+        f"**Cada meta é um compilado, e são DUAS.** A *{_expl.NOME_IND}* só é "
+        f"batida com TODOS os indicadores dentro da régua normal; a "
+        f"*{_expl.NOME_IND_MAXX}*, com todos dentro da régua MAXX. A MAXX "
+        f"**substitui** a normal: quem bate a MAXX recebe "
+        f"{_expl.PCT_INDIVIDUAL_MAXX:.0f}% no lugar dos "
+        f"{_expl.PCT_INDIVIDUAL_MENSAL:.0f}%, nunca os dois.")
+
+
+# ── OS GRÁFICOS ──────────────────────────────────────────────────────────────
+#
+# NENHUM gráfico é novo. Todos já existem na Análise de Metas e são chamados
+# daqui com o MESMO `dados` da apuração — copiar o desenho para cá seria a
+# Forma 5, e no dia em que os dois divergissem ninguém saberia qual acreditar.
+#
+# `dados` vem dentro do próprio resumo (`resumo_do_mes` o guarda em
+# `res["dados"]`) e chega por argumento, e não de uma segunda leitura do Trello: ler o board de novo
+# aqui dobraria o custo da tela a cada clique de sub-aba.
+def _graficos_individuais(u, _dados):
+    if not _dados:
+        st.caption("Os gráficos aparecem quando a apuração do mês estiver "
+                   "disponível.")
+        return
+    import analise_metas as _am
+    try:
+        _meses = [m for m in _am._ind_extrair_meses(_dados, u) if m["meta"] > 0]
+        _uteis, _dec = _am._dias_uteis_periodo(_dados)
+        _ritmo = _am._ritmo_entrada(sum(m["pts"] for m in _meses),
+                                    sum(m["meta"] for m in _meses), _uteis, _dec)
+        st.markdown("#### 📊 A sua pontuação, mês a mês")
+        st.caption("Meta individual contra o realizado · linha de delta.")
+        st.markdown(_am._chart_ind_pts(_meses, ritmo=_ritmo),
+                    unsafe_allow_html=True)
+        st.markdown("#### ⏱️ A linha do tempo do seu dia")
+        st.caption("A que horas o trabalho aconteceu e quanto durou cada cartão.")
+        st.markdown(_am._chart_linha_do_tempo(_dados, u), unsafe_allow_html=True)
+    except Exception as _e:
+        st.caption(f"Não consegui desenhar os gráficos: {str(_e)[:140]}")
+
+
+def _graficos_coletivos(_dados):
+    if not _dados:
+        st.caption("Os gráficos aparecem quando a apuração do mês estiver "
+                   "disponível.")
+        return
+    import analise_metas as _am
+    try:
+        st.markdown("#### 📊 A pontuação do time, mês a mês")
+        st.caption("As barras são as DUAS metas — Coletiva e MAXX — e a linha "
+                   "é o realizado: passou da barra, aquela meta foi batida.")
+        st.markdown(_am._chart_pontuacao_meta(_dados), unsafe_allow_html=True)
+        st.markdown("#### ⏱️ A linha do tempo do dia — equipe")
+        st.caption("Cada execução de qualquer pessoa, no relógio do dia. "
+                   "Sem nome de ninguém: só os blocos.")
+        st.markdown(_am._chart_linha_do_tempo(_dados, _am.EQUIPE),
+                    unsafe_allow_html=True)
+    except Exception as _e:
+        st.caption(f"Não consegui desenhar os gráficos: {str(_e)[:140]}")
+
+
+# ── SUB-ABA 3: O DESEMPENHO COLETIVO ─────────────────────────────────────────
+#
+# Este painel NÃO depende de pedido nenhum: `placar_core.situacao_metas`
+# (placar_core.py:105) já devolve cada número separado — `meta_col_efetiva`,
+# `pts_destrava_col`, `falta_prox` — e `_elegibilidade` devolve o piso de
+# entrada. A tela só exibe.
+def _aba_coletivo(u, res, agora):
+    import explicacao_metas as _expl
+    sit = res.get("sit") or {}
+    el = res.get("eleg") or {}
+    _t = res["time"]
+
+    def _bloco(maxx):
+        _alvo = sit.get("meta_maxx_efetiva" if maxx else "meta_col_efetiva") or 0
+        _saldo = _t["saldo"]
+        _pts_ok = sit.get("pts_maxx_ok" if maxx else "pts_col_ok")
+        _pen_ok = sit.get("pen_maxx_ok" if maxx else "pen_col_ok")
+        _teto = sit.get("max_x" if maxx else "max_n") or 0
+        _falta = max(float(_alvo) - float(_saldo), 0.0)
+        _cartao_de_indicador(
+            f"pontuação do time ({_n_pts(_saldo)} de {_n_pts(_alvo)} pts)",
+            bool(_pts_ok),
+            acao=(f"faltam <b>{_n_pts(_falta)} pts</b> para o time."
+                  if _falta else ""),
+            seta="Ver a contribuição por dia (o total do time, sem nome)")
+        _destrava = sit.get("pts_destrava_maxx" if maxx else "pts_destrava_col")
+        _ac_pen = ""
+        if not _pen_ok and _destrava:
+            _ac_pen = (f"<b>{_n_pts(_destrava)} pts</b> acima da meta apagam as "
+                       "ocorrências que faltam.")
+        elif not _pen_ok and sit.get("falta_prox"):
+            _ac_pen = (f"<b>{_n_pts(sit['falta_prox'])} pts</b> acima da meta "
+                       "apagam a próxima ocorrência.")
+        _cartao_de_indicador(
+            f"teto de penalidades ({sit.get('pen_efetiva', 0)} de {_teto} permitidas)",
+            bool(_pen_ok), acao=_ac_pen,
+            seta="Ver as penalidades do mês (data e motivo)")
+        # OS DOIS PORTEIROS. Entrar na meta do time é de cada um, e bater a
+        # meta do time é do time — `_elegibilidade` separa as duas contas de
+        # propósito (analise_metas:1005). É o caso de ver o time comemorar e
+        # não receber, e por isso ele mora aqui, escrito.
+        _piso = el.get("min_x" if maxx else "min_n") or 0
+        _pct = float(el.get("pct") or 0.0)
+        _meta_u = float(el.get("meta") or 0.0)
+        _falta_u = max(_meta_u * _piso / 100.0 - float(el.get("pts") or 0.0), 0.0)
+        _entra = bool(el.get("entra_maxx" if maxx else "entra_col"))
+        _cartao_de_indicador(
+            f"porteiro — mínimo da sua meta individual ({_pct:.0f}%, mín {_piso}%)",
+            _entra or not el,
+            acao=(f"mais <b>{_n_pts(_falta_u)} pts</b> na SUA meta. Sem isso o "
+                  "time fecha e a metade do time não vem para você."
+                  if _falta_u and not _entra else ""))
+        _adv = int(el.get("advs") or 0)
+        _lim = int(el.get("lim_adv_x" if maxx else "lim_adv_n") or 0)
+        _cartao_de_indicador(
+            f"porteiro — teto de advertências ({_adv} de {_lim})",
+            _adv <= _lim, seta="")
+
+    _ok_n = bool(sit.get("bateu_col")) and bool(el.get("entra_col", True))
+    _ok_x = bool(sit.get("bateu_maxx")) and bool(el.get("entra_maxx", True))
+    _quadro_de_meta(
+        "👥 " + _expl.NOME_COL.upper(), "#5aa9d6", _expl.PCT_COLETIVO_MENSAL,
+        ("✅ Batida hoje, e você está dentro dela." if _ok_n
+         else "❌ NÃO batida hoje — veja abaixo qual indicador está fora."),
+        _ok_n,
+        f"RÉGUA NORMAL · penalidades até {sit.get('max_n', 0)} · "
+        f"porteiro {el.get('min_n', 0)}% da sua meta · "
+        f"advertências até {el.get('lim_adv_n', 0)}",
+        lambda: _bloco(False))
+    _quadro_de_meta(
+        "⭐ " + _expl.NOME_COL_MAXX.upper(), "#EDA100", _expl.PCT_COLETIVO_MAXX,
+        ("✅ Batida hoje, e você está dentro dela." if _ok_x
+         else "❌ NÃO batida hoje — veja abaixo qual indicador está fora."),
+        _ok_x,
+        f"RÉGUA MAXX · penalidades até {sit.get('max_x', 0)} · "
+        f"porteiro {el.get('min_x', 0)}% da sua meta · "
+        f"advertências até {el.get('lim_adv_x', 0)} · a MAXX TOMA O LUGAR da normal",
+        lambda: _bloco(True))
+    _graficos_coletivos(res.get("dados") or [])
+    _como_funciona_coletivo()
+
+
+def _como_funciona_coletivo():
+    import explicacao_metas as _expl
+    st.markdown("#### 📖 Como funciona cada meta")
+    for _t, _d in (
+        ("Pontuação do time", "a soma dos pontos de todo mundo no mês, contra a "
+                              "meta da equipe."),
+        ("Teto de penalidades", "quantas ocorrências a equipe pode ter. "
+                                "Estourou, a meta do mês SOBE: cada bloco de "
+                                "pontos acima da meta apaga uma ocorrência."),
+        ("Porteiro — mínimo da sua meta", "quem não fez o mínimo da PRÓPRIA meta "
+                                          "não entra na meta do time, mesmo que o "
+                                          "time feche. Conta só pontuação — não é "
+                                          "bater o individual."),
+        ("Porteiro — teto de advertências", "passou do limite, você fica de fora "
+                                            "da meta do time."),
+    ):
+        st.markdown(f"**{_t}** — {_d}")
+    st.info(
+        f"**São DUAS metas do time, e cada uma é um compilado.** A "
+        f"*{_expl.NOME_COL}* precisa dos indicadores do time dentro da régua "
+        f"normal E dos dois porteiros; a *{_expl.NOME_COL_MAXX}*, dos mesmos na "
+        f"régua MAXX. A MAXX **substitui** a normal: "
+        f"{_expl.PCT_COLETIVO_MAXX:.0f}% no lugar dos "
+        f"{_expl.PCT_COLETIVO_MENSAL:.0f}%, nunca os dois.")
+
+
+# ── SUB-ABA 1: A VISÃO GERAL ─────────────────────────────────────────────────
+#
+# Dono, 10/12: «a aba visão geral é para ter o resumo de como a meta coletiva e
+# individual estão e para os avisos que eles precisam se atentar». Por isso ela
+# não tem gráfico nenhum: quem quer gráfico abre a sub-aba do assunto.
+#
+# A frase de cada quadrante usa o RÓTULO que a apuração escreveu — "ociosidade
+# (14%, máx 10%)" —, e não um texto remontado aqui. Dois textos para o mesmo
+# critério seriam duas versões da mesma regra, e a tela de entrada diria uma
+# coisa e a Análise de Metas outra.
+def _resumo_de_meta(titulo, bateu, fora, rodape):
+    if bateu:
+        st.success(f"**{titulo}** · Todos os indicadores dentro da meta, "
+                   "continue assim e baterá ela.")
+        return
+    st.error(f"**{titulo}** · Seu indicador "
+             f"**{_nome_do_criterio(fora[0][0]) if fora else 'DA META'}** "
+             "está abaixo da meta!!!")
+    for _rot, _ in fora:
+        st.markdown(f"- {_rot}")
+    st.caption(rodape)
+
+
+def _visao_geral(u, res, agora, _pend_ab, demo):
+    _fora_n = [(r, o) for r, o in res.get("crit_n") or [] if o is False]
+    _resumo_de_meta("🎯 Meta individual", res.get("bateu_ind"), _fora_n,
+                    "Detalhe, com o registro de cada indicador, na sub-aba "
+                    "«Meu desempenho individual».")
+    sit = res.get("sit") or {}
+    el = res.get("eleg") or {}
+    _fora_c = []
+    if not sit.get("pts_col_ok"):
+        _fora_c.append((f"pontuação do time ({_n_pts(res['time']['saldo'])} de "
+                        f"{_n_pts(sit.get('meta_col_efetiva') or res['time']['meta'])} pts)",
+                        False))
+    if not sit.get("pen_col_ok"):
+        _fora_c.append((f"teto de penalidades ({sit.get('pen_efetiva', 0)} de "
+                        f"{sit.get('max_n', 0)} permitidas)", False))
+    if el and not el.get("entra_col", True):
+        for _m in el.get("motivos_col") or []:
+            _fora_c.append((f"você não entra na meta do time — {_m}", False))
+    _resumo_de_meta("👥 Meta coletiva",
+                    bool(sit.get("bateu_col")) and bool(el.get("entra_col", True)),
+                    _fora_c,
+                    "Detalhe na sub-aba «Desempenho coletivo».")
+
+    st.markdown("#### 🔔 Avisos para você se atentar")
+    # O QUADRO DO ÚLTIMO DIA DO MÊS já traz o ponto dentro dele; só quando ele
+    # não aparece é que o aviso de sempre entra. Na demonstração o quadro fica
+    # de fora: ele abre o pedido de abono, que GRAVA na planilha.
+    if demo or not _quadro_de_fechamento(u, agora, res, _pend_ab):
+        _alerta_de_ponto(_pend_ab, agora)
+    # O QUE FAZER EM CADA DIA PENDENTE. O aviso de cima diz que há pendência e
+    # até quando dá para resolver; sem estas linhas a pessoa não sabe qual dia
+    # é, nem por onde se resolve — e foi o que eu quase deixei cair ao mudar a
+    # tela de lugar (o `checar_tela` pegou).
+    for _p in _pend_ab or []:
+        _d = f"{_p['data'][8:10]}/{_p['data'][5:7]}"
+        if _p["tipo"] == "sem_batida":
+            st.warning(f"**{_d}** · dia útil sem nenhuma batida e sem abono. "
+                       "Se foi atestado ou outro motivo, envie a justificativa "
+                       "pelo app da RHiD (Minhas solicitações) ou fale com o RH.")
+        else:
+            st.warning(f"**{_d}** · marcação faltando — batidas do dia: "
+                       + ", ".join(_p["batidas"]))
+    _faltam = (prazo_do_ajuste(agora) - _so_data(agora)).days
+    if 0 <= _faltam <= 7:
+        st.warning(f"**O mês fecha em {_faltam} dia(s).** Depois de virar o "
+                   "mês, pedido de abono e ajuste de ponto não são mais "
+                   "aceitos.")
+    st.info("💬 **Qualquer dúvida sobre qualquer indicador de metas, pergunte "
+            "no chat ao lado** — ele lê a mesma apuração desta tela.")
+
+
+# ── SUB-ABA 4: O HOLERITE ────────────────────────────────────────────────────
+#
+# Dono, 10/12: «crie depois de "Desempenho coletivo" o "Holerite" e jogue ele e
+# a assinatura dele para lá». O dinheiro do mês vem junto: é a conta que o
+# holerite fecha, e deixá-la na Visão Geral obrigaria a pessoa a trocar de aba
+# para conferir o próprio valor.
+def _aba_holerite(u, agora, res):
+    _meu_mes_em_dinheiro(res)
+    _meu_holerite(u, agora, res)
 
 
 def pagina(usuario_logado):
@@ -538,66 +1102,30 @@ def pagina(usuario_logado):
     st.caption(f"Seu mês até agora · {res['decorridos']} de {res['uteis']} "
                "dias úteis · atualiza a cada 5 minutos")
     _pend_ab = pendencias_em_aberto(res["pendencias"], agora)
-    # O ÚLTIMO DIA DO MÊS (30/11): o quadro já traz o ponto; sem ele, o aviso
-    # de sempre.
-    # O quadro de fechamento abre o pedido de abono, que GRAVA na planilha
-    # (`analise_metas._secao_pedido_abatimento`): a demonstração fica com o
-    # aviso de sempre.
-    if _demo or not _quadro_de_fechamento(u, agora, res, _pend_ab):
-        _alerta_de_ponto(_pend_ab, agora)
 
-    c1, c2 = st.columns([1.3, 1])
-    with c1:
-        st.markdown("#### 🎯 Minha meta individual")
-        _falta = max(res["meta"] - res["projecao"], 0)
-        st.markdown(
-            f"**{_n(res['pts'])}** de {_n(res['meta'])} pts "
-            f"({res['pct']:.0f}%) · deveria estar em {res['pct_esperado']:.0f}% hoje")
-        st.progress(min(res["pct"] / 100, 1.0))
-        st.caption(f"No ritmo atual: {_n(res['projecao'])} pts no fim do mês"
-                   + (f" · faltariam {_n(_falta)}" if _falta else " · bate a meta"))
-        if res["em_dia"]:
-            st.markdown("✅ Em dia: " + " · ".join(res["em_dia"]))
+    # O ALERTA DO HOLERITE FICA NO TOPO, ANTES DA BARRA DE SUB-ABAS (dono,
+    # 10/12), para aparecer em qualquer uma delas. Quem já assinou não recebe
+    # aviso; a leitura das assinaturas pode falhar (planilha), e aviso é a
+    # última coisa que pode derrubar a tela de alguém.
+    _assinou = False
+    if not _demo:
+        try:
+            _assinou = not _falta_assinar(u, agora, res)
+        except Exception:
+            _assinou = False
+    _av = alerta_do_holerite(agora, ja_assinou=_assinou)
+    if _av:
+        st.markdown(html_do_alerta_holerite(_av), unsafe_allow_html=True)
 
-        st.markdown("#### 👥 Meta coletiva")
-        _t = res["time"]
-        _pct_t = _t["saldo"] / _t["meta"] * 100 if _t["meta"] else 0
-        st.markdown(f"**{_n(_t['saldo'])}** de {_n(_t['meta'])} pts ({_pct_t:.0f}%)"
-                    + (" · ✅ batida" if _t["bateu"] else ""))
-        st.progress(min(_pct_t / 100, 1.0))
-        _bh, _be = sum(res["bonus_hoje"]), sum(res["bonus_em_dia"])
-        st.markdown(f"Se o mês fechasse hoje, seu bônus: **{_bh:.0f}%**"
-                    + (f" · com os seus critérios em dia: **{_be:.0f}%**"
-                       if _be > _bh else ""))
-
-    with c2:
-        st.markdown("#### 🚨 O que está puxando sua meta para baixo")
-        if not res["contra"] and res["entra_col"]:
-            st.success("Nada: todos os critérios medidos estão em dia.")
-        for rot in res["contra"]:
-            st.error(f"**{rot[:1].upper() + rot[1:]}**")
-        if not res["entra_col"]:
-            st.error("**Fora da meta coletiva:** "
-                     + "; ".join(res["motivos_col"] or ["abaixo do mínimo"])
-                     + ". Mesmo que o time feche, a metade do time do bônus "
-                       "não vem para você.")
-
-        st.markdown("#### 🕘 Ponto pendente — resolva com o RH")
-        _pend = _pend_ab
-        if not _pend:
-            st.caption("Nenhuma marcação faltando nos dias anteriores.")
-        for p in _pend:
-            _d = f"{p['data'][8:10]}/{p['data'][5:7]}"
-            if p["tipo"] == "sem_batida":
-                st.warning(f"**{_d}** · dia útil sem nenhuma batida e sem abono. "
-                           "Se foi atestado ou outro motivo, envie a justificativa pelo "
-                           "app da RHiD (Minhas solicitações) ou fale com o RH.")
-            else:
-                st.warning(f"**{_d}** · marcação faltando — batidas do dia: "
-                           + ", ".join(p["batidas"]))
-
-    _meu_mes_em_dinheiro(res)
-    _meu_holerite(u, agora, res)
+    _aba = _aba_escolhida()
+    if _aba == ABAS[1]:
+        _aba_individual(u, res, agora)
+    elif _aba == ABAS[2]:
+        _aba_coletivo(u, res, agora)
+    elif _aba == ABAS[3]:
+        _aba_holerite(u, agora, res)
+    else:
+        _visao_geral(u, res, agora, _pend_ab, _demo)
 
 
 def _brl_md(v):
@@ -872,8 +1400,12 @@ if __name__ == "__main__":
     ok("fechamento: sem nada contra, o quadro aparece igual, com a trava",
        "Nenhum indicador contra você" in _hc and "Ponto sem pendência" in _hc and "TRAVA" in _hc
        and "Falta assinar" not in _hc)
-    ok("fechamento: o quadro está na página, e o pedido é o MESMO da Análise de Metas",
-       "_quadro_de_fechamento(u, agora, res, _pend_ab)" in _insp_md.getsource(pagina)
+    # O quadro mudou de casa em 10/12: era desenhado direto por `pagina`, e
+    # agora mora na sub-aba Visão Geral, que é onde ficam os avisos. A guarda
+    # procura no BLOCO de quem desenha, nunca no arquivo — guarda que varre o
+    # arquivo se encontra a si mesma (Forma 2).
+    ok("fechamento: o quadro está na Visão Geral, e o pedido é o MESMO da Análise de Metas",
+       "_quadro_de_fechamento(u, agora, res, _pend_ab)" in _insp_md.getsource(_visao_geral)
        and "_am._secao_pedido_abatimento(u" in _insp_md.getsource(_quadro_de_fechamento))
     # A PRORROGAÇÃO DE HOJE (dono, 30/11: o 29 caiu no domingo): o ponto do
     # período 30/10–29/11 fica aberto SÓ no 30/11/2026.
@@ -991,6 +1523,20 @@ if __name__ == "__main__":
     _chamadas = []
 
     class _StD:
+        # A SUB-ABA ESCOLHIDA ENTRA PELO DUPLO (10/12). Sem isto o duplo
+        # devolvia uma FUNÇÃO para `session_state`, e `CHAVE_ABA not in
+        # st.session_state` estourava com TypeError — a tela inteira deixava
+        # de ser medida por causa do dicionário que faltava no duplo, não por
+        # defeito do código. Duplo mais pobre que a realidade acusa o inocente.
+        def __init__(self):
+            self.session_state = {}
+            self.query_params = {}
+            self.escolha = ABAS[0]
+
+        def radio(self, *a, **k):
+            _chamadas.append(("radio", " ".join(str(x) for x in a)))
+            return self.escolha
+
         def __getattr__(self, nome):
             if nome == "columns":
                 return lambda n, **k: [self] * (n if isinstance(n, int) else len(n))
@@ -1012,17 +1558,25 @@ if __name__ == "__main__":
 
     _g = {n: globals()[n] for n in ("st", "resumo_do_mes", "_assinaturas_guardadas",
                                     "_alertas_do_instante", "_quadro_de_fechamento")}
-    globals()["st"] = _StD()
+    _duplo = _StD()
+    globals()["st"] = _duplo
     # O nome do laço NÃO pode ser `_n`: `_n` é o formatador de número deste
     # módulo (`_n`, acima), e sobrescrevê-lo quebra a tela que o teste mede.
     for _porta9 in ("resumo_do_mes", "_assinaturas_guardadas", "_alertas_do_instante",
                     "_quadro_de_fechamento"):
         globals()[_porta9] = _fonte_real
+    # AS QUATRO SUB-ABAS, UMA A UMA (10/12). Desenhar só a primeira mediria um
+    # quarto da tela: a Forma 6 de novo — guarda que exercita um pedaço do
+    # caminho e dá o caminho inteiro por bom. Cada sub-aba desenha com o
+    # `session_state` zerado, como quem acabou de entrar.
+    _erro_demo = ""
     try:
-        pagina("Operação")
-        _erro_demo = ""
+        for _ab in ABAS:
+            _duplo.escolha = _ab
+            _duplo.session_state.clear()
+            pagina("Operação")
     except Exception as e:
-        _erro_demo = f"{type(e).__name__}: {e}"
+        _erro_demo = f"{type(e).__name__}: {e} (sub-aba {_duplo.escolha})"
     finally:
         globals().update(_g)
     _txt_demo = " ".join(t for _nm, t in _chamadas)
@@ -1033,10 +1587,15 @@ if __name__ == "__main__":
     _ex9 = exemplo()
     ok("demonstração: o nome é o de exemplo, não o login nem um colaborador",
        f"Olá, {NOME_EXEMPLO}" in _txt_demo and "Operaç" not in _txt_demo)
+    # OS NÚMEROS, E NÃO A FRASE QUE OS CERCA (Forma 2). A guarda antiga exigia
+    # a redação exata do painel antigo — "**1.120** de 1.500 pts" —, e por isso
+    # reprovou a tela nova desenhando os MESMOS números com as palavras da
+    # apuração ("pontuação (1.120 de 1.500 pts)"). Guarda que trava redação
+    # trava o redator, não o defeito.
     ok("demonstração: o salário, a meta e o total do exemplo estão na tela",
        _brl_md(SALARIO_EXEMPLO) in _txt_demo
        and f"{_ex9['dinheiro']['metas_pagar']:.2f}".replace(".", ",") in _txt_demo
-       and f"**{_n(_ex9['pts'])}** de {_n(_ex9['meta'])} pts" in _txt_demo)
+       and _n(_ex9["pts"]) in _txt_demo and _n(_ex9["meta"]) in _txt_demo)
     # NÃO ESCREVE: assinar a folha e pedir abono gravam na planilha. O único
     # botão da tela é o de assinar, e ele não pode nem ser oferecido.
     ok("demonstração: nenhum botão — nada de assinar folha nem pedir abono",
@@ -1070,5 +1629,207 @@ if __name__ == "__main__":
     _faltando9 = sorted(_ch9 - set(_ex9["dinheiro"]) - {"erro"})
     ok("demonstração: o dinheiro tem toda chave que `folha_mes.do_mes` monta"
        + (f" [falta: {_faltando9}]" if _faltando9 else ""), not _faltando9)
+
+    # ── AS QUATRO SUB-ABAS E O DIA DE ASSINAR (dono, 10/12) ──────────────────
+    import explicacao_metas as _exg
+    ok("sub-abas: são quatro, a Visão Geral abre, e o Holerite é a última",
+       len(ABAS) == 4 and ABAS[0].endswith("Visão Geral")
+       and ABAS[3].endswith("Holerite"))
+    # NÃO É st.tabs: ele roda o corpo de TODAS as abas a cada clique e devolve
+    # a escolhida para a primeira. O `checar_interacao` reprova, e a tela de
+    # entrada é a que mais recebe clique.
+    ok("sub-abas: por st.radio com chave, nunca st.tabs",
+       "st.radio(" in _insp_md.getsource(_aba_escolhida)
+       and "st.tabs" not in _insp_md.getsource(_aba_escolhida))
+    # A ESCRITA DO ESTADO VEM ANTES DO WIDGET. Depois que o widget com key=K
+    # foi criado nesta passada, escrever em session_state[K] derruba a tela
+    # com StreamlitAPIException (app.py:_navegar).
+    _fonte_ab = _insp_md.getsource(_aba_escolhida)
+    ok("sub-abas: o estado é escrito ANTES de o widget existir",
+       _fonte_ab.index("st.session_state[CHAVE_ABA] =") < _fonte_ab.index("st.radio("))
+
+    # O 29, E O RECUO PARA O ÚLTIMO DIA ÚTIL.
+    ok("assinatura: 29/12/2026 é terça, então o limite é o próprio 29",
+       dia_de_assinar(2026, 12) == date(2026, 12, 29))
+    ok("assinatura: 29/11/2026 cai no domingo — o limite recua para sexta 27",
+       dia_de_assinar(2026, 11) == date(2026, 11, 27)
+       and _pc.eh_dia_util(dia_de_assinar(2026, 11)))
+    ok("assinatura: fevereiro não tem 29 em 2027 — o limite é o último dia útil até o fim do mês",
+       dia_de_assinar(2027, 2) == date(2027, 2, 26))
+    # A VÉSPERA NÃO É `limite - 1`: com o limite na sexta, a véspera é quinta,
+    # e não o sábado. Aviso em dia que ninguém trabalha não avisa ninguém.
+    ok("assinatura: a véspera é o dia útil ANTERIOR ao limite, nunca um sábado",
+       vespera_de_assinar(2026, 11) == date(2026, 11, 26)
+       and _pc.eh_dia_util(vespera_de_assinar(2026, 11))
+       and all(_pc.eh_dia_util(vespera_de_assinar(2026, _m)) for _m in range(1, 13)))
+    ok("assinatura: a véspera vem sempre antes do limite",
+       all(vespera_de_assinar(2026, _m) < dia_de_assinar(2026, _m)
+           for _m in range(1, 13)))
+
+    _lim11 = dia_de_assinar(2026, 11)
+    _ves11 = vespera_de_assinar(2026, 11)
+    ok("alerta: na véspera avisa AMANHÃ; no dia, DIA LIMITE; fora disso, nada",
+       alerta_do_holerite(_ves11) == ("vespera", _lim11)
+       and alerta_do_holerite(_lim11) == ("limite", _lim11)
+       and alerta_do_holerite(date(2026, 11, 10)) is None
+       and alerta_do_holerite(_lim11 + timedelta(days=1)) is None)
+    ok("alerta: quem já assinou não é cobrado",
+       alerta_do_holerite(_lim11, ja_assinou=True) is None
+       and alerta_do_holerite(_ves11, ja_assinou=True) is None)
+    _h_v = html_do_alerta_holerite(("vespera", _lim11))
+    _h_l = html_do_alerta_holerite(("limite", _lim11))
+    ok("alerta: o texto é o que o dono escreveu, e nas duas situações",
+       "AMANHÃ É DIA DE ASSINAR O HOLERITE" in _h_v
+       and "DIA LIMITE PARA ASSINATURA DO HOLERITE" in _h_l
+       and "AMANHÃ" not in _h_l)
+    # PISCA POR CSS, NÃO POR RERUN. Redesenhar a tela para um texto piscar roda
+    # a apuração inteira a cada segundo — custo por passada (passo 8).
+    # A LEITURA É POR AST, e não por procurar "rerun" no texto da função: o
+    # próprio comentário dela explica por que NÃO se usa st.rerun, e uma busca
+    # textual encontraria essa explicação e reprovaria. Guarda que varre texto
+    # se encontra a si mesma (Forma 2).
+    import ast as _ast_md
+    _arv_al = _ast_md.parse(_insp_md.getsource(html_do_alerta_holerite).lstrip())
+    _tem_rerun = any(isinstance(_x, _ast_md.Call)
+                     and getattr(_x.func, "attr", "") == "rerun"
+                     for _x in _ast_md.walk(_arv_al))
+    ok("alerta: pisca por animação de CSS, e não redesenhando a tela",
+       "animation" in _h_v and "keyframes" in _h_v and not _tem_rerun)
+    # UMA LINHA SÓ: o markdown do Streamlit fecha o bloco HTML em linha vazia
+    # e parte tag quebrada em duas linhas num parágrafo.
+    ok("alerta: o HTML sai numa linha só, como o markdown do Streamlit exige",
+       "\n" not in _h_v)
+
+    # ── O CARTÃO DE INDICADOR ────────────────────────────────────────────────
+    # O NOME, PRIMEIRO: isto nasceu `_cartao`, e `_cartao` já existia em
+    # `headcount.py:704` e em `lembretes.py:490`, com assinatura diferente em
+    # cada um — e os dois importam este módulo. Três respostas para o mesmo
+    # nome é a Forma 5 esperando acontecer; o `checar_impacto` reprovou e
+    # estava certo. Renomeado, e a guarda abaixo é a que faltava.
+    _rec_ct = []
+
+    class _StCart:
+        def markdown(self, t, **k):
+            _rec_ct.append(str(t))
+
+        def caption(self, t, **k):
+            _rec_ct.append(str(t))
+
+        def expander(self, t, **k):
+            _rec_ct.append(str(t))
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    _st_antes = globals()["st"]
+    globals()["st"] = _StCart()
+    try:
+        _cartao_de_indicador("ociosidade (14%, máx 10%)", False,
+                             acao="baixar 4 pontos percentuais")
+        _ct_bad = " ".join(_rec_ct)
+        _rec_ct.clear()
+        _cartao_de_indicador("tempo médio de execução", None)
+        _ct_off = " ".join(_rec_ct)
+        _rec_ct.clear()
+        _cartao_de_indicador("pontualidade", True)
+        _ct_ok = " ".join(_rec_ct)
+        _rec_ct.clear()
+        _cartao_de_indicador("ociosidade (14%, máx 10%)", False,
+                             seta="Ver o que gerou a ociosidade")
+        _ct_seta = " ".join(_rec_ct)
+        _rec_ct.clear()
+        _cartao_de_indicador("porteiro — advertências", True, seta="sem registro",
+                             seta_vazia=True)
+        _ct_vazia = " ".join(_rec_ct)
+    finally:
+        globals()["st"] = _st_antes
+        _rec_ct.clear()
+    # O CRITÉRIO QUE NÃO DÁ PARA MEDIR APARECE MESMO ASSIM. Era a reclamação da
+    # equipe: o critério sumia da tela e ninguém sabia que ele existia. Guarda
+    # de CONTEÚDO (Forma 6) — "não explodiu" não veria o cartão faltando.
+    ok("cartão: `ok=None` continua na tela, cinza, e sem PARA BATER",
+       "tempo médio de execução" in _ct_off and "⚪" in _ct_off
+       and "#8a8a8a" in _ct_off and "PARA BATER" not in _ct_off)
+    ok("cartão: `ok=False` sai vermelho e com a ação escrita",
+       "❌" in _ct_bad and "#E34948" in _ct_bad
+       and "PARA BATER" in _ct_bad and "baixar 4 pontos percentuais" in _ct_bad)
+    ok("cartão: `ok=True` sai verde e com a barra cheia",
+       "✅" in _ct_ok and "#1BAF7A" in _ct_ok and "width:100%" in _ct_ok)
+    # UMA LINHA SÓ: linha vazia fecha o bloco HTML no markdown do Streamlit, e
+    # tag partida em duas linhas vira parágrafo.
+    ok("cartão: o HTML sai numa linha só, como o markdown do Streamlit exige",
+       all("\n" not in _x for _x in (_ct_bad, _ct_off, _ct_ok)))
+    # A SETA ABRE, OU DIZ POR QUE NÃO ABRE — e as duas saídas são diferentes.
+    ok("cartão: a seta vira expander, e `seta_vazia` vira legenda sem expander",
+       "▸ Ver o que gerou a ociosidade" in _ct_seta
+       and "ainda não está exposto" in _ct_seta
+       and "▸ sem registro" in _ct_vazia
+       and "ainda não está exposto" not in _ct_vazia)
+    # A CADEIA REAL (Forma 7): não basta chamar o cartão com rótulos que eu
+    # escrevi aqui. Todo critério que a APURAÇÃO devolveu para o exemplo tem de
+    # ter virado cartão na tela desenhada por `pagina`.
+    ok("cartão: todo critério da apuração virou cartão na tela (cadeia real)",
+       bool(_ex9.get("crit_n")) and bool(_ex9.get("crit_x"))
+       and all(_rot in _txt_demo for _rot, _o in _ex9["crit_n"])
+       and all(_rot in _txt_demo for _rot, _o in _ex9["crit_x"]))
+
+    # ── OS DOIS NÍVEIS, EM QUADRADOS SEPARADOS ───────────────────────────────
+    _fonte_ind = _insp_md.getsource(_aba_individual)
+    _fonte_col = _insp_md.getsource(_aba_coletivo)
+    ok("MAXX: a sub-aba individual desenha DOIS quadros, normal e MAXX",
+       _fonte_ind.count("_quadro_de_meta(") == 2
+       and "NOME_IND_MAXX" in _fonte_ind and "crit_x" in _fonte_ind)
+    ok("MAXX: a sub-aba coletiva desenha DOIS quadros, normal e MAXX",
+       _fonte_col.count("_quadro_de_meta(") == 2
+       and "NOME_COL_MAXX" in _fonte_col and "_bloco(True)" in _fonte_col)
+    # O NOME VEM DE QUEM É DONO DELE. Escrever "meta MAXX" à mão aqui daria um
+    # quinto nome para a mesma coisa — a Forma 5 em texto.
+    ok("MAXX: os nomes saem de explicacao_metas, não são escritos na tela",
+       all(_t in _fonte_ind + _fonte_col
+           for _t in ("NOME_IND", "NOME_IND_MAXX", "NOME_COL", "NOME_COL_MAXX"))
+       and _exg.NOME_IND_MAXX == "meta individual MAXX")
+    # A MAXX SUBSTITUI, NÃO SOMA — é a dúvida que a equipe tem, e ela precisa
+    # estar escrita na tela, não só no código.
+    ok("MAXX: a tela diz que ela TOMA O LUGAR da normal, e não soma",
+       "TOMA O LUGAR" in _fonte_ind and "TOMA O LUGAR" in _fonte_col
+       and "substitui" in _insp_md.getsource(_como_funciona_individual))
+
+    # ── A VISÃO GERAL É RESUMO E AVISO, SEM GRÁFICO ──────────────────────────
+    _fonte_vg = _insp_md.getsource(_visao_geral)
+    ok("Visão Geral: nenhum gráfico — quem quer gráfico abre a sub-aba do assunto",
+       "_graficos_" not in _fonte_vg and "_chart_" not in _fonte_vg)
+    ok("Visão Geral: resume as DUAS metas e manda para o chat",
+       "Meta individual" in _fonte_vg and "Meta coletiva" in _fonte_vg
+       and "chat ao lado" in _fonte_vg)
+    ok("Visão Geral: a frase do dono, para quem está dentro da meta",
+       "continue assim e baterá ela" in _insp_md.getsource(_resumo_de_meta)
+       and "está abaixo da meta!!!" in _insp_md.getsource(_resumo_de_meta))
+    # O HOLERITE MUDOU DE CASA: sai da Visão Geral e vira sub-aba.
+    ok("Holerite: mora na sub-aba própria, com o mês em dinheiro junto",
+       "_meu_holerite(u, agora, res)" in _insp_md.getsource(_aba_holerite)
+       and "_meu_mes_em_dinheiro(res)" in _insp_md.getsource(_aba_holerite)
+       and "_meu_holerite" not in _fonte_vg)
+    # OS GRÁFICOS NÃO SÃO NOVOS: saem da Análise de Metas, com o MESMO `dados`.
+    ok("gráficos: todos vêm de analise_metas, nenhum desenhado aqui",
+       all(_c in _insp_md.getsource(_graficos_individuais)
+           for _c in ("_am._chart_ind_pts", "_am._chart_linha_do_tempo"))
+       and all(_c in _insp_md.getsource(_graficos_coletivos)
+               for _c in ("_am._chart_pontuacao_meta", "_am._chart_linha_do_tempo")))
+    # E O `dados` CHEGA POR ARGUMENTO, de dentro do resumo já apurado: ler o
+    # board de novo custaria uma ida ao Trello a cada clique de sub-aba.
+    ok("gráficos: o `dados` vem do resumo, sem segunda leitura do board",
+       "_buscar_board" not in _insp_md.getsource(_graficos_individuais)
+       and "_buscar_board" not in _insp_md.getsource(_graficos_coletivos)
+       and '_r["dados"] = dados' in _insp_md.getsource(resumo_do_mes))
+    # O EXEMPLO SAI DO PRODUTOR REAL (Forma 7): `crit_n` era escrito à mão.
+    ok("demonstração: os critérios saem de `apuracao_bonus`, não da minha cabeça",
+       "apuracao_bonus(" in _insp_md.getsource(exemplo)
+       and any(_r.startswith("pontuação (") for _r, _o in _ex9["crit_n"])
+       and len(_ex9["crit_x"]) == len(_ex9["crit_n"]))
+
     print("\nfalhas:", falhas)
     raise SystemExit(1 if falhas else 0)
