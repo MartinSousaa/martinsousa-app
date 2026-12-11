@@ -5260,6 +5260,85 @@ MUTACOES = [
         None,
         ["python3", "checar_tela.py"],
     ),
+    # ── A TELA DESEMPENHO, COM AS QUATRO SUB-ABAS (dono, 10/12) ─────────────
+    (
+        'o dia de assinar volta a ser o 29 cru, caindo em domingo (10/12)',
+        "meu_desempenho.py",
+        [('    while not _pc.eh_dia_util(d):\n        d -= timedelta(days=1)\n'
+          '    return d\n\n\ndef vespera_de_assinar',
+          '    return d\n\n\ndef vespera_de_assinar')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'a vespera do holerite volta a ser limite-1, podendo cair no sabado (10/12)',
+        "meu_desempenho.py",
+        [('    d = dia_de_assinar(ano, mes) - timedelta(days=1)\n'
+          '    while not _pc.eh_dia_util(d):\n        d -= timedelta(days=1)\n    return d',
+          '    d = dia_de_assinar(ano, mes) - timedelta(days=1)\n    return d')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'o alerta do holerite volta a cobrar quem ja assinou (10/12)',
+        "meu_desempenho.py",
+        [('    if ja_assinou:\n        return None\n',
+          '    if False:\n        return None\n')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'a meta MAXX some do painel individual do colaborador (10/12)',
+        "meu_desempenho.py",
+        [('    _quadro_de_meta(\n        "\u2b50 " + _expl.NOME_IND_MAXX.upper()',
+          '    (lambda *a, **k: None)(\n        "\u2b50 " + _expl.NOME_IND_MAXX.upper()')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'a meta MAXX some do painel coletivo do colaborador (10/12)',
+        "meu_desempenho.py",
+        [('    _quadro_de_meta(\n        "\u2b50 " + _expl.NOME_COL_MAXX.upper()',
+          '    (lambda *a, **k: None)(\n        "\u2b50 " + _expl.NOME_COL_MAXX.upper()')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'o exemplo volta a inventar os criterios a mao, e nao a apurar (10/12)',
+        "meu_desempenho.py",
+        [('    bonus = _am_ex.apuracao_bonus(dados, [u], pont=_pont_ex, ocio=_ocio_ex,\n'
+          '                                  tem_ponto=True, medias_exec={u: 100.0})',
+          "    bonus = {u: {'col': True, 'maxx': False, 'ind': False, 'ind_maxx': False,\n"
+          "                 'pct_time': 12.0, 'pct_seu': 0.0,\n"
+          "                 'crit_n': [('pontualidade', True)], 'crit_x': [],\n"
+          "                 'el': {'entra_col': True, 'motivos_col': [], 'entra_maxx': False},\n"
+          "                 'sit_pen': {'bateu_col': True}}}")],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'o critério que não dá para medir volta a parecer reprovado (10/12)',
+        "meu_desempenho.py",
+        [('    else:\n        marca, cor, cls = "\u26aa", "#8a8a8a", "off"\n',
+          '    else:\n        marca, cor, cls = "\u274c", "#E34948", "bad"\n')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'o cartão do indicador perde a linha PARA BATER (10/12)',
+        "meu_desempenho.py",
+        [("    if acao:\n        corpo += ('<div style=\"margin-top:6px;",
+          "    if False:\n        corpo += ('<div style=\"margin-top:6px;")],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        'a seta sem registro volta a abrir expander vazio (10/12)',
+        "meu_desempenho.py",
+        [('    if seta and not seta_vazia:\n', '    if seta:\n')],
+        None,
+        ["python3", "meu_desempenho.py"],
+    ),
     (
         'a busca da triagem volta a ler o nome como padrao: "+" nao acha (30/10)',
         "triagem.py",
