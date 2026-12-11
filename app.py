@@ -2071,7 +2071,7 @@ def _render_abas_operacao(usuario_logado):
     duas barras: `meu_desempenho.aparece_para`.
     """
     import meu_desempenho as _md_nav
-    _meu = ({"🏠 Meu desempenho": lambda: _abrir('meu_desempenho', 'pagina', usuario_logado)}
+    _meu = ({"🏠 Desempenho": lambda: _abrir('meu_desempenho', 'pagina', usuario_logado)}
             if _md_nav.aparece_para(usuario_logado) else {})
     _navegar({
         **_meu,
@@ -2314,7 +2314,7 @@ else:
         # A PRIMEIRA TELA DE QUEM ENTRA (dono, 24/10): o mês da pessoa, o que
         # puxa a meta dela para baixo e o ponto pendente. Primeira da barra,
         # e por isso a que abre.
-        "🏠 Meu desempenho":       lambda: _abrir('meu_desempenho', 'pagina', usuario_logado),
+        "🏠 Desempenho":           lambda: _abrir('meu_desempenho', 'pagina', usuario_logado),
         # CONSULTA ANTES DE ESPELHAR (dono, 26/11): o anúncio fez parte da
         # exclusão em massa? Nas DUAS barras, antes da Viabilidade.
         "🔎 Consulta de anúncio":  lambda: _abrir('consulta_anuncio', 'pagina', usuario_logado),
