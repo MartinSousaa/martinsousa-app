@@ -5857,8 +5857,7 @@ MUTACOES = [
     (
         "o concluido sem pontuacao volta a sair do laco sem ser contado",
         "placar_core.py",
-        '                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl,\n'
-        '                                               "membros": list(us)})\n',
+        '                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl,\n                                               "membros": list(us)})\n',
         "                pass\n",
         ["python3", "placar_core.py"],
     ),
