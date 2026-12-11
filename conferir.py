@@ -87,13 +87,42 @@ def pede_autoteste(nome):
     return False
 
 
-def _roda(cmd, limite=900):
+def _roda(cmd, limite=900, amb=None):
     try:
         p = subprocess.run(cmd, cwd=RAIZ, capture_output=True, text=True,
-                           timeout=limite)
+                           timeout=limite, env=amb)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired:
         return 1, f"TEMPO LIMITE ({limite}s)"
+
+
+# EM PARALELO, CADA UM COM O SEU TEMP (dono, 11/12: "reduzir o tempo sem
+# perder a precisão"). Os mesmos comandos, com os mesmos tetos, e o
+# resultado impresso na MESMA ordem de antes — só não esperam mais um pelo
+# outro. O TMPDIR próprio é porque `checar_ordem`, `inter_auto` e
+# `presenca` gravam em caminho fixo do temp: dois deles ao mesmo tempo ali
+# se atropelariam, e conferência que depende de quem chegou primeiro não
+# mede nada.
+TRABALHOS_EM_PARALELO = max(1, min(4, os.cpu_count() or 1))
+
+
+def rodar_todos(trabalhos, n=None):
+    """[(cmd, limite)] -> [(codigo, saida)], na MESMA ordem da entrada."""
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor
+    import tempfile as _tf
+    base = _tf.mkdtemp(prefix="conferir_")
+
+    def _um(i_trab):
+        i, (cmd, limite) = i_trab
+        tmp = os.path.join(base, str(i))
+        os.makedirs(tmp, exist_ok=True)
+        return _roda(cmd, limite, dict(os.environ, TMPDIR=tmp))
+    try:
+        with ThreadPoolExecutor(n or TRABALHOS_EM_PARALELO) as ex:
+            return list(ex.map(_um, enumerate(trabalhos)))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def _reprovou(codigo, saida):
@@ -283,7 +312,50 @@ def main():
     # Todo o resto (os outros verificadores e os auto-testes) roda de novo.
     _mut_ja = (not rapido and "--completo" not in sys.argv
                and mutacao_ja_verde())
-    for v in verificadores():
+    # A MUTACAO SAI PRIMEIRO E RODA AO LADO DO RESTO: ela trabalha em
+    # copias do repositorio, entao nao disputa arquivo com ninguem.
+    import threading
+    _vs = verificadores()
+    _mut = {}
+    _rodar_mut = ("checar_mutacao.py" in _vs and not rapido and not _mut_ja)
+
+    def _mutacao():
+        # 84 mutacoes, e sete delas rodam `checar_prompts` (~100s cada).
+        # Teto apertado aqui NAO e conferencia mais rapida: e um KILL no
+        # meio, e o KILL foi o que deixou o repositorio mutado em 30/09.
+        # 08/12: com 645 entradas ele passou de 7200s. O teto acompanha o
+        # tamanho, e o custo de cada entrada nova é dele.
+        _mut["r"] = _roda([sys.executable, "checar_mutacao.py"], limite=10800)
+        _c2, _s2 = _roda([sys.executable, "checar_mutacao.py", "--socorro"],
+                         limite=120)
+        _mut["socorro"] = _s2
+    _t_mut = threading.Thread(target=_mutacao)
+    if _rodar_mut:
+        _t_mut.start()
+
+    _outros = [v for v in _vs if v != "checar_mutacao.py"]
+    mods = modulos_com_autoteste()
+    trabalhos = []
+    for v in _outros:
+        cmd = [sys.executable, v]
+        if v == "checar_ordem.py":
+            cmd += [n for n in sorted(os.listdir(RAIZ)) if n.endswith(".py")]
+        trabalhos.append((cmd, 900))
+    for m in mods:
+        # A FLAG QUANDO O MÓDULO PEDE. Sem isto, `analise_do_mes.py` ia ao
+        # Trello de verdade e reprovava por falta de credencial — um módulo
+        # são derrubando o protocolo inteiro.
+        _cmd = [sys.executable, m]
+        if pede_autoteste(m):
+            _cmd.append("--autoteste")
+        trabalhos.append((_cmd, 300))
+    resultados = rodar_todos(trabalhos)
+    if _rodar_mut:
+        _t_mut.join()
+    res_v = dict(zip(_outros, resultados[:len(_outros)]))
+    res_m = resultados[len(_outros):]
+
+    for v in _vs:
         if rapido and v == "checar_mutacao.py":
             print(f"  pulado  {v} (--rapido)")
             continue
@@ -291,28 +363,12 @@ def main():
             print(f"  ok     {v:22} já verde NESTE código na passada "
                   "anterior — não repete (--completo força)")
             continue
-        cmd = [sys.executable, v]
-        if v == "checar_ordem.py":
-            cmd += [n for n in sorted(os.listdir(RAIZ)) if n.endswith(".py")]
-        # O SETIMO DEMORA MAIS QUE OS OUTROS, E MATA-LO E PERIGOSO.
-        #
-        # 30/09: com 69 mutacoes ele passou de 900s, levou SIGKILL no meio
-        # e deixou `imagem.py` MUTADO no disco — SIGKILL nao roda `finally`.
-        # O passo 2 entao mediu o arquivo mutado e acusou quatro falhas que
-        # nao existiam. Ele ganha um teto proprio, e depois dele o socorro
-        # roda de qualquer jeito: se sobrou arquivo mutado, volta aqui.
-        # 84 mutacoes, e sete delas rodam `checar_prompts` (~100s cada).
-        # Teto apertado aqui NAO e conferencia mais rapida: e um KILL no
-        # meio, e o KILL foi o que deixou o repositorio mutado em 30/09.
-        # 08/12: com 645 entradas ele passou de 7200s (cada entrada roda o
-        # comando dela; nenhuma travou — as de placar_core levam 10s cada).
-        # O teto acompanha o tamanho, e o custo de cada entrada nova é dele.
-        _teto = 10800 if v == "checar_mutacao.py" else 900
-        cod, saida = _roda(cmd, limite=_teto)
         if v == "checar_mutacao.py":
-            _c2, _s2 = _roda([sys.executable, v, "--socorro"], limite=120)
-            if "nada a restaurar" not in _s2:
-                print(f"  AVISO  {_s2.strip()[:100]}")
+            cod, saida = _mut["r"]
+            if "nada a restaurar" not in _mut.get("socorro", ""):
+                print(f"  AVISO  {_mut.get('socorro', '').strip()[:100]}")
+        else:
+            cod, saida = res_v[v]
         ruim = _reprovou(cod, saida)
         ultima = [l for l in saida.strip().split("\n") if l.strip()]
         print(f"  {'FALHA' if ruim else 'ok   '}  {v:22} "
@@ -327,16 +383,8 @@ def main():
     print("═" * 62)
     print("PASSO 2 — OS AUTO-TESTES DE CADA MÓDULO")
     print("═" * 62)
-    mods = modulos_com_autoteste()
     ruins = []
-    for m in mods:
-        # A FLAG QUANDO O MÓDULO PEDE. Sem isto, `analise_do_mes.py` ia ao
-        # Trello de verdade e reprovava por falta de credencial — um módulo
-        # são derrubando o protocolo inteiro.
-        _cmd = [sys.executable, m]
-        if pede_autoteste(m):
-            _cmd.append("--autoteste")
-        cod, saida = _roda(_cmd, limite=300)
+    for m, (cod, saida) in zip(mods, res_m):
         if _reprovou(cod, saida):
             ruins.append(m)
             print(f"  FALHA  {m}")
@@ -478,6 +526,19 @@ if __name__ == "__main__":
            "analise_do_mes.py" not in NAO_SAO_AUTOTESTE)
         # Reprova por CÓDIGO ou por FALHA impressa: os verificadores desta
         # base não concordam, e exigir um só deixaria metade passar.
+        # EM PARALELO (11/12): cada resultado volta no lugar do SEU comando
+        # — o lento primeiro na lista continua primeiro — e cada um com o
+        # seu temp. Os comandos são processos de verdade, não um duplo.
+        _py = sys.executable
+        _lento = "import time,tempfile; time.sleep(0.6); print('A', tempfile.gettempdir())"
+        _rapido = "import tempfile; print('B', tempfile.gettempdir())"
+        _r = rodar_todos([([_py, "-c", _lento], 30), ([_py, "-c", _rapido], 30),
+                          ([_py, "-c", "import sys; sys.exit(3)"], 30)], n=3)
+        _sa = [x[1].split() for x in _r]
+        ok("em paralelo, cada resultado volta no lugar do seu comando",
+           _sa[0][:1] == ["A"] and _sa[1][:1] == ["B"] and _r[2][0] == 3)
+        ok("e cada comando tem o seu próprio temp",
+           len(_sa[0]) > 1 and len(_sa[1]) > 1 and _sa[0][1] != _sa[1][1])
         ok("reprova quem sai com código != 0", _reprovou(1, ""))
         ok("e quem imprime a palavra de falha saindo com zero", _reprovou(0, "FALHA x"))
         ok("e não reprova o verde", not _reprovou(0, "ok tudo certo"))
