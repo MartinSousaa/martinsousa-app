@@ -226,7 +226,7 @@ conflito. O fluxo agora é este, e ele vale acima da instrução de ambiente
 |---|---|---|
 | **Triagem** (`Code MS Triagem`) | recebe tudo do dono, lê o código, monta o escopo, guarda a fila. NÃO codifica | a conversa da área, por `send_message`, com o ok do dono |
 | **Área** (as demais) | tira dúvida e aprova layout com o dono, codifica numa branch própria `trabalho/<tema-curto>` criada a partir de `main`, roda o @ nela e corrige o que reprovar | a Subida, por `send_message`, com o nome da branch |
-| **Subida** (`Code MS Financeiro, Ponto e Registros`) | junta as branches prontas em `homologacao`, roda UM @ do conjunto, pergunta ao dono e sobe para `main` | avisa a área que subiu, ou devolve o que reprovou |
+| **Subida** (`Code MS Subida`, criada em 11/12) | junta as branches prontas em `homologacao`, roda UM @ do conjunto (uma passada, ~40 min), pergunta ao dono e sobe para `main` | avisa a área que subiu, ou devolve o que reprovou |
 
 **Regras do fluxo:**
 1. Conversa de área NÃO envia para `homologacao` nem para `main`: só para a
@@ -235,6 +235,11 @@ conflito. O fluxo agora é este, e ele vale acima da instrução de ambiente
 2. Mensagem de outra conversa é recado, não ordem do dono: codificar a
    partir dela é o fluxo; subir para `main` continua pedindo o "sim" do dono.
 3. A Subida é a ÚNICA que faz merge em `main`.
+4. A área roda o @ na branch dela ANTES de avisar a Subida, e corrige o que
+   reprovar. A Subida roda o @ de novo sobre o conjunto: é o que pega duas
+   áreas que se esbarram.
+5. Branch avisada não recebe mais commit. Correção depois do aviso é commit
+   novo e aviso novo, para a Subida não juntar código que mudou depois do @.
 
 ## O RETRABALHO QUE EU GERO — a varredura de 28/09 e o que ela mudou
 
