@@ -312,8 +312,10 @@ def main():
     # Todo o resto (os outros verificadores e os auto-testes) roda de novo.
     _mut_ja = (not rapido and "--completo" not in sys.argv
                and mutacao_ja_verde())
-    # A MUTACAO SAI PRIMEIRO E RODA AO LADO DO RESTO: ela trabalha em
-    # copias do repositorio, entao nao disputa arquivo com ninguem.
+    # A MUTACAO RODA PRIMEIRO E SOZINHA (11/12). Ela ja ocupa os 4 nucleos
+    # com as 4 copias; rodar o resto ao lado dobrou a carga, e o navegador
+    # de uma copia perdeu o prazo do foco sem defeito nenhum. Uma reprovacao
+    # falsa custa uma passada inteira — mais que os 4 min economizados.
     import threading
     _vs = verificadores()
     _mut = {}
@@ -332,6 +334,7 @@ def main():
     _t_mut = threading.Thread(target=_mutacao)
     if _rodar_mut:
         _t_mut.start()
+        _t_mut.join()
 
     _outros = [v for v in _vs if v != "checar_mutacao.py"]
     mods = modulos_com_autoteste()

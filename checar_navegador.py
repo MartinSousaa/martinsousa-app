@@ -152,6 +152,20 @@ if aba == "Estoque":
 '''
 
 
+def _ate(pg, js, ms):
+    """A condicao JA vale? Se nao, espera por ela ate `ms`. Booleano.
+
+    Complemento da espera fixa, nunca substituto: a espera de antes continua
+    ali, e isto so da tolerancia a maquina carregada."""
+    try:
+        if pg.evaluate(js):
+            return True
+        pg.wait_for_function(js, timeout=ms)
+        return True
+    except Exception:
+        return False
+
+
 def _porta_livre():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -270,20 +284,20 @@ def main():
             # cursor na QUANTIDADE, o leitor escreveria o código dentro dela
             # (6 → 64006381333931) e o Enter confirmaria a entrada.
             pg.get_by_text("Estoque", exact=True).click()
+            pg.wait_for_timeout(3000)
             _sal = lambda: _re.search(r"SALDO=([^\n]*)", pg.inner_text("body")).group(1)
-            # Espera o FOCO chegar (até 15 s), e não um tempo fixo: com a
-            # conferência em paralelo (11/12) a tela leva mais de 3 s para
-            # desenhar, e a leitura cedo dava foco=False com a ficha abrindo.
-            try:
-                pg.wait_for_function("document.activeElement === document.querySelector('.st-key-est_bipe input')",
-                                     timeout=15000)
-                _barra_foco = True
-            except Exception:
-                _barra_foco = False
+            # OS 3 s DE ANTES E MAIS UMA TOLERANCIA (11/12): com a mutacao
+            # rodando em 4 copias, o foco chegou depois dos 3 s e a
+            # pre-conferencia acusou o navegador sem defeito nenhum. Quem
+            # passava continua passando no MESMO instante; quem demora ganha
+            # ate 12 s, e o defeito de verdade (o foco nunca chega) segue
+            # vermelho.
+            _js_foco = "document.activeElement === document.querySelector('.st-key-est_bipe input')"
+            _barra_foco = _ate(pg, _js_foco, 12000)
             pg.keyboard.type("7891234567895", delay=8)
             pg.keyboard.press("Enter")
             pg.wait_for_timeout(2500)
-            _ficha = "CONFIRMAR ENTRADA" in pg.inner_text("body")
+            _ficha = _ate(pg, "document.body.innerText.includes('CONFIRMAR ENTRADA')", 12000)
             ok = _barra_foco and _ficha
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"estoque: o cursor nasce na barra e o bipe abre a ficha "
