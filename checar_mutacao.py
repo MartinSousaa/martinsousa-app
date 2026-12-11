@@ -6381,8 +6381,12 @@ def _conferir_as_mutacoes(falhas, fatia=None):
             # que chama este arquivo so repete as linhas que COMECAM com
             # FALHA — as de cima sumiam, e a segunda reprovacao seguida
             # chegou sem causa outra vez.
-            _arq_f = os.path.join(tempfile.gettempdir(),
-                                  "checar_mutacao_prechecagem.txt")
+            # NOME UNICO (11/12): com nome fixo, a proxima falha — ou o
+            # `main` aninhado do auto-teste — sobrescrevia este arquivo, e a
+            # causa da primeira reprovacao sumiu antes de ser lida.
+            _fd, _arq_f = tempfile.mkstemp(
+                prefix="checar_mutacao_prechecagem_", suffix=".txt")
+            os.close(_fd)
             with open(_arq_f, "w", encoding="utf-8") as _fh:
                 _fh.write(f"$ {' '.join(cmd)}  (codigo {codigo})\n{saida}")
             print(f"FALHA  saida inteira em {_arq_f}")

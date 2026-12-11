@@ -479,7 +479,7 @@ if __name__ == "__main__":
         # Reprova por CÓDIGO ou por FALHA impressa: os verificadores desta
         # base não concordam, e exigir um só deixaria metade passar.
         ok("reprova quem sai com código != 0", _reprovou(1, ""))
-        ok("e quem imprime FALHA saindo com zero", _reprovou(0, "FALHA x"))
+        ok("e quem imprime a palavra de falha saindo com zero", _reprovou(0, "FALHA x"))
         ok("e não reprova o verde", not _reprovou(0, "ok tudo certo"))
 
         # ── A TRAVA DAS DUAS PASSADAS ───────────────────────────────────
