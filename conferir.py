@@ -172,7 +172,11 @@ def modulos_com_autoteste():
 #
 # O arquivo do contador não é versionado de propósito: ele é do container, e
 # commitá-lo faria a trava viajar resolvida para a máquina de outra pessoa.
-PASSADAS_PARA_SUBIR = 2
+# UMA PASSADA (dono, 11/12): "não deve ter 2 passadas, tem que ter uma bem
+# feita, minuciosa e assertiva". A 2ª rodava o MESMO código e não achava nada
+# novo; o que ela protegia — editar depois de medir — é a DIGITAL que
+# protege: qualquer edição zera a contagem e exige uma passada inteira nova.
+PASSADAS_PARA_SUBIR = 1
 ARQ_PASSADAS = os.path.join(RAIZ, ".conferido.json")
 
 
@@ -476,8 +480,8 @@ def main():
         print(f"⛔ NÃO SUBIR: faltam {PASSADAS_PARA_SUBIR - _n_passada} "
               f"passada(s). Rode de novo, SEM alterar o código.")
     else:
-        print(f"✅ As {PASSADAS_PARA_SUBIR} passadas aconteceram sobre ESTE "
-              f"código, sem alteração entre elas. Liberado para commit.")
+        print("✅ Passada inteira e verde sobre ESTE código exato. "
+              "Liberado — editou qualquer arquivo, roda de novo.")
     return 0
 
 
@@ -565,15 +569,15 @@ if __name__ == "__main__":
             # A MUTACAO SO SE PULA SOBRE O CODIGO QUE ELA MEDIU (11/12).
             ok("sem passada, a mutação não está dada como verde",
                not mutacao_ja_verde())
-            ok("uma passada ainda não libera",
-               _registrar_passada() == 1 and not pode_subir()[0])
+            ok("uma passada inteira e verde libera",
+               _registrar_passada() == 1 and pode_subir()[0])
             ok("depois da 1ª passada inteira, a 2ª pode pular a mutação",
                mutacao_ja_verde())
             _dig["v"] = "AAA-editado"
             ok("editou o código: a mutação volta a rodar inteira",
                not mutacao_ja_verde())
             _dig["v"] = "AAA"
-            ok("a segunda, sobre o MESMO código, libera",
+            ok("rodar de novo o MESMO código continua liberado",
                _registrar_passada() == 2 and pode_subir()[0])
             # A CORRIDA RAPIDA NAO CONTA, e nao pode ZERAR o que ja houve:
             # o `checar_mutacao` roda `conferir.py --rapido` com o repositorio
@@ -587,8 +591,8 @@ if __name__ == "__main__":
             _dig["v"] = "BBB"
             ok("mexer no código zera a contagem", passadas_do_codigo_atual() == 0)
             ok("e volta a travar", not pode_subir()[0])
-            ok("a correção da correção precisa das duas de novo",
-               _registrar_passada() == 1 and not pode_subir()[0])
+            ok("a correção da correção precisa de uma passada NOVA",
+               _registrar_passada() == 1 and pode_subir()[0])
             # Reprovação apaga o que já havia: as passadas eram de outro código.
             _registrar_passada()
             _esquecer_passadas()
@@ -604,7 +608,7 @@ if __name__ == "__main__":
             # terminavam em "1ª passada", e a trava nunca liberava.
             _dig["v"] = "AAA"
             _registrar_passada(); _registrar_passada()
-            ok("duas passadas sobre o código bom", pode_subir()[0])
+            ok("passadas sobre o código bom liberam", pode_subir()[0])
             _dig["v"] = "MUTADO"
             _esquecer_passadas()          # o filho reprovando, com o código mutado
             _dig["v"] = "AAA"

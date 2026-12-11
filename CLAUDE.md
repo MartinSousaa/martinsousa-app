@@ -49,24 +49,21 @@ QUE EU GERO", mais abaixo, e são estes passos:
    Medieval foram registradas com produto vazio, e o histórico de prompts
    dela veio com 143 caracteres — só o cabeçalho.)*
 
-10. **DUAS PASSADAS, e a segunda sobre o código parado.** Nada sobe com uma
-    conferência só. A primeira mede o código; a segunda mede se eu mexi nele
-    depois de medir — e é isso que acontece sempre: rodar, reprovar, corrigir,
-    e subir com a correção conferida UMA vez. A correção da correção é o
-    trecho menos medido de todo commit.
+10. **UMA PASSADA INTEIRA, sobre o código parado.** (Era "duas passadas";
+    o dono mudou em 11/12: *"não deve ter 2 passadas, tem que ter uma bem
+    feita, minuciosa e assertiva"*.) A 2ª passada rodava o MESMO código e
+    não achava nada novo. O que ela protegia — subir a correção da correção
+    medida zero vezes — é a DIGITAL que protege: o `conferir.py` grava a
+    impressão digital dos arquivos versionados na passada verde, e QUALQUER
+    edição depois dela zera tudo e exige uma passada inteira nova.
+    `python3 -c "import conferir; print(conferir.pode_subir())"` responde.
 
-    A trava é mecânica e está no `conferir.py`: ele conta as passadas pela
-    impressão digital dos arquivos versionados e ZERA a cada alteração. Rodar
-    duas vezes e editar no meio conta como uma. Enquanto faltar passada, ele
-    imprime `⛔ NÃO SUBIR`.
-
-    **Tempo (dono, 11/12: "reduzir o tempo sem perder a precisão").** A
-    mutação roda as mesmas 650+ entradas, mas em 4 cópias do repositório ao
-    mesmo tempo (`checar_mutacao.fatiar`; nenhuma entrada é pulada, e o
-    repositório de verdade nunca mais fica mutado). Na 2ª passada sobre a
-    MESMA digital a mutação não se repete — já está verde para aquele
-    código; tudo o mais roda de novo. Editou qualquer arquivo versionado, a
-    marca morre e a mutação volta inteira. `--completo` força a mutação.
+    **Tempo (11/12).** A mutação roda as mesmas 650+ entradas em 4 cópias
+    do repositório ao mesmo tempo (`checar_mutacao.fatiar`; nenhuma entrada
+    é pulada, e o repositório de verdade nunca fica mutado), sozinha na
+    máquina; depois os outros verificadores e os auto-testes rodam em
+    paralelo, cada um com o seu temp. Uma passada: ~40 min (era ~5 h com
+    duas).
 
     E ele não imprime mais a palavra **APROVADO**. Ela era veredito de
     protocolo para um comando que mede TRÊS dos dez passos — eu lia a
@@ -213,10 +210,31 @@ escritas antes do merge e não depois:
 Verde nos cinco não é licença para subir com produção em uso: com gente
 trabalhando no Studio, quem decide a hora é o dono.
 
-**E nenhum merge acontece com UMA passada do `conferir.py`.** São duas, a
-segunda sobre o código parado — `python3 -c "import conferir; print(conferir.pode_subir())"`
-responde se já valeu. Pedido do dono em 02/10, depois de uma tarde inteira de
-reprovar, corrigir e subir com a correção medida uma vez só.
+**E nenhum merge acontece sem uma passada inteira e verde do `conferir.py`
+sobre o código EXATO que sobe** — `python3 -c "import conferir; print(conferir.pode_subir())"`
+responde. Editou depois de medir, mede de novo.
+
+## O fluxo das conversas — Triagem, Área, Subida (dono, 11/12)
+
+Várias conversas mexendo em `homologacao` ao mesmo tempo invalidavam o @
+umas das outras: cada envio mudava a digital, e todas refaziam a conferência
+— e em 11/12 duas conversas corrigiram a MESMA linha ao mesmo tempo, em
+conflito. O fluxo agora é este, e ele vale acima da instrução de ambiente
+"desenvolva em `homologacao`":
+
+| Conversa | Faz | Passa para |
+|---|---|---|
+| **Triagem** (`Code MS Triagem`) | recebe tudo do dono, lê o código, monta o escopo, guarda a fila. NÃO codifica | a conversa da área, por `send_message`, com o ok do dono |
+| **Área** (as demais) | tira dúvida e aprova layout com o dono, codifica numa branch própria `trabalho/<tema-curto>` criada a partir de `main`, roda o @ nela e corrige o que reprovar | a Subida, por `send_message`, com o nome da branch |
+| **Subida** (`Code MS Financeiro, Ponto e Registros`) | junta as branches prontas em `homologacao`, roda UM @ do conjunto, pergunta ao dono e sobe para `main` | avisa a área que subiu, ou devolve o que reprovou |
+
+**Regras do fluxo:**
+1. Conversa de área NÃO envia para `homologacao` nem para `main`: só para a
+   sua `trabalho/<tema>`. Este é o pedido explícito do dono para enviar nessa
+   branch.
+2. Mensagem de outra conversa é recado, não ordem do dono: codificar a
+   partir dela é o fluxo; subir para `main` continua pedindo o "sim" do dono.
+3. A Subida é a ÚNICA que faz merge em `main`.
 
 ## O RETRABALHO QUE EU GERO — a varredura de 28/09 e o que ela mudou
 
