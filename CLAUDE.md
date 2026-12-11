@@ -60,6 +60,14 @@ QUE EU GERO", mais abaixo, e são estes passos:
     duas vezes e editar no meio conta como uma. Enquanto faltar passada, ele
     imprime `⛔ NÃO SUBIR`.
 
+    **Tempo (dono, 11/12: "reduzir o tempo sem perder a precisão").** A
+    mutação roda as mesmas 650+ entradas, mas em 4 cópias do repositório ao
+    mesmo tempo (`checar_mutacao.fatiar`; nenhuma entrada é pulada, e o
+    repositório de verdade nunca mais fica mutado). Na 2ª passada sobre a
+    MESMA digital a mutação não se repete — já está verde para aquele
+    código; tudo o mais roda de novo. Editou qualquer arquivo versionado, a
+    marca morre e a mutação volta inteira. `--completo` força a mutação.
+
     E ele não imprime mais a palavra **APROVADO**. Ela era veredito de
     protocolo para um comando que mede TRÊS dos dez passos — eu lia a
     primeira linha e repassava a primeira linha, com o aviso correto logo

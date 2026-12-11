@@ -3529,7 +3529,12 @@ def contar_cartoes(listas, cards, membros_map, id_p, id_t, id_i, filtro_mes=None
         # ── PONTUAÇÃO: somente concluídos no mês ──────────────────────────────
         if pt is None:
             if not coluna_em(nl, LISTAS_SEM_PONTUACAO):
-                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl})
+                # COM OS MEMBROS (11/12): a Visão Geral do colaborador avisa
+                # quantos cartões DELE fecharam sem pontuação. Sem esta chave a
+                # lista era só do time, e a tela não tinha como separar. Campo
+                # novo, ninguém perde nada: `placar.py:2877` lê o `len` da lista.
+                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl,
+                                               "membros": list(us)})
             continue
         if coluna_em(nl, LISTAS_SEM_PONTUACAO):
             continue
