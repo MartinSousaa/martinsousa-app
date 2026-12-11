@@ -33,7 +33,126 @@ COLUNA_LIVRE = "DESATIVAR"
 
 
 # ── A apuração (pura, testável) ──────────────────────────────────────────────
-def resumo_da_pessoa(u, dados, bonus, pont, hoje):
+DEMANDAS_DE_REFERENCIA = 10
+
+
+def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos):
+    """{CRITÉRIO: o que a pessoa tem de fazer para voltar à meta}. Puro.
+
+    O dono, 11/12: «o papel do Studio é informar». Dizer "ociosidade 14%, máx
+    10%" não informa nada que a pessoa possa fazer — ela não sabe quantos
+    minutos parados isso é, nem quanto ainda pode ficar.
+
+    Três contas, e cada uma em unidade de ação:
+
+    HORAS — abono e atestado JÁ entram em `min_abono`, e o banco de horas é
+    abatido automaticamente. Se depois dos dois ainda falta, não existe outro
+    caminho senão HORA EXTRA: é isso que a tela diz, sem sugerir abono a quem
+    já não tem o que abonar.
+
+    OCIOSIDADE — o teto é percentual, e percentual ninguém controla. A conta
+    vira "quanto tempo parado ainda cabe até o fim do mês": o teto sobre os
+    minutos disponíveis PROJETADOS, menos o que já foi gasto.
+
+    TEMPO MÉDIO — média não se corrige com uma demanda rápida: o que já passou
+    pesa. Com N demandas medidas acima do alvo, as próximas
+    DEMANDAS_DE_REFERENCIA precisam vir abaixo dele, e a tela diz em quanto.
+
+    Nenhum limite é escrito aqui: vêm de `explicacao_metas` e de
+    `metas_config.meta_execucao`, que são quem os define.
+    """
+    import analise_metas as _am
+    import explicacao_metas as _expl
+    import metas_config as _mc
+    saida = {}
+    if not dados:
+        return saida
+    cfg = dados[-1].get("cfg") or {}
+    p = (pont or {}).get(u) or {}
+    o = (ocio or {}).get(u) or {}
+    restam = max(int(uteis or 0) - int(decorridos or 0), 0)
+    jornada = float(cfg.get("jornada_diaria_min", 480) or 480)
+
+    # ── HORAS TRABALHADAS ────────────────────────────────────────────────────
+    # SEM `hoje`: a apuração chama `horas_devidas_min(dados, cfg)` e deixa o
+    # relógio padrão agir (analise_metas:1256). Passar uma data aqui criaria a
+    # segunda resposta para "quantas horas o mês exige" — e as duas apareceriam
+    # LADO A LADO na mesma tela, uma no rótulo e outra na frase.
+    devidas = float(_am.horas_devidas_min(dados, cfg) or 0)
+    if devidas:
+        feito = (float(p.get("min_trab", 0.0) or 0.0)
+                 + float(p.get("min_abono", 0.0) or 0.0))
+        banco = float(p.get("banco_antes", 0.0) or 0.0)
+        saldo = devidas - feito - banco
+        if saldo > 0:
+            _bk = (f" O banco de horas ({_hm(banco)}) já foi abatido e não "
+                   "cobre." if banco > 0 else
+                   " Você não tem banco de horas para abater.")
+            saida["HORAS"] = (
+                f"Você está com <b>{_hm(saldo)}</b> a menos do que a jornada "
+                "exige até ontem, e isso está derrubando a sua meta "
+                "individual. Abono e atestado já entram nesta conta."
+                + _bk + " O único caminho que resta é <b>hora extra</b>.")
+
+    # ── OCIOSIDADE ───────────────────────────────────────────────────────────
+    disp = float(o.get("disp", 0.0) or 0.0)
+    if disp > 0:
+        parado = float(o.get("ocio", 0.0) or 0.0)
+        teto_pc = float(_expl.OCIO_META_NORMAL)
+        disp_fim = disp + restam * jornada
+        cabe = teto_pc / 100.0 * disp_fim - parado
+        if cabe > 0:
+            saida["OCIOSIDADE"] = (
+                f"Você já ficou <b>{_hm(parado)}</b> sem cartão rodando. Até o "
+                f"fim do mês ainda cabem no máximo <b>{_hm(cabe)}</b> parado — "
+                f"passou disso, o mês fecha acima dos {teto_pc:.0f}%."
+                + (f" São cerca de <b>{_hm(cabe / restam)}</b> por dia útil "
+                   f"nos {restam} que faltam." if restam else ""))
+        else:
+            _pc_fim = parado / disp_fim * 100 if disp_fim else 0.0
+            saida["OCIOSIDADE"] = (
+                f"Você já ficou <b>{_hm(parado)}</b> sem cartão rodando. Mesmo "
+                "sem parar nenhum minuto daqui até o fim do mês, o mês fecha "
+                f"em <b>{_pc_fim:.0f}%</b> — acima do teto de "
+                f"{teto_pc:.0f}%. Este critério não volta neste mês.")
+
+    # ── TEMPO MÉDIO DE EXECUÇÃO ──────────────────────────────────────────────
+    atual = (_am._media_execucao_por_membro(dados) or {}).get(u)
+    ref = float(cfg.get(f"exec_ref_{u}", 0) or 0) or 120.0
+    alvo = (_mc.meta_execucao(cfg, u, ref) or {}).get("alvo")
+    # Quantas demandas medidas: a MESMA estrutura de onde sai a média, contada
+    # — e não uma segunda definição de "demanda medida".
+    n = sum(len(ts) for r in dados
+            for ts in ((r.get("tempo_membro_lista") or {}).get(u) or {}).values())
+    if atual is not None and alvo and n and atual > alvo:
+        m = DEMANDAS_DE_REFERENCIA
+        limite = alvo - n * (atual - alvo) / m
+        if limite > 0:
+            saida["TEMPO"] = (
+                f"Sua média é <b>{_hm(atual)}</b> por demanda e o alvo é "
+                f"<b>{_hm(alvo)}</b>, em {n} demandas medidas. Para a média do "
+                f"mês voltar ao alvo, as próximas <b>{m} demandas</b> precisam "
+                f"sair em no máximo <b>{_hm(limite)}</b> cada uma — "
+                f"<b>{_hm(atual - limite)}</b> a menos do que você leva hoje.")
+        else:
+            saida["TEMPO"] = (
+                f"Sua média é <b>{_hm(atual)}</b> por demanda e o alvo é "
+                f"<b>{_hm(alvo)}</b>, em {n} demandas medidas. O que já passou "
+                f"pesa demais: nem {m} demandas instantâneas trazem a média de "
+                "volta ao alvo neste mês.")
+
+    # ── ADVERTÊNCIAS ─────────────────────────────────────────────────────────
+    advs = sum(int((r.get("cfg") or {}).get(f"adv_{u}", 0) or 0) for r in dados)
+    lim = int(cfg.get("max_adv_normal", _expl.MAX_ADV_NORMAL) or 0) * max(len(dados), 1)
+    if advs > lim:
+        saida["ADVERT"] = (
+            f"Você tem <b>{advs}</b> advertência(s) e o teto é <b>{lim}</b>. "
+            "Advertência não se compensa dentro do mês: ela sai da conta "
+            "quando o período apurado vira.")
+    return saida
+
+
+def resumo_da_pessoa(u, dados, bonus, pont, hoje, ocio=None):
     """O painel de uma pessoa, a partir da apuração já feita. Puro."""
     import analise_metas as _am
     import explicacao_metas as _expl
@@ -92,6 +211,8 @@ def resumo_da_pessoa(u, dados, bonus, pont, hoje):
                     for r in dados
                     for c in (r.get("concluido_sem_pts") or [])
                     if u in (c.get("membros") or [])],
+        # O QUE FAZER PARA VOLTAR À META, em unidade de ação (dono, 11/12).
+        "acoes": acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, dec),
         "sit": dict(sit),
         # A PORTA DA META DO TIME, de `_elegibilidade` (analise_metas:1005):
         # pts, meta e o piso de cada nível, para a tela dizer quanto falta
@@ -116,7 +237,8 @@ def resumo_do_mes(ano, mes):
     medias = _am._media_execucao_por_membro(dados) or {}
     bonus = _am.apuracao_bonus(dados, membros, pont, ocio, tem_ponto, medias)
     hoje = _pc.agora_br()
-    fora = {u: resumo_da_pessoa(u, dados, bonus, pont, hoje) for u in membros}
+    fora = {u: resumo_da_pessoa(u, dados, bonus, pont, hoje, ocio)
+            for u in membros}
     # OS GRÁFICOS LEEM DAQUI, E NÃO DE UMA SEGUNDA LEITURA DO BOARD (10/12).
     #
     # As sub-abas chamam `_chart_ind_pts`, `_chart_pontuacao_meta` e
@@ -592,10 +714,19 @@ def exemplo(hoje=None):
     dados = [{"filtro_mes": (ano, mes), "label": f"{mes:02d}/{ano}",
               "pts_membro": {u: 1120.0}, "pen_membro": {u: 0},
               "cfg": {"meta_" + u: 1500, "jornada_diaria_min": 480,
-                      "adv_" + u: 0, "exec_ref_" + u: 120},
+                      "adv_" + u: 0, "exec_ref_" + u: 120,
+                      # Alvo de execução configurado, como a planilha o grava:
+                      # sem ele `meta_execucao` devolve `definida=False` e o
+                      # critério sai como "não dá para medir" — e a tela de
+                      # exemplo não mostraria o que a equipe vai ver.
+                      "exec_alvo_" + u: 90},
               "saldo": 18400.0, "meta_eq": 21000.0, "meta_maxx": 27300.0,
               "pen_qtd": 0, "total_concl": 24, "atrasados": 2,
               "tempo_lista": {}, "pts_lista": {},
+              # OS TRECHOS MEDIDOS, na estrutura de `placar_core`: é daqui que
+              # saem a média de execução E a contagem de demandas.
+              "tempo_membro_lista": {u: {"EDIÇÃO": [142.0, 160.0, 118.0, 171.0,
+                                                    133.0, 155.0, 127.0, 164.0]}},
               # NA FORMA QUE `placar_core` grava (Forma 7): card, lista e os
               # membros — é dos membros que a tela separa os cartões DELE.
               "concluido_sem_pts": [
@@ -623,13 +754,23 @@ def exemplo(hoje=None):
                     "atr_ent": 0, "atr_alm": 0, "ocorr": [], "min_atr": 0.0,
                     "banco": 0.0, "banco_antes": 180.0,
                     "min_trab": 26880.0, "min_abono": 0.0}}
+    # O SALDO NEGATIVO DE HORAS do exemplo: a jornada do mês até ontem menos o
+    # que foi batido. Fica negativo de propósito — é o caso que a equipe
+    # precisa entender, e é o que o dono pediu para a tela informar (11/12).
+    _pont_ex[u]["min_trab"] = max(
+        _am_ex.horas_devidas_min(dados, dados[-1]["cfg"]) - 220.0, 0.0)
     bonus = _am_ex.apuracao_bonus(dados, [u], pont=_pont_ex, ocio=_ocio_ex,
-                                  tem_ponto=True, medias_exec={u: 100.0})
+                                  tem_ponto=True,
+                                  medias_exec=_am_ex._media_execucao_por_membro(dados))
     # O ponto, pelo mesmo caminho da folha de verdade.
     ini, fim = _fm.periodo(ano, mes)
     pp = _fm.ponto_da_pessoa(_dias_do_exemplo(ini, fim, hoje), ini, fim, hoje, 480.0)
-    pont = {u: {"pend": list(pp["pendencias"])}}
-    res = resumo_da_pessoa(u, dados, bonus, pont, hoje)
+    # UM `pont` SÓ, com o que a produção tem (Forma 7): `_pontualidade_do_periodo`
+    # devolve as pendências E os minutos do mês na MESMA chave da pessoa. Dois
+    # dicionários separados aqui faziam a demonstração não exercitar a conta de
+    # compensação — ela lê `min_trab`, `min_abono` e `banco_antes`.
+    pont = {u: {**_pont_ex[u], "pend": list(pp["pendencias"])}}
+    res = resumo_da_pessoa(u, dados, bonus, pont, hoje, _ocio_ex)
     _banco_ant = 180.0
     f = _fm.apurar(SALARIO_EXEMPLO, pp["min_trab"], pp["min_abono"], pp["devidas_min"],
                    _banco_ant, pp["faltas"], False, [],
@@ -647,6 +788,10 @@ def exemplo(hoje=None):
                        "pagamento": _fm.dia_do_pagamento(ano, mes).isoformat(),
                        "total": round(f["salario_pagar"] + extra["metas_pagar"], 2)}
     res["pendencias"] = list(pp["pendencias"])
+    # COMO `resumo_do_mes` FAZ: a apuração do mês vai junto, porque é dela que
+    # os gráficos das sub-abas leem. Sem isto a demonstração seria mais pobre
+    # que a produção, e a guarda mediria menos do que a equipe vê.
+    res["dados"] = dados
     return res
 
 
@@ -1088,6 +1233,10 @@ def _fora_individual(res):
             continue
         nome = _nome_do_criterio(rot)
         item = {"nome": nome, "rotulo": rot}
+        # O QUE FAZER vem da apuração desta pessoa, e não de um texto fixo.
+        for _ch, _ac in (res.get("acoes") or {}).items():
+            if nome.startswith(_ch):
+                item["acao"] = _ac
         if nome.startswith("PONTUA"):
             falta = max(res["meta"] - res["pts"], 0)
             item["deveria"] = f"{_n_pts(res['meta'])} pts"
@@ -2025,6 +2174,93 @@ if __name__ == "__main__":
     ok("demonstração: o aviso dos cartões sem pontuação chega à tela",
        "cartões concluídos ainda sem pontuação" in _txt_demo
        and "Mês da conclusão" in _txt_demo)
+    # ── O QUE FAZER PARA VOLTAR À META (dono, 11/12) ─────────────────────────
+    # «o papel do Studio é informar». Cada guarda abaixo mede a FRASE que a
+    # pessoa lê, e o caso oposto junto: guarda que só vê o caminho feliz não
+    # viu nada.
+    _dd = exemplo()["dados"]
+    _cfgd = _dd[-1]["cfg"]
+    _ud = USER_EXEMPLO
+    import analise_metas as _am_g
+    # A MESMA chamada que a tela faz, sem data: ver o comentário em
+    # `acoes_de_compensacao`. Guarda que alimenta a função com outra conta
+    # mede a minha conta, não a dela.
+    _dev = float(_am_g.horas_devidas_min(_dd, _cfgd))
+
+    def _acoes(min_trab, banco, disp, parado, trechos):
+        _p = {_ud: {"min_trab": min_trab, "min_abono": 0.0,
+                    "banco_antes": banco}}
+        _o = {_ud: {"disp": disp, "ocio": parado}}
+        _d2 = [dict(_dd[-1], tempo_membro_lista={_ud: {"EDIÇÃO": trechos}})]
+        return acoes_de_compensacao(_ud, _d2, _p, _o, DATA_EXEMPLO, 21, 9)
+
+    _a_neg = _acoes(_dev - 220.0, 180.0, 9240.0, 1290.0, [142.0] * 8)
+    _a_ok = _acoes(_dev + 60.0, 0.0, 9240.0, 200.0, [80.0] * 8)
+    _a_banco = _acoes(_dev - 60.0, 600.0, 9240.0, 200.0, [80.0] * 8)
+    _a_perdido = _acoes(_dev, 0.0, 9240.0, 8000.0, [400.0] * 40)
+    # HORAS: abono e atestado JÁ estão na conta, e o banco já foi abatido —
+    # sobra hora extra, e é só isso que a tela pode oferecer.
+    ok("compensar: saldo negativo de horas manda fazer HORA EXTRA, nada mais",
+       "hora extra" in _a_neg.get("HORAS", "")
+       and "0h40" in _a_neg["HORAS"]
+       and "já foi abatido" in _a_neg["HORAS"])
+    ok("compensar: quem está em dia com a jornada não recebe aviso de horas",
+       "HORAS" not in _a_ok)
+    ok("compensar: banco que cobre o buraco não vira cobrança de hora extra",
+       "HORAS" not in _a_banco)
+    # OCIOSIDADE em TEMPO, e não em percentual: percentual ninguém controla.
+    ok("compensar: a ociosidade vira «quanto tempo parado ainda cabe»",
+       "ainda cabem no máximo" in _a_neg.get("OCIOSIDADE", "")
+       and "por dia útil" in _a_neg["OCIOSIDADE"])
+    # A GUARDA MEDE A MENSAGEM INTEIRA, e não uma frase dela: a mutação que
+    # trocou "acima do teto" por "ainda dá para voltar" passou VERDE, porque o
+    # "não volta neste mês" continuava no fim. Mensagem que se contradiz é
+    # pior que mensagem errada — a pessoa escolhe a metade que prefere.
+    _oc_perd = _a_perdido.get("OCIOSIDADE", "")
+    ok("compensar: ociosidade já perdida é dita como perdida, e não maquiada",
+       "não volta neste mês" in _oc_perd and "acima do teto de" in _oc_perd
+       and "ainda cabem" not in _oc_perd and "ainda dá" not in _oc_perd
+       and "por dia útil" not in _oc_perd)
+    # TEMPO MÉDIO: o que já passou pesa, então a conta é sobre as PRÓXIMAS.
+    ok("compensar: o tempo médio diz o teto das próximas demandas",
+       f"{DEMANDAS_DE_REFERENCIA} demandas" in _a_neg.get("TEMPO", "")
+       and "no máximo" in _a_neg["TEMPO"]
+       and "a menos do que você leva hoje" in _a_neg["TEMPO"])
+    ok("compensar: média irrecuperável é dita, e não vira meta impossível",
+       "nem 10 demandas instantâneas" in _a_perdido.get("TEMPO", ""))
+    # OS LIMITES NÃO SÃO ESCRITOS AQUI (Forma 5): quem os define é quem os
+    # publica. Mudar o teto de ociosidade em `explicacao_metas` muda a frase.
+    _fonte_ac = _insp_md.getsource(acoes_de_compensacao)
+    ok("compensar: o teto vem de explicacao_metas e de metas_config",
+       "_expl.OCIO_META_NORMAL" in _fonte_ac
+       and "_mc.meta_execucao" in _fonte_ac
+       and "_am.horas_devidas_min" in _fonte_ac
+       and "_am._media_execucao_por_membro" in _fonte_ac)
+    # A CADEIA REAL (Forma 7): a demonstração passa pelo `resumo_da_pessoa`,
+    # e as três frases têm de chegar à tela desenhada por `pagina`.
+    _ex_ac = exemplo().get("acoes") or {}
+    ok("compensar: a demonstração produz as três pela apuração, não à mão",
+       {"HORAS", "OCIOSIDADE", "TEMPO"} <= set(_ex_ac))
+    # O RÓTULO E A AÇÃO NÃO PODEM DISCORDAR (Forma 5). Eles aparecem um
+    # embaixo do outro no mesmo cartão: a apuração escreve "tempo médio (2h26,
+    # alvo 1h30)" e a ação diz "sua média é X e o alvo é Y". Se as duas forem
+    # calculadas por caminhos diferentes, a tela contradiz a si mesma — foi o
+    # que aconteceu enquanto a demonstração passava uma média escrita à mão.
+    _rot_tempo = [r for r, _o in exemplo()["crit_n"]
+                  if _nome_do_criterio(r).startswith("TEMPO")]
+    _rot_horas = [r for r, _o in exemplo()["crit_n"]
+                  if _nome_do_criterio(r).startswith("HORAS")]
+    import re as _re_g
+    _nums_tempo = set(_re_g.findall(r"\d+h\d\d", _rot_tempo[0] if _rot_tempo else ""))
+    ok("compensar: o rótulo da apuração e a ação dizem os MESMOS números",
+       bool(_nums_tempo)
+       and _nums_tempo <= set(_re_g.findall(r"\d+h\d\d", _ex_ac.get("TEMPO", "")))
+       and bool(_rot_horas) and "3h00" in _rot_horas[0]
+       and "3h00" in _ex_ac.get("HORAS", ""))
+    ok("compensar: as três frases chegam à tela do colaborador",
+       all(_s in _txt_demo for _s in ("O único caminho que resta é",
+                                      "ainda cabem no máximo",
+                                      "precisam sair em no máximo")))
     ok("Visão Geral: critério sem número não ganha número inventado",
        "tempo médio (1h20)" in _vg_sem and "Deveria estar em" not in _vg_sem
        and "ainda não vem separado da apuração" in _vg_sem)
