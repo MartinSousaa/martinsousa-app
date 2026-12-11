@@ -5307,7 +5307,8 @@ MUTACOES = [
         'o exemplo volta a inventar os criterios a mao, e nao a apurar (10/12)',
         "meu_desempenho.py",
         [('    bonus = _am_ex.apuracao_bonus(dados, [u], pont=_pont_ex, ocio=_ocio_ex,\n'
-          '                                  tem_ponto=True, medias_exec={u: 100.0})',
+          '                                  tem_ponto=True,\n'
+          '                                  medias_exec=_am_ex._media_execucao_por_membro(dados))',
           "    bonus = {u: {'col': True, 'maxx': False, 'ind': False, 'ind_maxx': False,\n"
           "                 'pct_time': 12.0, 'pct_seu': 0.0,\n"
           "                 'crit_n': [('pontualidade', True)], 'crit_x': [],\n"
@@ -5856,7 +5857,8 @@ MUTACOES = [
     (
         "o concluido sem pontuacao volta a sair do laco sem ser contado",
         "placar_core.py",
-        '                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl})\n',
+        '                d["concluido_sem_pts"].append({"card": card["name"], "lista": nl,\n'
+        '                                               "membros": list(us)})\n',
         "                pass\n",
         ["python3", "placar_core.py"],
     ),

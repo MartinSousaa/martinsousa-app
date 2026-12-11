@@ -270,9 +270,16 @@ def main():
             # cursor na QUANTIDADE, o leitor escreveria o código dentro dela
             # (6 → 64006381333931) e o Enter confirmaria a entrada.
             pg.get_by_text("Estoque", exact=True).click()
-            pg.wait_for_timeout(3000)
             _sal = lambda: _re.search(r"SALDO=([^\n]*)", pg.inner_text("body")).group(1)
-            _barra_foco = pg.evaluate("document.activeElement === document.querySelector('.st-key-est_bipe input')")
+            # Espera o FOCO chegar (até 15 s), e não um tempo fixo: com a
+            # conferência em paralelo (11/12) a tela leva mais de 3 s para
+            # desenhar, e a leitura cedo dava foco=False com a ficha abrindo.
+            try:
+                pg.wait_for_function("document.activeElement === document.querySelector('.st-key-est_bipe input')",
+                                     timeout=15000)
+                _barra_foco = True
+            except Exception:
+                _barra_foco = False
             pg.keyboard.type("7891234567895", delay=8)
             pg.keyboard.press("Enter")
             pg.wait_for_timeout(2500)
