@@ -306,20 +306,105 @@ def _ao_subir():
     st.session_state["eam_itens"], st.session_state["eam_avisos"] = itens, avisos
 
 
+# A CONFERÊNCIA EM SEGUNDO PLANO (15/12): 1.618 marcados são ~81 lotes do
+# /items, e dentro do on_click a tela ficava cinza, sem um sinal — o dono achou
+# que travou e clicou de novo. Agora ela roda numa thread, conta por conta, em
+# pedaços de CONFERIR_A_CADA; a tela mostra «Conferindo ML2: 240 de 446…» e
+# o botão fica desligado enquanto roda. Clique repetido não dispara outra.
+CONFERIR_A_CADA = 100
+_CONFERINDO = {"rodando": False, "vez": 0, "por_conta": {}, "resultado": None}
+
+
+def conferindo():
+    with _TRAVA:
+        return {**_CONFERINDO, "por_conta": dict(_CONFERINDO["por_conta"])}
+
+
+def _conferir_tudo(trabalho, req, vez):
+    """A thread da conferência. `trabalho`: {conta: (tok, uid, itens)}.
+    Recebe tudo por argumento, nada do estado da sessão (Forma 6)."""
+    conf = {}
+    for c, (tok, uid, itens) in trabalho.items():
+        junto = {"excluir": [], "ja": [], "erros": []}
+        for k in range(0, len(itens), CONFERIR_A_CADA):
+            try:
+                parte = conferir_conta(c, tok, uid, itens[k:k + CONFERIR_A_CADA], req)
+            except Exception as e:
+                parte = {"excluir": [], "ja": [], "erros": [
+                    (i["item"], f"a conferência caiu: {type(e).__name__}")
+                    for i in itens[k:k + CONFERIR_A_CADA]]}
+            for chave in junto:
+                junto[chave] += parte[chave]
+            with _TRAVA:
+                _CONFERINDO["por_conta"][c] = (min(k + CONFERIR_A_CADA, len(itens)), len(itens))
+        conf[c] = junto
+    with _TRAVA:
+        if _CONFERINDO["vez"] == vez:
+            _CONFERINDO.update(rodando=False, resultado=conf)
+
+
+def conferir_em_fundo(trabalho, erros_de_token, req=None):
+    """Dispara a conferência. Devolve a vez, ou 0 se já havia uma rodando."""
+    req = req or _ml.requisitar
+    with _TRAVA:
+        if _CONFERINDO["rodando"]:
+            return 0
+        _CONFERINDO["vez"] += 1
+        vez = _CONFERINDO["vez"]
+        _CONFERINDO.update(rodando=True, resultado=None,
+                           por_conta={c: (0, len(t[2])) for c, t in trabalho.items()})
+    base = dict(erros_de_token)
+
+    def _alvo():
+        try:
+            _conferir_tudo(trabalho, req, vez)
+        finally:
+            with _TRAVA:
+                if _CONFERINDO["vez"] == vez:
+                    _CONFERINDO["rodando"] = False
+                    _CONFERINDO["resultado"] = {**base, **(_CONFERINDO["resultado"] or {})}
+
+    threading.Thread(target=_alvo, daemon=True).start()
+    return vez
+
+
 def _ao_conferir():
     itens = st.session_state.get("eam_itens") or []
-    conf = {}
+    trabalho, erros = {}, {}
     for c in _ml.CONTAS:
         dela = [i for i in itens if i["conta"] == c]
         if not dela:
             continue
         tok, erro = _ml.token(c)
         if erro:
-            conf[c] = {"excluir": [], "ja": [], "erros": [(i["item"], erro) for i in dela]}
+            erros[c] = {"excluir": [], "ja": [], "erros": [(i["item"], erro) for i in dela]}
             continue
-        conf[c] = conferir_conta(c, tok, _uid(c), dela, _ml.requisitar)
-    st.session_state["eam_conf"] = conf
+        trabalho[c] = (tok, _uid(c), dela)
+    vez = conferir_em_fundo(trabalho, erros)
+    if vez:
+        st.session_state["eam_conf_vez"] = vez
+        st.session_state.pop("eam_conf", None)
     st.session_state.pop("eam_armado", None)
+
+
+def adotar_conferencia(estado, vez_da_sessao, ja_tem):
+    """O resultado da thread é desta sessão e ainda não foi adotado? Pura."""
+    return (not estado["rodando"] and estado["resultado"] is not None
+            and vez_da_sessao == estado["vez"] and not ja_tem)
+
+
+@st.fragment(run_every="2s")
+def _conferencia_ao_vivo():
+    c = conferindo()
+    if c["rodando"]:
+        for conta, (feitos, total) in sorted(c["por_conta"].items()):
+            st.progress(feitos / max(total, 1),
+                        text=f"Conferindo {conta.upper()}: {feitos} de {total}…")
+        return
+    if adotar_conferencia(c, st.session_state.get("eam_conf_vez"),
+                          bool(st.session_state.get("eam_conf"))):
+        st.session_state["eam_conf"] = c["resultado"]
+        st.rerun()
 
 
 def _armar(qual):
@@ -410,8 +495,12 @@ def pagina(usuario_logado=None):
     st.markdown(f"**{len(itens)} marcados** · " +
                 " · ".join(f"{c.upper()} {n}" for c, n in cont.items() if n))
     conf = st.session_state.get("eam_conf")
+    _rodando = conferindo()["rodando"]
     st.button("🔎 Conferir no Mercado Livre (não muda nada)", key="eam_conferir",
-              on_click=_ao_conferir)
+              on_click=_ao_conferir, disabled=_rodando)
+    _conferencia_ao_vivo()
+    if _rodando:
+        return
     if not conf:
         return
     n_exc = sum(len(v["excluir"]) for v in conf.values())
@@ -603,6 +692,39 @@ if __name__ == "__main__":
     ok("dois cliques não disparam duas vezes",
        disparar({"ml1": cf["excluir"]}, {"ml1": "T"}, req=rede) == [])
     _ANDAMENTO.clear()
+
+    # A CONFERÊNCIA EM SEGUNDO PLANO (15/12): progresso por conta, um clique só.
+    import time as _tm
+    _lento = []
+
+    def _rede_lenta(*a, **k):
+        _lento.append(1)
+        _tm.sleep(0.01)
+        return rede(*a, **k)
+    _its = [{"conta": "ml2", "item": f"MLB{n}", "titulo": "", "linha": n} for n in (1, 2, 3)] * 1
+    _its = _its + [{"conta": "ml2", "item": f"MLB{n}", "titulo": "", "linha": n}
+                   for n in range(100, 250)]
+    _v1 = conferir_em_fundo({"ml2": ("T", "7", _its)},
+                            {"ml4": {"excluir": [], "ja": [], "erros": [("MLB9", "401")]}},
+                            req=_rede_lenta)
+    _v2 = conferir_em_fundo({"ml2": ("T", "7", _its)}, {}, req=_rede_lenta)
+    ok("clique repetido não dispara outra conferência", _v1 and _v2 == 0)
+    ok("enquanto roda, a tela tem o total por conta", conferindo()["por_conta"]["ml2"][1] == 153)
+    for _ in range(500):
+        if not conferindo()["rodando"]:
+            break
+        _tm.sleep(0.02)
+    _c = conferindo()
+    ok("terminou: progresso completo e resultado com o erro de token junto",
+       _c["por_conta"]["ml2"] == (153, 153) and _c["resultado"]["ml4"]["erros"] == [("MLB9", "401")]
+       and [i["item"] for i in _c["resultado"]["ml2"]["excluir"]] == ["MLB1", "MLB3"])
+    ok("a tela adota o resultado só da SUA conferência, e uma vez",
+       adotar_conferencia(_c, _v1, False) and not adotar_conferencia(_c, _v1 - 1, False)
+       and not adotar_conferencia(_c, _v1, True))
+    import inspect as _insp
+    ok("a conferência não lê session_state",
+       "session_state" not in _insp.getsource(_conferir_tudo)
+       and "session_state" not in _insp.getsource(conferir_em_fundo))
 
     # A tela: nenhum botão chama rede fora de on_click (custo por passada)
     import inspect
