@@ -770,6 +770,73 @@ def painel(produtos, movs, hoje):
     }
 
 
+# ── EXPORTAR O ESTOQUE (dono, 15/12) ─────────────────────────────────────────
+# Os fornecedores param nesta semana: o dono pausa nas plataformas os anúncios
+# sem estoque físico, cruzando com esta planilha. O saldo é o MESMO da tela —
+# `painel` (físico e Fulls) e `saldos_por_origem` (varejo/atacado do físico,
+# como o Estoque cadastrado) —, sem uma segunda conta.
+
+def colunas_do_excel():
+    return (["ID do produto", "Produto", "Código de barras", "Cód. fornecedor", "Fornecedor",
+             "SKU varejo", "Custo varejo", "SKU atacado", "Custo atacado",
+             "Estoque físico VAREJO", "Estoque físico ATACADO", "Estoque físico TOTAL"]
+            + list(FULLS.values()) + ["Data de cadastro"])
+
+
+def linhas_do_excel(produtos, movs, hoje=None):
+    """Uma linha por produto/variação ATIVA, com estoque 0 inclusive (é o que
+    interessa ao dono). [dict] na ordem de `colunas_do_excel`. Pura."""
+    import datetime as _dt
+    pn = painel(produtos, movs, hoje or _dt.date.today())
+    so = saldos_por_origem(movs)
+    saldo = saldos(movs)
+    fora = []
+    for l in pn["linhas"]:
+        p = l["produto"]
+        pid = p["id"]
+        cv = "" if so_atacado(p) else numero(p.get("custo"), 0)
+        ca = numero(p.get("custo_atacado"), 0) if str(p.get("custo_atacado") or "").strip() else ""
+        r = {"ID do produto": pid, "Produto": nome_completo(p),
+             "Código de barras": " / ".join(codigos_do_produto(p)),
+             "Cód. fornecedor": str(p.get("codigo_fornecedor") or ""),
+             "Fornecedor": str(p.get("fornecedor") or ""),
+             "SKU varejo": normalizar_sku(p.get("sku")), "Custo varejo": cv,
+             "SKU atacado": normalizar_sku(p.get("sku_atacado")), "Custo atacado": ca,
+             "Estoque físico VAREJO": so.get((pid, FISICO, VAREJO), 0),
+             "Estoque físico ATACADO": so.get((pid, FISICO, ATACADO), 0),
+             "Estoque físico TOTAL": l["fisico"]}
+        for loc, nome in FULLS.items():
+            r[nome] = saldo.get((pid, loc), 0)
+        r["Data de cadastro"] = str(p.get("registrado_em") or "")
+        fora.append(r)
+    return sorted(fora, key=lambda r: _sem_acento_ord(r["Produto"]))
+
+
+def xlsx_do_estoque(linhas):
+    """Os bytes do .xlsx: cabeçalho em negrito, 1ª linha congelada, filtro. Pura."""
+    import io
+    import openpyxl
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+    cols = colunas_do_excel()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Estoque"
+    ws.append(cols)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for r in linhas:
+        ws.append([r.get(c, "") for c in cols])
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{max(len(linhas) + 1, 1)}"
+    for i, c in enumerate(cols, 1):
+        larg = max([len(str(c))] + [len(str(r.get(c, ""))) for r in linhas[:500]])
+        ws.column_dimensions[get_column_letter(i)].width = min(max(larg + 2, 8), 60)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def lista_de_compra(produtos, movs, codigos, marcados):
     """A lista do Renan. Pura.
 
@@ -2416,5 +2483,40 @@ if __name__ == "__main__":
     _oh = inventariado_hoje_em_outro_lugar(_cont, "PI", "Prateleira B", "15/12/2026")
     ok("inventariado_hoje_em_outro_lugar: só HOJE, só inventário, e outro lugar (sem caixa/espaço)",
        [(x["onde"], x["qtd"]) for x in _oh] == [("Prateleira C", 3)])
+    # EXPORTAR (15/12): pela cadeia — produtos de linhas_de_produto, saldo de
+    # movimentos reais (entrada varejo/atacado, envio ao Full, venda).
+    _px = (linhas_de_produto("5901234123457", "PR2", "Porta 2 Relógio + Jóias", 42,
+                             [("", "")], "myrella", "15/12/2026 09:00", sku="MS-4200",
+                             sku_atacado="MS-3000", custo_atacado=30, fornecedor="SAARA")
+           + linhas_de_produto("7891234567895", "MBLN-06", "Bailarina (P/M) + base", 18.4,
+                               [("Braço para cima", ""), ("Sentada", "")], "t", "11/11/2026 10:00"))
+    _px[0]["eans_extras"] = json.dumps([{"ean": "7908045147038", "forn": "X"}])
+    _mx = (linhas_de_entrada([(_px[0], 10), (_px[1], 3)], "t", "x")
+           + linhas_de_entrada([(_px[0], 4)], "t", "x", origem=ATACADO))
+    _mx += linhas_de_saida([(_px[0], 2)], ENVIO_FULL, "t", "x", full="full_ml1", movs=_mx)
+    _mx += linhas_de_saida([(_px[1], 5)], VENDA, "t", "x", movs=_mx)
+    import datetime as _dtx
+    _lx = linhas_do_excel(_px, _mx, _dtx.date(2026, 12, 15))
+    _rx = {r["ID do produto"]: r for r in _lx}
+    _pnx = {l["produto"]["id"]: l for l in painel(_px, _mx, _dtx.date(2026, 12, 15))["linhas"]}
+    ok("exportar: uma linha por variação, estoque 0 inclusive, nome com símbolo intacto",
+       len(_lx) == 3 and _rx[_px[2]["id"]]["Estoque físico TOTAL"] == 0
+       and _rx[_px[0]["id"]]["Produto"] == "Porta 2 Relógio + Jóias")
+    ok("exportar: o saldo é o da tela (físico do painel; varejo/atacado do físico; Full por conta)",
+       all(_rx[k]["Estoque físico TOTAL"] == _pnx[k]["fisico"] for k in _rx)
+       and (_rx[_px[0]["id"]]["Estoque físico VAREJO"], _rx[_px[0]["id"]]["Estoque físico ATACADO"],
+            _rx[_px[0]["id"]]["Estoque físico TOTAL"], _rx[_px[0]["id"]]["Full ML1"]) == (8, 4, 12, 2)
+       and _rx[_px[1]["id"]]["Estoque físico TOTAL"] == -2)
+    ok("exportar: todos os códigos de barras com « / », SKU, custo e fornecedor",
+       _rx[_px[0]["id"]]["Código de barras"] == "5901234123457 / 7908045147038"
+       and (_rx[_px[0]["id"]]["SKU atacado"], _rx[_px[0]["id"]]["Custo atacado"], _rx[_px[0]["id"]]["Fornecedor"])
+       == ("MS-3000", 30.0, "SAARA"))
+    import io as _iox, openpyxl as _oxx
+    _wbx = _oxx.load_workbook(_iox.BytesIO(xlsx_do_estoque(_lx)))["Estoque"]
+    _vx = [[c.value for c in r] for r in _wbx.iter_rows()]
+    ok("exportar: o .xlsx tem cabeçalho em negrito, 1ª linha congelada, filtro e as linhas",
+       _vx[0] == colunas_do_excel() and _wbx["A1"].font.bold and _wbx.freeze_panes == "A2"
+       and _wbx.auto_filter.ref == f"A1:{_oxx.utils.get_column_letter(len(colunas_do_excel()))}4"
+       and any(r[1] == "Porta 2 Relógio + Jóias" and r[11] == 12 for r in _vx[1:]))
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)
