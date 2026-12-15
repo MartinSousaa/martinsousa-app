@@ -774,6 +774,10 @@ def main():
         # ML, que sao de todos: dois donos vendo a mesma barra e o certo, e
         # `disparar` recusa a segunda exclusao enquanto a primeira roda.
         "excluir_anuncios_ml.py:_ANDAMENTO": "andamento da exclusao nas contas do ML, que sao de todos",
+        # A conferencia (15/12) roda em Thread e e UMA por processo: a `vez`
+        # diz de que sessao e o resultado (`adotar_conferencia`), e a segunda
+        # conferencia e recusada enquanto a primeira roda.
+        "excluir_anuncios_ml.py:_CONFERINDO": "conferencia das contas do ML, uma por processo, com a vez de quem pediu",
         "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",
         # As abas prontas do Excel (06/12): o arquivo e o mesmo para todos, e
         # guardar uma copia por pessoa multiplicaria a memoria sem mudar o dado.
