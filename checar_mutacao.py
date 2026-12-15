@@ -5481,6 +5481,22 @@ MUTACOES = [
         ["python3", "estoque.py"],
     ),
     (
+        'o inventario volta a zerar o atacado que ninguem contou (15/12)',
+        "estoque_tela.py",
+        [('    ss["est_ct_qa"] = 1 if lado == E.ATACADO else int(so.get((pid, E.FISICO, E.ATACADO), 0))',
+          '    ss["est_ct_qa"] = 0')],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'a consulta de SKU volta a decodificar o codigo em vez de procurar pelo custo (15/12)',
+        "estoque.py",
+        [('        if l["qtd"] == 1 and abs(l["custo"] - c) < 0.005:',
+          '        if l["sku"] == codigo_do_custo(c):')],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
         'o bipe repetido na contagem volta a nao somar (11/11)',
         "estoque_tela.py",
         [('        ss["est_ct_q"] = int(ss.get("est_ct_q", 0) or 0) + 1\n', '        pass\n')],
