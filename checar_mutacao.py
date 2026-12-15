@@ -5595,6 +5595,22 @@ MUTACOES = [
         ["python3", "mp_tela.py"],
     ),
     (
+        'a planilha dos 90 dias volta a procurar o preço cheio em full_unit_price, que o ML não manda (15/12)',
+        "promocoes_historico.py",
+        [('bruto, pago = _f(it.get("gross_price")), _f(it.get("unit_price"))',
+          'bruto, pago = _f(it.get("full_unit_price")), _f(it.get("unit_price"))')],
+        None,
+        ["python3", "promocoes_historico.py"],
+    ),
+    (
+        'o gross_price volta a ser lido como preço unitário, e 21 unidades viram 95% de desconto (15/12)',
+        "promocoes_historico.py",
+        [("            cheio = round(bruto / qtd_l, 2) if bruto is not None else None",
+          "            cheio = bruto")],
+        None,
+        ["python3", "promocoes_historico.py"],
+    ),
+    (
         'a rotina de promoções volta a calar a conta que não leu (14/12)',
         "promocoes_auto.py",
         [('    for c, txt in leitura:\n        log(f"Promoções: {c.upper()}: {txt}")\n', '')],
