@@ -4555,6 +4555,18 @@ def _contar(pid):
     ss["est_ct_qa"] = 1 if lado == E.ATACADO else int(so.get((pid, E.FISICO, E.ATACADO), 0))
 
 
+def contado_invalido(qv, qa, sis_v, sis_a):
+    """A frase que barra o CONFIRMAR, ou "". Pura.
+
+    Contagem negativa não existe. Mas o lado que ninguém mexeu chega com o
+    saldo do sistema, e ele PODE ser negativo (vendeu sem peça): esse passa,
+    e fica como está — só o negativo que alguém DIGITOU é barrado."""
+    for nome, q, sis in (("varejo", qv, sis_v), ("atacado", qa, sis_a)):
+        if q is not None and int(q) < 0 and int(q) != int(sis):
+            return f"Contado {nome} não pode ser negativo ({int(q)}): nada foi gravado."
+    return ""
+
+
 def _gravar_contado():
     """CONFIRMAR E PRÓXIMO (dono, 15/12): o confirmado VIRA o físico de varejo
     e de atacado do produto, NA HORA — o mesmo ajuste do Estoque cadastrado,
@@ -4574,6 +4586,11 @@ def _gravar_contado():
         onde = " ".join(str(ss.get("est_ct_onde") or "").split())
         quem, quando = ss.get("est_quem", ""), _quando()
         so = E.saldos_por_origem(movs)
+        erro = contado_invalido(qv, qa, so.get((p["id"], E.FISICO, E.VAREJO), 0),
+                                so.get((p["id"], E.FISICO, E.ATACADO), 0))
+        if erro:
+            _avisar(erro, True)
+            return
         linhas = E.linhas_de_inventario(p, qv, qa, so, quem, quando, onde)
         E.gravar_movimentos(linhas)
         E.gravar_contado(E.INVENTARIO, p["id"], int(qv or 0) + int(qa or 0), onde, quem, quando)
@@ -4697,8 +4714,12 @@ def _tela_contar(por_id, contados, prods, movs, quem=""):
         # ENTER CONFIRMA (dono, 15/12): dentro de um form, o Enter num número envia.
         with st.form("est_ct_form", border=False):
             c1, c2, c3, c4 = st.columns([1.2, 1.2, 0.9, 1.6], vertical_alignment="bottom")
-            c1.number_input(f"Contado varejo · no sistema {sv}", min_value=0, step=1, key="est_ct_q")
-            c2.number_input(f"Contado atacado · no sistema {sa}", min_value=0, step=1, key="est_ct_qa")
+            # SEM min_value (Subida, 15/12: «The value -2 is less than the
+            # min_value 0» derrubou o Inventário). O lado não contado nasce
+            # com o saldo do sistema, que pode ser NEGATIVO (venda sem peça);
+            # quem barra o negativo DIGITADO é o `_gravar_contado`.
+            c1.number_input(f"Contado varejo · no sistema {sv}", step=1, key="est_ct_q")
+            c2.number_input(f"Contado atacado · no sistema {sa}", step=1, key="est_ct_qa")
             dif = int(ss.get("est_ct_q") or 0) + int(ss.get("est_ct_qa") or 0) - sv - sa
             c3.markdown(f'<div style="padding-bottom:8px">Diferença<br><b style="font-size:18px;color:'
                         f'{"#4CC38A" if not dif else "#E5534B"}">{dif:+d}</b></div>', unsafe_allow_html=True)
@@ -6374,6 +6395,39 @@ if __name__ == "__main__":
        'default="Varejo", key="est_origem_entra"' not in _insp.getsource(_ficha_principal)
        and "origem_escolhida()" in _insp.getsource(_confirmar_entrada)
        and "est_origem_entra" in _insp.getsource(_limpar_ficha))
+    # FÍSICO NEGATIVO NO INVENTÁRIO (Subida, 15/12, log do Railway 13:42:
+    # «The value -2 is less than the min_value 0»). Pela cadeia, com o dado
+    # real: produto SÓ de atacado, vendido sem peça no varejo (-2).
+    _png = E.linhas_de_produto("5901234123457", "PR2", "Porta 2 Relógio + Jóias", 30, [("", "")], "t", "x",
+                               sku_atacado="MS-3000", custo_atacado=30)
+    _mng = E.linhas_de_entrada([(_png[0], 5)], "t", "x", origem=E.ATACADO)
+    _mng += E.linhas_de_saida([(_png[0], 7)], E.VENDA, "t", "x", movs=_mng)
+    _gmn, _avn = [], []
+    _orig_ng = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _avisar, st.session_state)
+    try:
+        E.carregar = E.carregar_agora = lambda: (_png, _mng + _gmn, [])
+        E.gravar_movimentos = lambda l: _gmn.extend(l)
+        E.gravar_contado = lambda *a: None
+        globals()["_avisar"] = lambda m, e=False: _avn.append((m, e))
+        st.session_state = {"est_quem": "myrella", "est_ct_onde": "Prateleira B"}
+        _contar(_png[0]["id"])
+        _ng_ini = (st.session_state["est_ct_q"], st.session_state["est_ct_qa"])
+        _gravar_contado()
+        _so_ng = E.saldos_por_origem(_mng + _gmn)
+        _ng_ok = (_so_ng[(_png[0]["id"], E.FISICO, E.VAREJO)], _so_ng[(_png[0]["id"], E.FISICO, E.ATACADO)])
+        st.session_state.update({"est_ct": {"pid": _png[0]["id"], "lado": E.ATACADO},
+                                 "est_ct_q": -1, "est_ct_qa": 3})
+        _n_antes = len(_gmn)
+        _gravar_contado()
+        _ng_barrou = len(_gmn) == _n_antes and _avn[-1][1] and "não pode ser negativo" in _avn[-1][0]
+    finally:
+        (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _, st.session_state) = _orig_ng
+        globals()["_avisar"] = _orig_ng[4]
+    _src_ng = _insp.getsource(_tela_contar)
+    ok("inventário com físico NEGATIVO: o lado não contado nasce -2, os campos aceitam, e ele fica -2",
+       _ng_ini == (-2, 1) and _ng_ok == (-2, 1)
+       and all("min_value" not in l for l in _src_ng.splitlines() if 'key="est_ct_q' in l))
+    ok("inventário: negativo DIGITADO (diferente do sistema) é barrado e não grava", _ng_barrou)
     import datetime as _dtn
     ok("exportar: nome estoque_studio_AAAA-MM-DD_HHMM.xlsx",
        nome_do_excel(_dtn.datetime(2026, 12, 15, 9, 5)) == "estoque_studio_2026-12-15_0905.xlsx")
