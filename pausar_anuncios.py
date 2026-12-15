@@ -173,7 +173,24 @@ def conferir_ml(conta, tok, uid, itens, req):
             fora["pausar"].append({**it, "status_antes": "active"})
         else:
             fora["erros"].append((i, f"situação «{b.get('status')}» — não mexo"))
+    if fora["pausar"]:
+        erro = testar_escrita_ml(conta, tok, fora["pausar"][0]["item"], req)
+        if erro:
+            fora["erros"] += [(i["item"], f"o app NÃO pode escrever na {conta.upper()}: {erro}")
+                              for i in fora["pausar"]]
+            fora["pausar"] = []
     return fora
+
+
+def testar_escrita_ml(conta, tok, item, req):
+    """'' se o app PODE escrever nesta conta; senão o erro do ML.
+
+    15/12: a exclusão deu 5 de 5 com «403: At least one policy returned
+    UNAUTHORIZED» no PUT — o app não tinha permissão de escrita, e isso só
+    apareceu no meio do lote. Aqui se descobre ANTES, com uma escrita que não
+    muda nada: o status que o anúncio JÁ tem («active» num anúncio ativo)."""
+    _r, erro = req("PUT", conta, tok, f"/items/{item}", None, {"status": "active"})
+    return erro
 
 
 def mudar_ml(conta, tok, item, status, req):
@@ -699,10 +716,21 @@ if __name__ == "__main__":
          "MLB888": {"status": "active", "seller_id": 7},
          "MLB999": {"status": "closed", "seller_id": 9}}, {})
     try:
+        _escritas = []
         _cf = conferir_ml("ml1", "t", "9", [{"item": x, "titulo": ""} for x in
-                                            ("MLB111", "MLB222", "MLB888", "MLB999", "MLB000")], None)
+                                            ("MLB111", "MLB222", "MLB888", "MLB999", "MLB000")],
+                          lambda *a, **k: (_escritas.append(a), ({}, ""))[1])
+        _cf403 = conferir_ml("ml1", "t", "9", [{"item": "MLB111", "titulo": ""}],
+                             lambda *a, **k: (None, "o aplicativo não tem permissão para isto "
+                                                    "na ML1 (403: At least one policy returned "
+                                                    "UNAUTHORIZED.)"))
     finally:
         _ml.ler_anuncios = _orig_la
+    ok("conferir testa a escrita ANTES, com o status que o anúncio já tem",
+       [(a[0], a[3], a[5]) for a in _escritas] == [("PUT", "/items/MLB111", {"status": "active"})])
+    ok("sem permissão de escrita (403 de 15/12): nada vai para pausar, e a tela diz por quê",
+       not _cf403["pausar"] and "NÃO pode escrever" in _cf403["erros"][0][1]
+       and "UNAUTHORIZED" in _cf403["erros"][0][1])
     ok("conferir: ativo vai pausar, com status de antes",
        [(i["item"], i["status_antes"]) for i in _cf["pausar"]] == [("MLB111", "active")])
     ok("conferir: já pausado NÃO entra (e não será reativado)",
