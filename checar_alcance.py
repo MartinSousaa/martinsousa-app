@@ -774,6 +774,7 @@ def main():
         # ML, que sao de todos: dois donos vendo a mesma barra e o certo, e
         # `disparar` recusa a segunda exclusao enquanto a primeira roda.
         "excluir_anuncios_ml.py:_ANDAMENTO": "andamento da exclusao nas contas do ML, que sao de todos",
+        "pausar_anuncios.py:_ANDAMENTO": "andamento da pausa nas contas do ML e da Shopee, que sao de todos",
         "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",
         # As abas prontas do Excel (06/12): o arquivo e o mesmo para todos, e
         # guardar uma copia por pessoa multiplicaria a memoria sem mudar o dado.
