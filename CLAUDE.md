@@ -207,8 +207,10 @@ escritas antes do merge e não depois:
    falhar. Guarda que nunca viu o defeito é guarda que nunca foi testada —
    três desta base nasceram erradas assim.
 
-Verde nos cinco não é licença para subir com produção em uso: com gente
-trabalhando no Studio, quem decide a hora é o dono.
+Verde nos cinco não é licença para subir com produção em uso. Desde 15/12
+a hora não é mais do dono: é a trava da Forma 9 (regra 1), que a Subida
+aplica sozinha — e o Processo # (seção "O fluxo das conversas") é a única
+exceção a ela.
 
 **E nenhum merge acontece sem uma passada inteira e verde do `conferir.py`
 sobre o código EXATO que sobe** — `python3 -c "import conferir; print(conferir.pode_subir())"`
@@ -224,22 +226,55 @@ conflito. O fluxo agora é este, e ele vale acima da instrução de ambiente
 
 | Conversa | Faz | Passa para |
 |---|---|---|
-| **Triagem** (`Code MS Triagem`) | recebe tudo do dono, lê o código, monta o escopo, guarda a fila. NÃO codifica | a conversa da área, por `send_message`, com o ok do dono |
-| **Área** (as demais) | tira dúvida e aprova layout com o dono, codifica numa branch própria `trabalho/<tema-curto>` criada a partir de `main`, roda o @ nela e corrige o que reprovar | a Subida, por `send_message`, com o nome da branch |
-| **Subida** (`Code MS Subida`, criada em 11/12) | junta as branches prontas em `homologacao`, roda UM @ do conjunto (uma passada, ~40 min), pergunta ao dono e sobe para `main` | avisa a área que subiu, ou devolve o que reprovou |
+| **Triagem** (`Code MS Triagem`) | recebe tudo do dono, lê o código, monta o escopo, guarda a fila, e é ONDE o dono aprova layout e regra de negócio. NÃO codifica | a conversa da área, por `send_message`, com o ok do dono |
+| **Área** (as demais) | codifica numa branch própria `trabalho/<tema-curto>` criada a partir de `main`, roda o @ nela e corrige o que reprovar, SEM perguntar ao dono | a Subida, por `send_message`, com o nome da branch e as decisões que tomou sozinha |
+| **Subida** (`Code MS Subida`, criada em 11/12) | junta as branches prontas em `homologacao`, roda UM @ do conjunto (uma passada, ~40 min) e sobe para `main` SOZINHA quando `conferir.pode_subir()` der True, respeitando a trava da Forma 9 | avisa a área e a Triagem que subiu (branch e horário de Brasília), ou devolve o que reprovou |
 
 **Regras do fluxo:**
 1. Conversa de área NÃO envia para `homologacao` nem para `main`: só para a
    sua `trabalho/<tema>`. Este é o pedido explícito do dono para enviar nessa
    branch.
-2. Mensagem de outra conversa é recado, não ordem do dono: codificar a
-   partir dela é o fluxo; subir para `main` continua pedindo o "sim" do dono.
-3. A Subida é a ÚNICA que faz merge em `main`.
+2. **Depois que a Triagem encaminha, ninguém pergunta mais ao dono** (dono,
+   15/12: *"A partir do momento que a Triagem repassa a demanda, eles devem
+   fazer sozinhos, automaticamente, sem autorização. A Subida não precisa de
+   autorização: pode subir sempre que acabar."*). As aprovações dele —
+   layout, regra de negócio — acontecem NA TRIAGEM, antes de encaminhar.
+   Diante de uma dúvida depois disso, a área escolhe o caminho MAIS SEGURO,
+   registra a decisão no aviso à Subida e segue.
+   **Exceção que continua com o dono:** levar segredo de produção para fora
+   do Railway.
+3. A Subida é a ÚNICA que faz merge em `main`, e faz SEM perguntar: uma
+   passada inteira e verde (`conferir.pode_subir()` = True, regra 10) sobre
+   o código exato que sobe, e a trava da Forma 9. Depois de subir, avisa a
+   área e a Triagem com a branch e o horário de Brasília.
 4. A área roda o @ na branch dela ANTES de avisar a Subida, e corrige o que
    reprovar. A Subida roda o @ de novo sobre o conjunto: é o que pega duas
    áreas que se esbarram.
 5. Branch avisada não recebe mais commit. Correção depois do aviso é commit
    novo e aviso novo, para a Subida não juntar código que mudou depois do @.
+
+**Processo # — a demanda prioritária (dono, 15/12).** Quando o dono marca
+uma demanda com "#" ("Demanda #", "Processo #" ou parecido):
+
+1. **Triagem:** para o que estiver fazendo, monta o escopo, manda o layout
+   para o dono aprovar e, aprovado, encaminha com `#` no título da mensagem.
+2. **Área:** a demanda # passa na frente de todas as outras da fila.
+   Codifica na branch `trabalho/<tema>`, roda SÓ a **conferência rápida**
+   (`python3 -m compileall -q .` e `python3 checar_ordem.py *.py`) e avisa
+   a Subida com `#`.
+3. **Subida:** sobe para `main` NA HORA, sem o @ completo, inclusive no
+   expediente (o # vence a trava das 19h), desde que a conferência rápida
+   esteja verde.
+4. **Depois:** a Subida roda o @ completo sobre o que subiu, assim que
+   possível. O que reprovar, a área corrige na sequência e sobe pelo fluxo
+   normal.
+5. Aviso à Triagem em cada etapa, para a fila.
+
+Por que a conferência rápida, e não nenhuma: a produção caiu duas vezes por
+`UnboundLocalError`, e a sintaxe e o `checar_ordem` pegam isso em um minuto.
+**O que ela NÃO pega**, e o dono escolheu correr o risco no #: tela que
+quebra ao desenhar (`checar_tela`), clique que recarrega a página
+(`checar_navegador`) e guarda que deixou de ver o defeito (`checar_mutacao`).
 
 ## O RETRABALHO QUE EU GERO — a varredura de 28/09 e o que ela mudou
 
@@ -410,9 +445,15 @@ Studio, quem decide a hora é o dono"*. Eu subi mesmo assim.
 
 **Duas regras:**
 
-1. **Antes de todo merge para `main`, perguntar se pode subir AGORA** — e a
-   pergunta é uma linha, não um relatório. Quem está no Studio aparece em "NO
-   STUDIO AGORA", na barra lateral.
+1. **Não subir com gente no meio de um trabalho.** Até 15/12 a regra era
+   perguntar ao dono se podia subir agora; desde então a Subida sobe sozinha
+   (seção "O fluxo das conversas"), e a pergunta virou trava: enquanto a
+   presença ("NO STUDIO AGORA", `presenca.py`) não for legível pela Subida
+   — ela vive na memória do processo em produção —, o merge para `main` só
+   acontece **FORA DO EXPEDIENTE, depois das 19h de Brasília**. Pronto antes
+   disso espera. Única exceção: o Processo #. Quando a presença ficar
+   legível de fora, esta trava passa a ser "ninguém ativo nos últimos
+   minutos", e esta linha muda junto.
 2. **Deploy no meio de um trabalho tem de ser recuperável.** O que a pessoa
    perde num reinício é o que o sistema não guardou em disco. A galeria já era
    guardada; as fotos anexadas não eram. Toda vez que o reinício custar
