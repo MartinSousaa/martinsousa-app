@@ -18,10 +18,15 @@ AS TRAVAS
    pausado: aparece na tela como «parcial».
 5. Só `paused` / `active`. Nunca `closed` nem `deleted`.
 
-A SHOPEE: a leitura e a pausa ainda NÃO existem aqui. A rota de retirar o
-anúncio da venda não foi lida na documentação oficial (o host recusou a
-leitura automática, 15/12), e chamada de escrita não se escreve de memória.
-Os anúncios SHP aparecem na conferência como «Shopee: ainda sem rota».
+A SHOPEE (doc oficial v2, trazida pela Triagem em 15/12): lê por
+`get_item_base_info` (50 por vez; NORMAL = no ar, UNLIST = fora) e tira/põe
+por `unlist_item` (POST, 50 por vez, {item_id, unlist}). A resposta traz
+`success_list` e `failure_list`, e a failure_list se lê SEMPRE: item em
+promoção não sai do ar (error_cannt_unlisted_in_promotion) — e as duas lojas
+têm uma promoção geral até 30/04. Medir com 1 item real antes do lote.
+
+O ACESSO QUE CAI NO MEIO (15/12, a exclusão do ML): conta sem token vira erro
+por anúncio na tela, nunca silêncio; e a memória é gravada aos pedaços.
 
 REDE
 ----
@@ -184,6 +189,57 @@ def mudar_ml(conta, tok, item, status, req):
     return True, "pausado" if status == "paused" else "reativado"
 
 
+ANTES_NO_AR = ("active", "NORMAL")     # ML e Shopee: o que estava no ar
+LOTE_SHOPEE = 50
+
+
+def conferir_shopee(loja, cred, itens, chamar):
+    """Mesmo formato de `conferir_ml`. `chamar` = shopee_api.chamar. Só lê."""
+    fora = {"pausar": [], "ja": [], "erros": []}
+    por_id = {str(i["item"]): i for i in itens}
+    ids = list(por_id)
+    lidos = {}
+    for k in range(0, len(ids), LOTE_SHOPEE):
+        lote = ids[k:k + LOTE_SHOPEE]
+        corpo, erro = chamar(cred, "/api/v2/product/get_item_base_info",
+                             {"item_id_list": ",".join(lote)})
+        if erro:
+            fora["erros"].extend((i, f"não consegui ler: {erro}") for i in lote)
+            continue
+        for b in ((corpo or {}).get("response") or {}).get("item_list") or []:
+            lidos[str(b.get("item_id"))] = b
+    for i, it in por_id.items():
+        if any(e[0] == i for e in fora["erros"]):
+            continue
+        b = lidos.get(i)
+        if b is None:
+            fora["erros"].append((i, f"a {loja.upper()} não tem este anúncio"))
+        elif b.get("item_status") == "UNLIST":
+            fora["ja"].append(it)
+        elif b.get("item_status") == "NORMAL":
+            fora["pausar"].append({**it, "status_antes": "NORMAL"})
+        else:
+            fora["erros"].append((i, f"situação «{b.get('item_status')}» — não mexo"))
+    return fora
+
+
+def mudar_shopee(cred, itens, tirar, escrever):
+    """[(it, ok, msg)] de UM lote de até 50. Lê success_list E failure_list:
+    o que não aparece em nenhuma das duas é falha, não sucesso."""
+    corpo = {"item_list": [{"item_id": int(i["item"]), "unlist": bool(tirar)} for i in itens]}
+    r, erro = escrever(cred, "/api/v2/product/unlist_item", corpo)
+    if erro:
+        return [(i, False, erro) for i in itens]
+    resp = (r or {}).get("response") or {}
+    oks = {str(x.get("item_id")) for x in resp.get("success_list") or []}
+    ruins = {str(x.get("item_id")): ", ".join(f"{v}" for k, v in x.items() if k != "item_id")
+             for x in resp.get("failure_list") or []}
+    verbo = "pausado" if tirar else "reativado"
+    return [(i, True, verbo) if str(i["item"]) in oks
+            else (i, False, ruins.get(str(i["item"])) or "a Shopee não confirmou")
+            for i in itens]
+
+
 def a_reativar(registros, agora):
     """As linhas da memória cuja hora chegou e que ainda não foram reativadas.
     Só o que o Studio pausou e estava ativo antes. Pura."""
@@ -191,7 +247,7 @@ def a_reativar(registros, agora):
     for i, r in enumerate(registros, 2):
         if str(r.get("reativado_em") or "").strip():
             continue
-        if str(r.get("status_antes") or "") != "active":
+        if str(r.get("status_antes") or "") not in ANTES_NO_AR:
             continue
         quando = str(r.get("reativar_em") or "").strip()
         try:
@@ -206,7 +262,7 @@ def a_reativar(registros, agora):
 def pendentes(registros):
     """O que o Studio pausou e ainda não reativou (para «Reativar agora»)."""
     return [{**r, "_linha": i} for i, r in enumerate(registros, 2)
-            if str(r.get("status_antes") or "") == "active"
+            if str(r.get("status_antes") or "") in ANTES_NO_AR
             and not str(r.get("reativado_em") or "").strip()]
 
 
@@ -258,7 +314,20 @@ def marcar_reativados(marcas, agora):
 ANOTAR_A_CADA = 20     # memória gravada aos poucos: reinício não a perde inteira
 
 
-def _trabalhar(conta, tok, itens, status, req, ao_terminar):
+def executor(conta, credencial, status, req=None, escrever=None):
+    """A função que muda UM lote desta conta: [it] → [(it, ok, msg)]."""
+    if conta.startswith("ml"):
+        req = req or _ml.requisitar
+
+        def f(lote):
+            return [(it, *mudar_ml(conta, credencial, it["item"], status, req)) for it in lote]
+        return f, 1
+    import shopee_api as _sp
+    escrever = escrever or _sp.escrever
+    return (lambda lote: mudar_shopee(credencial, lote, status == "paused", escrever)), LOTE_SHOPEE
+
+
+def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None):
     """`ao_terminar([(it, ok, msg)])` recebe os resultados em pedaços de
     ANOTAR_A_CADA — uma escrita na planilha por pedaço, não por anúncio."""
     buf = []
@@ -275,28 +344,45 @@ def _trabalhar(conta, tok, itens, status, req, ao_terminar):
                     for it, okk, _m in buf if okk)
         buf.clear()
 
-    for it in itens:
+    fazer, tam = executor(conta, tok, status, req, escrever)
+    for k in range(0, len(itens), tam):
+        lote = itens[k:k + tam]
         try:
-            ok, msg = mudar_ml(conta, tok, it["item"], status, req)
+            res = fazer(lote)
         except Exception as e:
-            ok, msg = False, f"caiu: {type(e).__name__}"
-        with _TRAVA:
-            a = _ANDAMENTO[conta]
-            a["feitos"] += 1
-            a["resultados"].append((it["item"], it.get("titulo", ""), ok, msg))
-        buf.append((it, ok, msg))
+            res = [(it, False, f"caiu: {type(e).__name__}") for it in lote]
+        for it, ok, msg in res:
+            with _TRAVA:
+                a = _ANDAMENTO[conta]
+                a["feitos"] += 1
+                a["resultados"].append((it["item"], it.get("titulo", ""), ok, msg))
+            buf.append((it, ok, msg))
         if len(buf) >= ANOTAR_A_CADA:
             _descarregar()
+        print(f"Pausar {conta.upper()}: {_ANDAMENTO[conta]['feitos']}/{len(itens)}")
     _descarregar()
     with _TRAVA:
         _ANDAMENTO[conta]["rodando"] = False
 
 
-def disparar(por_conta, tokens, status, ao_terminar, req=None):
-    req = req or _ml.requisitar
+def sem_acesso(conta, itens, erro, status="paused"):
+    """Conta sem token/credencial vira ERRO por anúncio — nunca silêncio."""
+    with _TRAVA:
+        _ANDAMENTO[conta] = {"total": len(itens), "feitos": len(itens), "rodando": False,
+                             "acao": status,
+                             "resultados": [(i["item"], i.get("titulo", ""), False,
+                                             f"não mexi: sem acesso ({erro})") for i in itens]}
+
+
+def disparar(por_conta, tokens, status, ao_terminar, req=None, escrever=None):
+    """`tokens`: {conta: token do ML | credencial da Shopee}, buscados na
+    thread da tela. Conta com itens e sem acesso vira erro (`sem_acesso`)."""
     threads = []
     for conta, itens in por_conta.items():
-        if not itens or conta not in tokens:
+        if not itens:
+            continue
+        if conta not in tokens:
+            sem_acesso(conta, itens, "acesso não buscado", status)
             continue
         with _TRAVA:
             if (_ANDAMENTO.get(conta) or {}).get("rodando"):
@@ -304,7 +390,8 @@ def disparar(por_conta, tokens, status, ao_terminar, req=None):
             _ANDAMENTO[conta] = {"total": len(itens), "feitos": 0, "resultados": [],
                                  "rodando": True, "acao": status}
         t = threading.Thread(target=_trabalhar,
-                             args=(conta, tokens[conta], itens, status, req, ao_terminar),
+                             args=(conta, tokens[conta], itens, status, req, ao_terminar,
+                                   escrever),
                              daemon=True)
         t.start()
         threads.append(t)
@@ -316,10 +403,17 @@ def andamento():
         return {c: {**a, "resultados": list(a["resultados"])} for c, a in _ANDAMENTO.items()}
 
 
+def acesso(conta):
+    """(token do ML | credencial da Shopee, erro). Na thread da tela."""
+    if conta.startswith("ml"):
+        return _ml.token(conta)
+    import shopee_api as _sp
+    return _sp.credencial_da_loja(conta)
+
+
 # ── Reativação agendada (fechar_expediente) ───────────────────────────────────
-def rodar_agendado(agora, log, simular=False, req=None):
+def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
     """Reativa o que venceu. Síncrono: roda fora do Studio. Devolve (ok, falhas)."""
-    req = req or _ml.requisitar
     try:
         venc = a_reativar(memoria(), agora)
     except Exception as e:
@@ -328,27 +422,30 @@ def rodar_agendado(agora, log, simular=False, req=None):
     if not venc:
         return 0, 0
     oks = falhas = 0
-    tokens, marcas = {}, []
+    marcas = []
+    por_conta = {}
     for r in venc:
-        conta = str(r.get("conta"))
-        if not conta.startswith("ml"):
-            log(f"  Pausas: {conta} {r.get('item')}: Shopee ainda sem rota — reative à mão")
-            falhas += 1
-            continue
+        por_conta.setdefault(str(r.get("conta")), []).append({**r, "item": str(r.get("item"))})
+    for conta, regs in por_conta.items():
         if simular:
-            log(f"  [simulado] reativaria {conta} {r.get('item')}")
+            log(f"  [simulado] reativaria {len(regs)} anúncio(s) da {conta.upper()}")
             continue
-        if conta not in tokens:
-            tokens[conta] = _ml.token(conta)
-        tok, erro = tokens[conta]
-        ok, msg = (False, erro) if erro else mudar_ml(conta, tok, r["item"], "active", req)
-        marcas.append((r["_linha"], "reativado" if ok else msg))
-        if len(marcas) >= 50:
-            _marcar_log(marcas, agora, log)
-        oks += ok
-        falhas += not ok
-        if not ok:
-            log(f"  Pausas: FALHOU {conta} {r.get('item')}: {msg}")
+        cred, erro = acesso(conta)
+        if erro:
+            res = [(r, False, f"sem acesso ({erro})") for r in regs]
+        else:
+            fazer, tam = executor(conta, cred, "active", req, escrever)
+            res = []
+            for k in range(0, len(regs), tam):
+                res += fazer(regs[k:k + tam])
+        for r, ok, msg in res:
+            marcas.append((r["_linha"], "reativado" if ok else msg))
+            oks += ok
+            falhas += not ok
+            if not ok:
+                log(f"  Pausas: FALHOU {conta} {r.get('item')}: {msg}")
+            if len(marcas) >= 50:
+                _marcar_log(marcas, agora, log)
     _marcar_log(marcas, agora, log)
     log(f"Pausas: {oks} reativado(s), {falhas} falha(s).")
     return oks, falhas
@@ -386,15 +483,15 @@ def _ao_conferir():
     conf = {}
     for c in sorted({i["conta"] for i in itens}):
         dela = [i for i in itens if i["conta"] == c]
-        if not c.startswith("ml"):
-            conf[c] = {"pausar": [], "ja": [],
-                       "erros": [(i["item"], "Shopee: ainda sem rota") for i in dela]}
-            continue
-        tok, erro = _ml.token(c)
+        tok, erro = acesso(c)
         if erro:
             conf[c] = {"pausar": [], "ja": [], "erros": [(i["item"], erro) for i in dela]}
             continue
-        conf[c] = conferir_ml(c, tok, _uid(c), dela, _ml.requisitar)
+        if c.startswith("ml"):
+            conf[c] = conferir_ml(c, tok, _uid(c), dela, _ml.requisitar)
+        else:
+            import shopee_api as _sp
+            conf[c] = conferir_shopee(c, tok, dela, _sp.chamar)
     st.session_state["pa_conf"] = conf
     st.session_state.pop("pa_armado", None)
 
@@ -410,7 +507,7 @@ def _desarmar():
 def _ao_pausar(qual, quem):
     import placar_core as _pc
     conf = st.session_state.get("pa_conf") or {}
-    por_conta = {c: v["pausar"] for c, v in conf.items() if c.startswith("ml")}
+    por_conta = {c: v["pausar"] for c, v in conf.items()}
     if qual == "teste":
         sobra, corte = TESTE, {}
         for c, its in por_conta.items():
@@ -423,8 +520,10 @@ def _ao_pausar(qual, quem):
     tokens = {}
     for c, its in por_conta.items():
         if its:
-            tok, erro = _ml.token(c)
-            if not erro:
+            tok, erro = acesso(c)
+            if erro:
+                sem_acesso(c, its, erro)
+            else:
                 tokens[c] = tok
 
     def _anota(conta):
@@ -434,7 +533,8 @@ def _ao_pausar(qual, quem):
         return f
 
     for c, its in por_conta.items():
-        disparar({c: its}, tokens, "paused", _anota(c))
+        if c in tokens:
+            disparar({c: its}, tokens, "paused", _anota(c))
     st.session_state.pop("pa_armado", None)
     st.session_state.pop("pa_conf", None)
 
@@ -444,12 +544,12 @@ def _ao_reativar_agora():
     pend = pendentes(regs)
     tokens, por_conta = {}, {}
     for r in pend:
-        c = str(r.get("conta"))
-        if c.startswith("ml"):
-            por_conta.setdefault(c, []).append(r)
-    for c in por_conta:
-        tok, erro = _ml.token(c)
-        if not erro:
+        por_conta.setdefault(str(r.get("conta")), []).append({**r, "item": str(r.get("item"))})
+    for c, its in por_conta.items():
+        tok, erro = acesso(c)
+        if erro:
+            sem_acesso(c, its, erro, "active")
+        else:
             tokens[c] = tok
     import placar_core as _pc
     agora = _pc.agora_br()
@@ -458,7 +558,7 @@ def _ao_reativar_agora():
         marcar_reativados([(it["_linha"], "reativado" if okk else m) for it, okk, m in res],
                           agora)
 
-    disparar(por_conta, tokens, "active", _marca)
+    disparar({c: v for c, v in por_conta.items() if c in tokens}, tokens, "active", _marca)
 
 
 @st.fragment(run_every="3s")
@@ -514,6 +614,9 @@ def pagina(usuario_logado=None):
             with st.expander(f"⚠️ {len(erros)} não serão pausados"):
                 for c, (item, motivo) in erros[:300]:
                     st.markdown(f"**{c.upper()}** · {item} — {motivo}")
+        if any(c.startswith("shp") and v["pausar"] for c, v in conf.items()):
+            st.info("Shopee: item em PROMOÇÃO não sai do ar (a Shopee recusa). As duas lojas "
+                    "têm promoção geral até 30/04 — o teste com 5 mostra a resposta real.")
         hoje = _pc.agora_br().date()
         c1, c2 = st.columns(2)
         c1.date_input("Reativar em", min_value=hoje, format="DD/MM/YYYY", key="pa_dia")
@@ -677,6 +780,73 @@ if __name__ == "__main__":
     for _t in _th:
         _t.join(5)
     ok("thread: memória anotada em pedaços de 20, não por anúncio", _lotes == [20, 20, 5])
+
+    # SHOPEE, na forma da doc v2 (get_item_base_info / unlist_item).
+    _vistos = []
+
+    def _chamar(cred, cam, params=None):
+        _vistos.append((cam, params))
+        ids = params["item_id_list"].split(",")
+        st_ = {"1": "NORMAL", "2": "UNLIST", "3": "BANNED"}
+        return {"response": {"item_list": [{"item_id": int(i), "item_status": st_[i]}
+                                           for i in ids if i in st_]}}, ""
+    _cs = conferir_shopee("shp1", ("p", "k", "t", "s"),
+                          [{"item": str(i), "titulo": ""} for i in (1, 2, 3, 4)], _chamar)
+    ok("Shopee: NORMAL pausa, UNLIST já está fora, BANNED e sumido são erro",
+       [i["item"] for i in _cs["pausar"]] == ["1"] and [i["item"] for i in _cs["ja"]] == ["2"]
+       and {e[0] for e in _cs["erros"]} == {"3", "4"} and _cs["pausar"][0]["status_antes"] == "NORMAL")
+    _vistos.clear()
+    conferir_shopee("shp1", None, [{"item": str(i)} for i in range(120)], _chamar)
+    ok("Shopee: lê 50 por vez", [len(p["item_id_list"].split(",")) for _c, p in _vistos] == [50, 50, 20])
+    _env = []
+
+    def _escrever(cred, cam, corpo):
+        _env.append((cam, corpo))
+        return {"response": {
+            "success_list": [{"item_id": 1, "unlist": True}],
+            "failure_list": [{"item_id": 5, "failed_reason": "error_cannt_unlisted_in_promotion"}]}}, ""
+    _rs = mudar_shopee(None, [{"item": "1"}, {"item": "5"}, {"item": "9"}], True, _escrever)
+    ok("Shopee: POST unlist_item com item_id inteiro e unlist true",
+       _env[0] == ("/api/v2/product/unlist_item",
+                   {"item_list": [{"item_id": 1, "unlist": True}, {"item_id": 5, "unlist": True},
+                                  {"item_id": 9, "unlist": True}]}))
+    ok("Shopee: a failure_list chega por anúncio (promoção), e o que não voltou é falha",
+       [(r[1], r[2]) for r in _rs] == [(True, "pausado"),
+                                       (False, "error_cannt_unlisted_in_promotion"),
+                                       (False, "a Shopee não confirmou")])
+    ok("Shopee: reativar manda unlist false",
+       mudar_shopee(None, [{"item": "1"}], False, _escrever) and _env[-1][1]["item_list"][0]["unlist"] is False)
+    ok("Shopee: erro da chamada vira erro em cada anúncio do lote",
+       [r[1:] for r in mudar_shopee(None, [{"item": "1"}, {"item": "2"}], True,
+                                    lambda *a: (None, "Shopee: error_auth"))]
+       == [(False, "Shopee: error_auth")] * 2)
+    _lot = []
+    _th = disparar({"shp2": [{"item": str(i)} for i in range(120)]}, {"shp2": ("p", "k", "t", "s")},
+                   "paused", lambda res: None,
+                   escrever=lambda c, cam, corpo: (_lot.append(len(corpo["item_list"])), (
+                       {"response": {"success_list": corpo["item_list"]}}, ""))[1])
+    for _t in _th:
+        _t.join(5)
+    ok("thread Shopee: lotes de 50 e todos contados",
+       _lot == [50, 50, 20] and andamento()["shp2"]["feitos"] == 120)
+    # O ACESSO QUE CAI NO MEIO: conta sem acesso vira erro, não silêncio.
+    disparar({"ml3": [{"item": "MLB1", "titulo": "t"}]}, {}, "paused", lambda r: None)
+    ok("conta com itens e sem acesso vira erro por anúncio",
+       andamento()["ml3"]["resultados"][0][2] is False
+       and "sem acesso" in andamento()["ml3"]["resultados"][0][3])
+    ok("memória: status de antes da Shopee (NORMAL) também é reativado",
+       [r["item"] for r in pendentes([{"conta": "shp1", "item": "1", "status_antes": "NORMAL"},
+                                      {"conta": "shp1", "item": "2", "status_antes": "UNLIST"}])]
+       == ["1"])
+    import shopee_api as _sp
+    _ida = []
+    _sp.escrever(("1", "k", "tok", "9"), "/api/v2/product/unlist_item", {"a": 1},
+                 ida=lambda m, c, p, corpo=None: (_ida.append((m, c, p, corpo)), ({}, ""))[1])
+    ok("shopee_api.escrever: POST assinado de loja, corpo no JSON",
+       _ida[0][0] == "POST" and _ida[0][3] == {"a": 1}
+       and _ida[0][2]["shop_id"] == 9 and _ida[0][2]["access_token"] == "tok"
+       and _ida[0][2]["sign"] == _sp.assinar("k", "1", "/api/v2/product/unlist_item",
+                                             _ida[0][2]["timestamp"], "tok", "9"))
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
