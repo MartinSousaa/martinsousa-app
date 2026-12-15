@@ -393,20 +393,6 @@ def adotar_conferencia(estado, vez_da_sessao, ja_tem):
             and vez_da_sessao == estado["vez"] and not ja_tem)
 
 
-@st.fragment(run_every="2s")
-def _conferencia_ao_vivo():
-    c = conferindo()
-    if c["rodando"]:
-        for conta, (feitos, total) in sorted(c["por_conta"].items()):
-            st.progress(feitos / max(total, 1),
-                        text=f"Conferindo {conta.upper()}: {feitos} de {total}…")
-        return
-    if adotar_conferencia(c, st.session_state.get("eam_conf_vez"),
-                          bool(st.session_state.get("eam_conf"))):
-        st.session_state["eam_conf"] = c["resultado"]
-        st.rerun()
-
-
 def _armar(qual):
     st.session_state["eam_armado"] = qual
 
@@ -443,8 +429,7 @@ def _ao_ler_registro():
     st.session_state["eam_reg_res"] = resumo_do_registro(regs)
 
 
-@st.fragment(run_every="3s")
-def _andamento_ao_vivo():
+def _andamento_da_exclusao():
     a = andamento()
     if not a:
         return
@@ -474,7 +459,6 @@ def pagina(usuario_logado=None):
     st.markdown("### 🗑️ Excluir anúncios — Mercado Livre")
     st.caption("Sobe a Análise de Anúncios. Sai só o que tem «s» ou «sim» na coluna EXCLUIR? da aba "
                "Excluir (maiúsculo ou minúsculo); o resto fica.")
-    _andamento_ao_vivo()
     st.button("📜 O que ficou da última exclusão (lê o registro)", key="eam_reg",
               on_click=_ao_ler_registro)
     for c, v in sorted((st.session_state.get("eam_reg_res") or {}).items()):
@@ -484,9 +468,22 @@ def pagina(usuario_logado=None):
                 for item, msg in v["ficaram"][:300]:
                     st.markdown(f"{item} — {msg}")
     st.file_uploader("Planilha (.xlsx)", type=["xlsx"], key="eam_arq", on_change=_ao_subir)
-    itens = st.session_state.get("eam_itens")
     for a in st.session_state.get("eam_avisos") or []:
         st.warning(a)
+    _painel()
+
+
+# A TELA BRANCA DE 15/12 (20:36): havia DOIS fragmentos com run_every, um
+# deles dentro de um caminho que mudava ao terminar, e o que acompanhava a
+# conferência chamava st.rerun() ao fim. O navegador ficou pedindo, a cada
+# 1-2 s, um fragmento que o rerun completo tinha removido — e a tela não
+# voltou. Agora é UM fragmento, chamado SEMPRE no mesmo lugar da página, sem
+# condição antes dele, e nenhum st.rerun: o resultado da conferência é
+# adotado aqui dentro, na passada seguinte do próprio fragmento.
+@st.fragment(run_every="2s")
+def _painel():
+    _andamento_da_exclusao()
+    itens = st.session_state.get("eam_itens")
     if not itens:
         if itens is not None:
             st.info("Nenhum anúncio marcado com «s» ou «sim».")
@@ -494,13 +491,18 @@ def pagina(usuario_logado=None):
     cont = {c: sum(1 for i in itens if i["conta"] == c) for c in _ml.CONTAS}
     st.markdown(f"**{len(itens)} marcados** · " +
                 " · ".join(f"{c.upper()} {n}" for c, n in cont.items() if n))
-    conf = st.session_state.get("eam_conf")
-    _rodando = conferindo()["rodando"]
+    c_ = conferindo()
+    if adotar_conferencia(c_, st.session_state.get("eam_conf_vez"),
+                          bool(st.session_state.get("eam_conf"))):
+        st.session_state["eam_conf"] = c_["resultado"]
     st.button("🔎 Conferir no Mercado Livre (não muda nada)", key="eam_conferir",
-              on_click=_ao_conferir, disabled=_rodando)
-    _conferencia_ao_vivo()
-    if _rodando:
+              on_click=_ao_conferir, disabled=c_["rodando"])
+    if c_["rodando"]:
+        for conta, (feitos, total) in sorted(c_["por_conta"].items()):
+            st.progress(feitos / max(total, 1),
+                        text=f"Conferindo {conta.upper()}: {feitos} de {total}…")
         return
+    conf = st.session_state.get("eam_conf")
     if not conf:
         return
     n_exc = sum(len(v["excluir"]) for v in conf.values())
@@ -725,6 +727,22 @@ if __name__ == "__main__":
     ok("a conferência não lê session_state",
        "session_state" not in _insp.getsource(_conferir_tudo)
        and "session_state" not in _insp.getsource(conferir_em_fundo))
+
+    # A TELA BRANCA (15/12): UM fragmento ao vivo, chamado sem condição antes
+    # dele, e nenhum st.rerun no módulo (por AST: comentário não conta).
+    import ast as _ast
+    _arv = _ast.parse(open(__file__, encoding="utf-8").read())
+    _frag = [f.name for f in _arv.body if isinstance(f, _ast.FunctionDef)
+             and any("fragment" in _ast.unparse(d) for d in f.decorator_list)]
+    _reruns = [n for n in _ast.walk(_arv) if isinstance(n, _ast.Call)
+               and _ast.unparse(n.func).endswith("st.rerun")]
+    ok("um fragmento ao vivo só, e nenhum st.rerun", _frag == ["_painel"] and not _reruns)
+    _pag = next(f for f in _arv.body if isinstance(f, _ast.FunctionDef) and f.name == "pagina")
+    _ult = _pag.body[-1]
+    ok("o painel é a última coisa da página, sem if nem return antes dele",
+       isinstance(_ult, _ast.Expr) and _ast.unparse(_ult) == "_painel()"
+       and not any(isinstance(n, _ast.Return) for st_ in _pag.body[2:]
+                   for n in _ast.walk(st_)))
 
     # A tela: nenhum botão chama rede fora de on_click (custo por passada)
     import inspect
