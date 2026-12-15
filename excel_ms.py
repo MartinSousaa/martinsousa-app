@@ -207,6 +207,43 @@ def gravar(link, itens, aba=ABA_DIN):
     return feitos, ""
 
 
+# ── BLOCO: a BASE DE VENDAS (dono, 15/12) ───────────────────────────────────
+# Dezenas de vendas por dia × 44 colunas: uma chamada por célula seria
+# milhares. Aqui é UMA chamada por bloco de linhas, e só nas linhas pedidas.
+
+def ler_faixa(link, aba, endereco, campos="values"):
+    """({campo: matriz, "endereco": ...}, erro) de uma faixa. `campos` é o
+    $select da Graph: values, text, formulasR1C1, numberFormat."""
+    it, erro = item_do_link(link)
+    if erro:
+        return None, erro
+    j, erro = _pedir("GET", _livro(it) + _aba_url(aba)
+                     + f"/range(address='{endereco}')?$select=address,{campos}")
+    if erro:
+        return None, erro
+    fora = {c: j.get(c) or [] for c in campos.split(",")}
+    fora["endereco"] = j.get("address", "")
+    return fora, ""
+
+
+def gravar_bloco(link, aba, endereco, formulas_r1c1, formatos=None):
+    """("", ) ou erro. UM PATCH na faixa `endereco` com a matriz inteira.
+
+    `formulas_r1c1`: uma linha por linha da faixa; célula que começa com "="
+    vira fórmula (R1C1: a linha se ajusta sozinha), o resto vira valor, e
+    None deixa a célula como está — é assim que a Graph lê a matriz.
+    `formatos`: a mesma forma, com o numberFormat (a data precisa dele)."""
+    it, erro = item_do_link(link)
+    if erro:
+        return erro
+    corpo = {"formulasR1C1": formulas_r1c1}
+    if formatos:
+        corpo["numberFormat"] = formatos
+    _, erro = _pedir("PATCH", _livro(it) + _aba_url(aba)
+                     + f"/range(address='{endereco}')", json=corpo)
+    return erro
+
+
 # ── ONDE GRAVAR — função pura, para ser testada sem rede ────────────────────
 
 def _norm(s):
@@ -435,6 +472,20 @@ if __name__ == "__main__":
         globals()["_pedir"] = lambda m, c, **k: (None, "HTTP 423: arquivo bloqueado")
         ok("erro no meio para e diz em que célula parou",
            gravar("x", [{"celula": "Y61", "novo": 1}]) == (0, "Y61: HTTP 423: arquivo bloqueado"))
+        _pedidos.clear()
+        globals()["_pedir"] = lambda m, c, **k: (_pedidos.append((m, c, k.get("json"))), ({}, ""))[1]
+        _blk = [["=R[-1]C+1", 46331, None], ["=R[-1]C+1", 46331, "x"]]
+        ok("gravar_bloco: UM PATCH na faixa, com a matriz inteira e o formato",
+           gravar_bloco("x", "BASE DE VENDAS 2026", "A10:C11", _blk, [["@"] * 3] * 2) == ""
+           and len(_pedidos) == 1 and "A10:C11" in _pedidos[0][1]
+           and "BASE%20DE%20VENDAS%202026" in _pedidos[0][1]
+           and _pedidos[0][2] == {"formulasR1C1": _blk, "numberFormat": [["@"] * 3] * 2})
+        globals()["_pedir"] = lambda m, c, **k: ({"address": "X!F1:F2", "values": [["Pedido"], [7]]}, "")
+        _fx, _e = ler_faixa("x", "BASE", "F1:F2")
+        ok("ler_faixa devolve a matriz pedida", not _e and _fx["values"] == [["Pedido"], [7]])
+        globals()["_pedir"] = lambda m, c, **k: (None, "HTTP 423: arquivo bloqueado")
+        ok("gravar_bloco devolve o erro da Graph",
+           gravar_bloco("x", "B", "A1:A1", [[1]]) == "HTTP 423: arquivo bloqueado")
     finally:
         globals()["item_do_link"], globals()["_pedir"] = _g_item, _g_pedir
     ok("outro ano não grava na DIN (ela não tem coluna de ano)",
