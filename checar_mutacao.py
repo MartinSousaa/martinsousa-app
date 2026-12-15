@@ -5595,6 +5595,13 @@ MUTACOES = [
         ["python3", "mp_tela.py"],
     ),
     (
+        'a rotina de promoções volta a calar a conta que não leu (14/12)',
+        "promocoes_auto.py",
+        [('    for c, txt in leitura:\n        log(f"Promoções: {c.upper()}: {txt}")\n', '')],
+        None,
+        ["python3", "promocoes_auto.py"],
+    ),
+    (
         'a promoção encerrada volta a jogar fora o preço que o ML mandou (10/12)',
         "promocoes_historico.py",
         [('                                   "desconto_pct": _desconto(it)[2]})',
