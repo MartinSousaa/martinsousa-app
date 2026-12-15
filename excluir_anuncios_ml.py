@@ -214,11 +214,32 @@ def resumo_do_registro(regs):
     return fora
 
 
-def _trabalhar(conta, tok, itens, req, anotar=None, log=print):
+def log_railway(msg):
+    """Uma linha no log do Railway, JÁ. O `print` puro ficava no buffer da
+    saída padrão: o deploy das 20:44 de 15/12 cortou a exclusão com 215 de
+    1.573 e nenhuma linha dela tinha chegado ao log. stderr + flush, como o
+    resto do Studio (`fechar_expediente._log`, `inter_auto`)."""
+    import sys
+    print(msg, file=sys.stderr, flush=True)
+
+
+def linha_de_inicio(por_conta, quem):
+    """A linha do começo: a Subida lê antes de reiniciar o Studio. Pura."""
+    n = sum(len(v) for v in por_conta.values())
+    contas = ", ".join(f"{c.upper()} {len(v)}" for c, v in sorted(por_conta.items()) if v)
+    return f"Excluir: começou, {n} anúncio(s) ({contas}), por {quem or '?'}"
+
+
+def linha_de_fim(conta, feitos, total, falhas):
+    return f"Excluir {conta.upper()}: TERMINOU, {feitos}/{total}, {falhas} falha(s)"
+
+
+def _trabalhar(conta, tok, itens, req, anotar=None, log=None):
     """A thread de UMA conta. Tudo chega por argumento (Forma 6). A cada
     ANOTAR_A_CADA, o pedaço vai para o registro e para o log: um reinício
     no meio deixa rastro de até onde foi."""
     anotar = anotar or _anotar_planilha
+    log = log or log_railway
     import placar_core as _pc
     buf, falhas, feitos = [], 0, 0
 
@@ -247,6 +268,7 @@ def _trabalhar(conta, tok, itens, req, anotar=None, log=print):
         if len(buf) >= ANOTAR_A_CADA:
             _descarregar()
     _descarregar()
+    log(linha_de_fim(conta, feitos, len(itens), falhas))
     with _TRAVA:
         _ANDAMENTO[conta]["rodando"] = False
 
@@ -260,10 +282,13 @@ def sem_token(conta, itens, erro):
                                              f"não excluí: sem token ({erro})") for i in itens]}
 
 
-def disparar(por_conta, tokens, req=None, anotar=None):
+def disparar(por_conta, tokens, req=None, anotar=None, quem="", log=None):
     """Uma thread por conta. `tokens` já buscados na thread da tela. Conta
     com itens e sem token vira erro (`sem_token`), nunca silêncio."""
     req = req or _ml.requisitar
+    log = log or log_railway
+    if any(por_conta.values()):
+        log(linha_de_inicio(por_conta, quem))
     threads = []
     for conta, itens in por_conta.items():
         if not itens:
@@ -276,8 +301,8 @@ def disparar(por_conta, tokens, req=None, anotar=None):
                 continue            # dois cliques não disparam duas vezes
             _ANDAMENTO[conta] = {"total": len(itens), "feitos": 0,
                                  "resultados": [], "rodando": True}
-        t = threading.Thread(target=_trabalhar, args=(conta, tokens[conta], itens, req, anotar),
-                             daemon=True)
+        t = threading.Thread(target=_trabalhar,
+                             args=(conta, tokens[conta], itens, req, anotar, log), daemon=True)
         t.start()
         threads.append(t)
     return threads
@@ -401,7 +426,7 @@ def _desarmar():
     st.session_state.pop("eam_armado", None)
 
 
-def _ao_excluir(qual):
+def _ao_excluir(qual, quem=""):
     conf = st.session_state.get("eam_conf") or {}
     por_conta = {c: v["excluir"] for c, v in conf.items()}
     if qual == "teste":
@@ -417,7 +442,7 @@ def _ao_excluir(qual):
                 sem_token(c, its, erro)
             else:
                 tokens[c] = tok
-    disparar({c: its for c, its in por_conta.items() if c in tokens}, tokens)
+    disparar({c: its for c, its in por_conta.items() if c in tokens}, tokens, quem=quem)
     st.session_state.pop("eam_armado", None)
     st.session_state.pop("eam_conf", None)   # o que mudou se confere de novo
 
@@ -470,6 +495,7 @@ def pagina(usuario_logado=None):
     st.file_uploader("Planilha (.xlsx)", type=["xlsx"], key="eam_arq", on_change=_ao_subir)
     for a in st.session_state.get("eam_avisos") or []:
         st.warning(a)
+    st.session_state["eam_quem"] = str(usuario_logado or "")
     _painel()
 
 
@@ -522,7 +548,7 @@ def _painel():
                    "agora. Não tem volta.")
         c1, c2 = st.columns(2)
         c1.button("✅ Confirmar", key="eam_sim", type="primary",
-                  on_click=_ao_excluir, args=(armado,))
+                  on_click=_ao_excluir, args=(armado, st.session_state.get("eam_quem", "")))
         c2.button("Cancelar", key="eam_nao", on_click=_desarmar)
         return
     c1, c2 = st.columns(2)
@@ -681,8 +707,26 @@ if __name__ == "__main__":
     _ANDAMENTO["ml4"] = {"total": 45, "feitos": 0, "resultados": [], "rodando": True}
     _trabalhar("ml4", "T", [{"item": f"MLB1{n}", "titulo": ""} for n in range(45)],
                lambda *a, **k: ({}, ""), anotar=lambda l: _anot2.append(len(l)), log=_log.append)
+    ok("fim: linha TERMINOU no log", _log[-1] == "Excluir ML4: TERMINOU, 45/45, 0 falha(s)")
+    _log = _log[:-1]
     ok("registro em pedaços de 20 e uma linha de log por pedaço",
        _anot2 == [20, 20, 5] and _log[-1] == "Excluir ML4: 45/45, 0 falha(s)")
+    _li = []
+    _ANDAMENTO.clear()
+    for _t in disparar({"ml1": [{"item": "MLB1", "titulo": ""}], "ml2": []}, {"ml1": "T"},
+                       req=lambda *a, **k: ({}, ""), anotar=lambda l: None, quem="léo",
+                       log=_li.append):
+        _t.join(5)
+    ok("início: uma linha com o total, as contas e quem disparou, ANTES das outras",
+       _li[0] == "Excluir: começou, 1 anúncio(s) (ML1 1), por léo"
+       and _li[-1].startswith("Excluir ML1: TERMINOU"))
+    import io as _io, contextlib as _cl
+    _err = _io.StringIO()
+    with _cl.redirect_stderr(_err):
+        log_railway("x")
+    ok("o log vai para stderr (o print puro ficava no buffer e o deploy o perdia)",
+       _err.getvalue() == "x\n")
+    _ANDAMENTO.clear()
     _rs = resumo_do_registro([{"conta": "ml1", "item": "A", "ok": "FALSE", "mensagem": "400"},
                               {"conta": "ml1", "item": "A", "ok": "TRUE", "mensagem": "excluído"},
                               {"conta": "ml1", "item": "B", "ok": "FALSE",
