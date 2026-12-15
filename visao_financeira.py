@@ -779,9 +779,11 @@ if __name__ == "__main__":
         return ({"paging": {"total": 2}, "results": [
             {"status": "approved", "money_release_date": "2026-11-15T10:00:00.000-04:00",
              "money_release_status": "pending", "transaction_amount_refunded": 0,
+             "collector_id": 233026091,
              "transaction_details": {"net_received_amount": 100.0}},
             {"status": "approved", "money_release_date": "2026-11-10T10:00:00.000-04:00",
              "money_release_status": "pending", "transaction_amount_refunded": 0,
+             "collector_id": 233026091,
              "transaction_details": {"net_received_amount": 40.0}}]}, "")
     _mt._guardada().clear()
     ok("antes de alguém ler, a faixa diz que não leu — e não mostra zero",

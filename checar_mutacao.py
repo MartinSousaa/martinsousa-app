@@ -5942,6 +5942,20 @@ MUTACOES = [
         "        os.makedirs(tmp, exist_ok=True)\n        return _roda(cmd, limite)\n",
         ["python3", "conferir.py", "--autoteste"],
     ),
+    (
+        "as compras da conta voltam a contar como retido do Mercado Pago (15/12)",
+        "mp_api.py",
+        '        if recebedor is None or (eu is not None and str(recebedor) != str(eu)):\n            r["pagos_pela_conta"] += 1\n',
+        '        if False:\n            r["pagos_pela_conta"] += 1\n',
+        ["python3", "mp_api.py"],
+    ),
+    (
+        "o pagamento que libera hoje volta a ser contado como retido (15/12)",
+        "mp_api.py",
+        "        if quando > agora or dia_lib >= hoje:\n",
+        "        if quando > agora:\n",
+        ["python3", "mp_api.py"],
+    ),
 ]
 
 
