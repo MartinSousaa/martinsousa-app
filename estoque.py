@@ -877,6 +877,48 @@ def linhas_de_ajuste(fech, quem, quando, contagem_id, movs=()):
     return fora
 
 
+# ── INVENTÁRIO (dono, 15/12): corrige NA HORA ────────────────────────────────
+# A «Contagem» guardava o contado e só mexia no estoque quando o gestor
+# fechava. O Inventário põe o físico no confirmado, produto a produto, pelo
+# mesmo ajuste do Estoque cadastrado (`linhas_de_ajuste_origem`). O registro
+# do que foi contado vai para `estoque_contados` com a contagem INVENTARIO:
+# a «Fechar (gestor)» de uma contagem antiga nunca o lê, e o mesmo produto
+# não é ajustado duas vezes.
+INVENTARIO = "inventario"
+
+
+def linhas_de_inventario(p, contado_v, contado_a, saldo_o, quem, quando, onde=""):
+    """Os movimentos que põem o FÍSICO de varejo e de atacado no contado. Pura.
+
+    `contado_*` None = não contou aquela origem: ela fica como está (o
+    atacado que ninguém digitou não pode virar zero)."""
+    pid = str(p["id"])
+    ajustes = []
+    for o, c in ((VAREJO, contado_v), (ATACADO, contado_a)):
+        if c is None:
+            continue
+        ajustes.append((p, o, int(c) - int(saldo_o.get((pid, FISICO, o), 0))))
+    obs = "inventário" + (f" · {onde}" if str(onde or "").strip() else "")
+    return linhas_de_ajuste_origem(ajustes, quem, quando, obs)
+
+
+def inventariado_hoje_em_outro_lugar(contados, pid, onde, hoje):
+    """[{onde, qtd, quem, quando}] do MESMO produto inventariado HOJE em
+    outro lugar (dono, 15/12: o risco é contar só uma prateleira e apagar a
+    outra). `hoje` = "dd/mm/aaaa". Pura."""
+    meu = " ".join(str(onde or "").split()).casefold()
+    fora = []
+    for c in contados:
+        if (str(c.get("contagem")) != INVENTARIO or str(c.get("produto_id")) != str(pid)
+                or not str(c.get("quando") or "").startswith(hoje)):
+            continue
+        lugar = " ".join(str(c.get("onde") or "").split())
+        if lugar.casefold() != meu:
+            fora.append({"onde": lugar, "qtd": inteiro(c.get("qtd")), "quem": c.get("quem", ""),
+                         "quando": str(c.get("quando") or "")})
+    return fora
+
+
 def linhas_de_zerar(p, movs, quem, quando, obs):
     """Os movimentos que ZERAM um produto em todo lugar (físico e Fulls),
     origem a origem. Pura. Usado quando o produto sem nome ganha variações
@@ -1213,6 +1255,91 @@ def sem_sku(produtos, tabela):
     return fora
 
 
+# ── SKU CRIADO NO STUDIO (dono, 15/12) ───────────────────────────────────────
+# Só o dono e o Renan abrem o Controle MS, e quem conta ou dá entrada travava
+# no produto que precisa de SKU novo. O Studio cria o SKU e o guarda numa aba
+# DELE: o Controle MS é um .xlsx editado ao mesmo tempo pelo dono, e o
+# openpyxl joga fora a formatação condicional e as formas ao salvar
+# (controle_ms.py, «nunca grava»).
+ABA_SKUS = "estoque_skus"
+COL_SKUS = ["sku", "produto", "qtd", "custo_planilha", "custo_varejo", "custo_atacado",
+            "criado_por", "criado_em"]
+
+
+def codigo_do_custo(custo):
+    """A «regra do 1.000» do dono: R$ 10,00 = MS-1000. Pura.
+
+    Custo × 100, sem zero à esquerda a partir de R$ 1,00 (R$ 5,60 → MS-560);
+    abaixo de R$ 1,00, zeros à esquerda até 6 dígitos (R$ 0,76 → MS-000076)."""
+    cent = int(round(numero(custo, 0) * 100))
+    if cent <= 0:
+        return ""
+    return f"MS-{cent}" if cent >= 100 else f"MS-{cent:06d}"
+
+
+def _custo_txt(c):
+    return f"{float(c):.2f}".replace(".", ",")
+
+
+def linhas_de_sku(tabela, skus_studio):
+    """As duas fontes numa lista só: [{sku, custo, qtd, produto, fonte}]. Pura.
+    `tabela` = tabela_de_sku (Controle MS); `skus_studio` = a aba do Studio."""
+    out = [{"sku": s, "custo": l["custo"], "qtd": l["qtd"], "produto": l["produto"],
+            "fonte": "Controle MS"} for s, l in (tabela or {}).items()]
+    for r in skus_studio or []:
+        sku = normalizar_sku(r.get("sku"))
+        c = numero(r.get("custo_planilha"), -1)
+        if c < 0:
+            c = max(numero(r.get("custo_varejo"), -1), numero(r.get("custo_atacado"), -1))
+        if sku and c >= 0:
+            out.append({"sku": sku, "custo": round(c, 2), "qtd": max(inteiro(r.get("qtd"), 1), 1),
+                        "produto": str(r.get("produto") or "").strip(), "fonte": "Studio"})
+    return out
+
+
+def sku_livre(codigo, ocupados):
+    """O código com um 0 à frente até ficar livre (MS-560 ocupado → MS-0560). Pura."""
+    ocupados = {normalizar_sku(s) for s in ocupados}
+    cod = normalizar_sku(codigo)
+    while cod in ocupados:
+        cod = "MS-0" + cod[3:]
+    return cod
+
+
+def consulta_por_custo(tabela, skus_studio, custo):
+    """O que a consulta responde para o CUSTO DA UNIDADE digitado. Pura.
+
+    PELO CUSTO, NUNCA PELO CÓDIGO (dono, 15/12: «e se houver cadastro de R$
+    56,00 com MS-560?»): 18 de 692 SKUs do Controle MS não seguem custo × 100
+    (MS-2450 = R$ 21,50). Procura as linhas de UMA peça com aquele custo.
+
+    {"tipo": "achou"|"criar"|"pacote"|"erro", "sku", "produto", "custo",
+     "novo", "pacote"}: achou → o SKU existente; senão, o código livre para criar.
+    """
+    c = numero(custo, -1)
+    if c <= 0:
+        return {"tipo": "erro", "sku": "", "produto": "", "custo": None, "novo": "", "pacote": 0}
+    c = round(c, 2)
+    linhas = linhas_de_sku(tabela, skus_studio)
+    for l in reversed(linhas):          # o Studio vem depois: o mais novo vence
+        if l["qtd"] == 1 and abs(l["custo"] - c) < 0.005:
+            return {"tipo": "achou", "sku": l["sku"], "produto": l["produto"], "custo": c,
+                    "novo": "", "pacote": 0}
+    calc = codigo_do_custo(c)
+    novo = sku_livre(calc, [l["sku"] for l in linhas])
+    pac = max((l["qtd"] for l in linhas if l["sku"] == calc and l["qtd"] > 1), default=0)
+    return {"tipo": "pacote" if pac else "criar", "sku": calc, "produto": "", "custo": c,
+            "novo": novo, "pacote": pac}
+
+
+def linha_de_sku_nova(sku, produto, custo, origem, quem, quando):
+    """A linha da aba `estoque_skus`. Quantidade 1: o Studio cria SKU de UNIDADE. Pura."""
+    ct = _custo_txt(numero(custo))
+    return {"sku": normalizar_sku(sku), "produto": " ".join(str(produto or "").split()), "qtd": "1",
+            "custo_planilha": ct, "custo_varejo": ct if origem == VAREJO else "",
+            "custo_atacado": ct if origem == ATACADO else "", "criado_por": quem, "criado_em": quando}
+
+
 def _tabela_de_sku_sem_cache():
     """(tabela, erro). Lê a aba do Controle MS UMA vez por TTL."""
     import controle_ms as _cms
@@ -1262,6 +1389,10 @@ def _contagem_sem_cache():
     return _ler(ABA_CONTAGENS, COL_CONTAGENS), _ler(ABA_CONTADOS, COL_CONTADOS)
 
 
+def _skus_sem_cache():
+    return _ler(ABA_SKUS, COL_SKUS)
+
+
 try:
     import streamlit as _st
     carregar = _st.cache_data(ttl=120, show_spinner=False)(_carregar_sem_cache)
@@ -1270,6 +1401,7 @@ try:
     # 20 s, e não 2 min: com várias pessoas contando, o fechamento precisa
     # ver o que o celular do outro acabou de gravar.
     contagem = _st.cache_data(ttl=20, show_spinner=False)(_contagem_sem_cache)
+    skus = _st.cache_data(ttl=120, show_spinner=False)(_skus_sem_cache)
     # Dez minutos, o mesmo TTL do download (`controle_ms.TTL_SEG`): sem cache
     # o Painel abriria o .xlsx de 12 MB a cada tecla.
     tabela_de_sku_da_planilha = _st.cache_data(ttl=600, show_spinner=False)(_tabela_de_sku_sem_cache)
@@ -1279,10 +1411,11 @@ except Exception:          # fora do Streamlit (auto-teste)
     compras = _compras_sem_cache
     trocas = _trocas_sem_cache
     contagem = _contagem_sem_cache
+    skus = _skus_sem_cache
 
 
 def _limpar_cache():
-    for f in (carregar, compras, trocas, contagem):
+    for f in (carregar, compras, trocas, contagem, skus):
         try:
             f.clear()
         except Exception:
@@ -1360,6 +1493,11 @@ def gravar_contado(contagem_id, produto_id, qtd, onde, quem, quando):
     return _anexar(ABA_CONTADOS, COL_CONTADOS, [{"contagem": contagem_id, "produto_id": produto_id,
                                                  "qtd": str(int(qtd)), "onde": onde, "quem": quem,
                                                  "quando": quando}])
+
+
+def gravar_sku(linha):
+    """Grava o SKU criado na aba do Studio (NUNCA no Controle MS)."""
+    return _anexar(ABA_SKUS, COL_SKUS, [linha])
 
 
 def marcar_comprado(produto_id, quem, quando):
@@ -2221,5 +2359,62 @@ if __name__ == "__main__":
     finally:
         _cms_t.limpar, globals()["tabela_de_sku_da_planilha"] = _orig_sk
     ok("tabela_de_sku_agora: limpa o arquivo E a tabela, e só DEPOIS lê", _ord_sk == ["arquivo", "tabela", "le"])
+    # SKU PELO CUSTO (dono, 15/12). A tabela sai do MESMO leitor da aba real
+    # (tabela_de_sku), com os tipos que o pandas entrega do .xlsx: custo e
+    # quantidade em float. Os casos são os medidos no arquivo do dono.
+    _tb15 = tabela_de_sku(["DATA", "SKU", "PRODUTO", "QUANTIDADE", "CUSTO"], [
+        {"SKU": "MS-1980", "PRODUTO": "ABACAXI COM STRASS UNIDADE", "QUANTIDADE": 1.0, "CUSTO": 19.8},
+        {"SKU": "MS-3960", "PRODUTO": "ABACAXI COM STRASS PAR", "QUANTIDADE": 2.0, "CUSTO": 39.6},
+        {"SKU": "MS-2450", "PRODUTO": "FORA DO PADRÃO", "QUANTIDADE": 1.0, "CUSTO": 21.5},
+        {"SKU": "MS-560", "PRODUTO": "CADASTRO DE R$ 56", "QUANTIDADE": 1.0, "CUSTO": 56.0},
+        {"SKU": "MS-0060", "PRODUTO": "SEIS REAIS", "QUANTIDADE": 1.0, "CUSTO": 6.0}])
+    ok("codigo_do_custo: a regra do 1.000 (R$ 5,60 → MS-560 · R$ 19,80 → MS-1980 · R$ 10 → MS-1000)",
+       (codigo_do_custo("5,60"), codigo_do_custo(19.8), codigo_do_custo("10")) == ("MS-560", "MS-1980", "MS-1000"))
+    ok("codigo_do_custo: abaixo de R$ 1,00, zeros até 6 dígitos (0,76 → MS-000076 · 0,05 → MS-000005)",
+       (codigo_do_custo("0,76"), codigo_do_custo("0,05"), codigo_do_custo("0")) == ("MS-000076", "MS-000005", ""))
+    _c1 = consulta_por_custo(_tb15, [], "19,80")
+    ok("consulta_por_custo: R$ 19,80 ACHA o MS-1980 (abacaxi unidade)",
+       _c1["tipo"] == "achou" and _c1["sku"] == "MS-1980" and _c1["produto"] == "ABACAXI COM STRASS UNIDADE")
+    _c2 = consulta_por_custo(_tb15, [], "39,60")
+    ok("consulta_por_custo: R$ 39,60 NÃO acha o MS-3960 (é pacote de 2) e oferece o MS-03960",
+       _c2["tipo"] == "pacote" and _c2["pacote"] == 2 and _c2["novo"] == "MS-03960")
+    _c3 = consulta_por_custo(_tb15, [], "21,50")
+    ok("consulta_por_custo: pelo CUSTO, nunca pelo código — R$ 21,50 acha o MS-2450 (fora do padrão)",
+       _c3["tipo"] == "achou" and _c3["sku"] == "MS-2450")
+    _c4 = consulta_por_custo(_tb15, [], "5,60")
+    ok("consulta_por_custo: R$ 5,60 com o MS-560 ocupado por R$ 56,00 → cria o MS-0560",
+       _c4["tipo"] == "criar" and _c4["novo"] == "MS-0560")
+    ok("consulta_por_custo: R$ 0,76 cria o MS-000076",
+       consulta_por_custo(_tb15, [], "0,76")["novo"] == "MS-000076")
+    _st15 = [linha_de_sku_nova("ms-0560", "Porta 2 Relógio  + Jóias", "5,60", ATACADO, "renan", "15/12/2026 10:00")]
+    ok("linha_de_sku_nova: qtd 1, custo na coluna do lado (atacado), nome sem espaço duplo",
+       _st15[0]["qtd"] == "1" and _st15[0]["custo_atacado"] == "5,60" and not _st15[0]["custo_varejo"]
+       and _st15[0]["sku"] == "MS-0560" and _st15[0]["produto"] == "Porta 2 Relógio + Jóias")
+    _c5 = consulta_por_custo(_tb15, _st15, "5,60")
+    ok("consulta_por_custo: o SKU criado no Studio é achado na consulta seguinte (as DUAS fontes)",
+       _c5["tipo"] == "achou" and _c5["sku"] == "MS-0560" and _c5["produto"] == "Porta 2 Relógio + Jóias")
+    ok("sku_livre: põe 0 à frente até ficar livre", sku_livre("MS-560", ["MS-560", "ms-0560"]) == "MS-00560")
+    # INVENTÁRIO: corrige o físico NA HORA, origem a origem.
+    _pi = {"id": "PI", "nome": "Porta 2 Relógio + Jóias", "custo": "5,60", "custo_atacado": "4,00"}
+    _soi = {("PI", FISICO, VAREJO): 5, ("PI", FISICO, ATACADO): 2, ("PI", "full_ml1", VAREJO): 9}
+    _li = linhas_de_inventario(_pi, 3, None, _soi, "myrella", "15/12/2026 10:00", "Prateleira B")
+    ok("linhas_de_inventario: varejo 5 → 3 (−2); atacado sem número fica como está; Full não é tocado",
+       [(l["origem"], l["qtd"], l["local"]) for l in _li] == [(VAREJO, "-2", FISICO)]
+       and _li[0]["tipo"] == AJUSTE_CONTAGEM and _li[0]["quem"] == "myrella"
+       and _li[0]["obs"] == "inventário · Prateleira B")
+    _li2 = linhas_de_inventario(_pi, 5, 4, _soi, "leo", "15/12/2026 10:00")
+    ok("linhas_de_inventario: bateu não grava; atacado 2 → 4 entra como atacado",
+       [(l["origem"], l["qtd"]) for l in _li2] == [(ATACADO, "2")])
+    _cont = [{"contagem": INVENTARIO, "produto_id": "PI", "qtd": "3", "onde": "Prateleira C",
+              "quem": "renan", "quando": "15/12/2026 09:00"},
+             {"contagem": INVENTARIO, "produto_id": "PI", "qtd": "1", "onde": "prateleira  b",
+              "quem": "renan", "quando": "15/12/2026 09:10"},
+             {"contagem": INVENTARIO, "produto_id": "PI", "qtd": "7", "onde": "Depósito",
+              "quem": "renan", "quando": "14/12/2026 09:00"},
+             {"contagem": "C123", "produto_id": "PI", "qtd": "8", "onde": "Loja",
+              "quem": "renan", "quando": "15/12/2026 09:00"}]
+    _oh = inventariado_hoje_em_outro_lugar(_cont, "PI", "Prateleira B", "15/12/2026")
+    ok("inventariado_hoje_em_outro_lugar: só HOJE, só inventário, e outro lugar (sem caixa/espaço)",
+       [(x["onde"], x["qtd"]) for x in _oh] == [("Prateleira C", 3)])
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

@@ -132,6 +132,10 @@ if aba == "Estoque":
     _E.gravar_contado = lambda c, pid, qt, onde, q, w: _db["ct"].append(
         {{"contagem": c, "produto_id": pid, "qtd": str(qt), "onde": onde, "quem": q}}) or 1
     _E.fechar_contagem = lambda c, q, w: [x.update(fechada_em=w) for x in _db["cg"] if x["id"] == c] and 1
+    _db.setdefault("sk", [])
+    _E.skus = lambda: list(_db["sk"])
+    _E.skus.clear = lambda: None
+    _E.gravar_sku = lambda l: _db["sk"].append(l) or 1
     # A aba HISTORICO SKU do Controle MS (12/11): um SKU de unidade e um de
     # PACOTE de 3, que o cadastro tem de recusar.
     _E.tabela_de_sku_da_planilha = lambda: ({{"MS-3500": {{"custo": 35.0, "qtd": 1, "produto": "Caneca"}},
@@ -326,6 +330,9 @@ def main():
             _q.nth(1).fill("2")
             pg.keyboard.press("Tab")
             pg.wait_for_timeout(1500)
+            # «Esta compra é» vem SEM nada marcado (dono, 15/12): escolhe-se.
+            pg.locator(".st-key-est_origem_entra").get_by_text("Varejo", exact=True).click()
+            pg.wait_for_timeout(1500)
             pg.get_by_role("button", name="CONFIRMAR ENTRADA").click()
             pg.wait_for_timeout(2500)
             _depois = _sal()
@@ -416,6 +423,9 @@ def main():
             pg.wait_for_timeout(1500)
             pg.locator("[class*=st-key-est_q_] input").first.fill("4")
             pg.keyboard.press("Tab")
+            pg.wait_for_timeout(1500)
+            # «Esta compra é» vem SEM nada marcado (dono, 15/12): escolhe-se.
+            pg.locator(".st-key-est_origem_entra").get_by_text("Varejo", exact=True).click()
             pg.wait_for_timeout(1500)
             pg.get_by_role("button", name="CONFIRMAR ENTRADA").click()
             pg.wait_for_timeout(2500)
@@ -511,11 +521,10 @@ def main():
             print(("ok    " if ok else "FALHA ") + f"estoque: painel põe a venda sem estoque na lista do Renan, "
                   f"grava o comprado e busca o nome com símbolo (renan={_renan}, comprado={_cmp}, "
                   f"busca={_achou.group(1) if _achou else None})")
-            # CONTAGEM (Parte 6, 11/11): o mesmo produto bipado 3 vezes conta
-            # 3; o produto que ninguém contou NÃO vira zero no ajuste.
-            pg.get_by_text("Contagem", exact=True).click()
-            pg.wait_for_timeout(2500)
-            pg.get_by_role("button", name="ABRIR CONTAGEM").click()
+            # INVENTÁRIO (era a Contagem; dono, 15/12): o mesmo produto
+            # bipado 3 vezes conta 3, o CONFIRMAR corrige o estoque NA HORA, e
+            # o produto que ninguém contou NÃO muda.
+            pg.get_by_text("Inventário", exact=True).click()
             pg.wait_for_timeout(2500)
             for _ in range(3):
                 pg.locator(".st-key-est_bipe input").click()
@@ -524,22 +533,16 @@ def main():
                 pg.wait_for_timeout(2500)
             _qct = pg.locator(".st-key-est_ct_q input").input_value()
             pg.get_by_role("button", name="CONFIRMAR E PRÓXIMO").click()
-            pg.wait_for_timeout(2500)
-            pg.get_by_text("Fechar (gestor)").click()
-            pg.wait_for_timeout(2500)
-            pg.get_by_role("button", name="AJUSTAR O ESTOQUE PELA CONTAGEM E FECHAR").click()
             pg.wait_for_timeout(3000)
             _ct = _sal()
             ok = (_qct == "3" and _ct.startswith("Braço para cima:-1,Sentada:-3,Embaralhador automático:3")
                   and len(navegou) == 1)
             falhas += not ok
-            print(("ok    " if ok else "FALHA ") + f"estoque: contagem soma o bipe repetido e o ajuste não zera o "
-                  f"não contado (bipes={_qct}, {_ct})")
+            print(("ok    " if ok else "FALHA ") + f"estoque: inventário soma o bipe repetido, corrige na hora e "
+                  f"não zera o não contado (bipes={_qct}, {_ct})")
             # CÓDIGO DESCONHECIDO FORA DA ENTRADA (dono, 11/11, pelo iPhone):
             # a Contagem dizia "não está cadastrado" e não oferecia cadastrar.
-            # Agora o botão abre o cadastro e, salvo, volta para a Contagem.
-            pg.get_by_role("button", name="ABRIR CONTAGEM").click()
-            pg.wait_for_timeout(2500)
+            # Agora o botão abre o cadastro e, salvo, volta para o Inventário.
             pg.locator(".st-key-est_bipe input").click()
             pg.keyboard.type("7908045147038", delay=8)
             pg.keyboard.press("Enter")
@@ -557,8 +560,8 @@ def main():
             ok = ("Porta 2 Relógio + Jóias (P/M):0" in _txt_d and "Onde você vai contar" in _txt_d
                   and not _aviso_w and len(navegou) == 1)
             falhas += not ok
-            print(("ok    " if ok else "FALHA ") + "estoque: código desconhecido na Contagem oferece cadastrar "
-                  f"e volta para a Contagem (cadastrado={'Porta 2 Relógio + Jóias (P/M):0' in _txt_d}, "
+            print(("ok    " if ok else "FALHA ") + "estoque: código desconhecido no Inventário oferece cadastrar "
+                  f"e volta para o Inventário (cadastrado={'Porta 2 Relógio + Jóias (P/M):0' in _txt_d}, "
                   f"voltou={'Onde você vai contar' in _txt_d}, aviso_do_widget={_aviso_w})" + ("" if ok else " DEBUG:" + _txt_d[-900:].replace("\n", " | ")))
             # "É O KIT?" NA SAÍDA (dono, 12/11): o produto que também vai em
             # kit sai como UNIDADE na hora; o botão troca pelo kit inteiro, e
