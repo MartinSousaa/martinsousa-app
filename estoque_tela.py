@@ -4193,6 +4193,38 @@ def _painel_resumo(quem):
                    "mercadoria dá entrada.")
 
 
+def nome_do_excel(agora):
+    """estoque_studio_AAAA-MM-DD_HHMM.xlsx (dono, 15/12). Pura."""
+    return f"estoque_studio_{agora:%Y-%m-%d_%H%M}.xlsx"
+
+
+def _gerar_excel():
+    """Gera o .xlsx SÓ NO CLIQUE (Regra 8): no desenho da tela ele rodaria a
+    cada tecla da busca. O saldo é o da tela (E.carregar, o mesmo cache)."""
+    import placar_core as _pc
+    ss = st.session_state
+    try:
+        prods, movs, _c = E.carregar()
+        agora = _pc.agora_br()
+        linhas = E.linhas_do_excel(prods, movs, agora.date())
+        ss["est_xlsx"] = (nome_do_excel(agora), E.xlsx_do_estoque(linhas), len(linhas))
+    except Exception as e:
+        ss.pop("est_xlsx", None)
+        _avisar(f"Não gerei a planilha — {e}", True)
+
+
+def _baixar_estoque():
+    """⬇ Baixar estoque (Excel), no topo do Estoque cadastrado, discreto."""
+    pronto = st.session_state.get("est_xlsx")
+    _, a, b = st.columns([4, 1.6, 2.2], vertical_alignment="center")
+    a.button("⬇ Baixar estoque (Excel)", key="est_xlsx_gerar", on_click=_gerar_excel,
+             use_container_width=True, help="Uma linha por produto/variação, com estoque zero inclusive.")
+    if pronto:
+        b.download_button(f"💾 {pronto[0]} ({pronto[2]} linhas)", data=pronto[1], file_name=pronto[0],
+                          mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                          key="est_xlsx_baixar", use_container_width=True)
+
+
 def _painel(quem):
     import gdrive
     import pandas as pd
@@ -4208,6 +4240,7 @@ def _painel(quem):
         st.error(f"Não consegui ler o estoque na planilha: {e}")
         return
     pn = E.painel(prods, movs, _pc.agora_br().date())
+    _baixar_estoque()
     _alerta_sem_sku(prods)
     pendentes = E.sem_preco_no_estoque(prods, movs)
     _alerta_sem_preco(pendentes)
@@ -6148,5 +6181,12 @@ if __name__ == "__main__":
        'default="Varejo", key="est_origem_entra"' not in _insp.getsource(_ficha_principal)
        and "origem_escolhida()" in _insp.getsource(_confirmar_entrada)
        and "est_origem_entra" in _insp.getsource(_limpar_ficha))
+    import datetime as _dtn
+    ok("exportar: nome estoque_studio_AAAA-MM-DD_HHMM.xlsx",
+       nome_do_excel(_dtn.datetime(2026, 12, 15, 9, 5)) == "estoque_studio_2026-12-15_0905.xlsx")
+    ok("exportar: o .xlsx nasce SÓ no clique (on_click), nunca no desenho do Estoque cadastrado",
+       "xlsx_do_estoque" not in _insp.getsource(_painel) + _insp.getsource(_baixar_estoque)
+       and "on_click=_gerar_excel" in _insp.getsource(_baixar_estoque)
+       and "_baixar_estoque()" in _insp.getsource(_painel))
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)
