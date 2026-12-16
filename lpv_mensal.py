@@ -688,9 +688,16 @@ if __name__ == "__main__":
         # 'AAAA-MM'): valor}, e o item é o do cadastro DE VERDADE: a primeira
         # medição deste defeito usou "Canva" e ficou verde à toa, porque na
         # planilha ele se chama "Canva PRO" (Forma 7).
+        # E o item não é o primeiro da lista: é o PIOR nome REAL do cadastro
+        # (passo 13) — "Anthropic (API)" tem parênteses e espaço. Aqui a busca
+        # é por CHAVE de dicionário (`custo_real.valor_do_mes`) e não por
+        # regex, mas quem tem de garantir isso é o teste, não a minha leitura.
         _linhas_as = _as_t.sugestoes_como_linhas()
-        _item_real = _linhas_as[0]["item"]
-        _mensal_item = _as_t.custo_mensal(_linhas_as[0])
+        _pior_as = max(_linhas_as, key=lambda l: sum(
+            (not c.isalnum()) and (not c.isspace())
+            for c in str(l.get("item") or "")))
+        _item_real = _pior_as["item"]
+        _mensal_item = _as_t.custo_mensal(_pior_as)
         _cr_t.carregar = lambda: {("assinaturas", _item_real, "2026-09"): 500.0}
         lpv_do_ano.clear()
         ok("o real do extrato vence o cadastro da assinatura (" + _item_real + ")",
