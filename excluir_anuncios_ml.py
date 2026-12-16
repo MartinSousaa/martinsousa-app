@@ -160,15 +160,92 @@ def conferir_conta(conta, tok, uid, itens, req):
     return fora
 
 
-def excluir_um(conta, tok, item, req):
-    """Finaliza e depois apaga. (ok, mensagem). Só apaga o que finalizou."""
-    _r, erro = req("PUT", conta, tok, f"/items/{item}", None, {"status": "closed"})
-    if erro:
-        return (False, f"não finalizou: {erro}")
+def excluir_um(conta, tok, item, req, ja_finalizado=False):
+    """Finaliza e depois apaga. (ok, mensagem). Só apaga o que finalizou.
+    `ja_finalizado`: na repetição, o ML já disse que está «closed» — só falta
+    apagar (finalizar de novo dá 400 not_modifiable)."""
+    if not ja_finalizado:
+        _r, erro = req("PUT", conta, tok, f"/items/{item}", None, {"status": "closed"})
+        if erro:
+            return (False, f"não finalizou: {erro}")
     _r, erro = req("PUT", conta, tok, f"/items/{item}", None, {"deleted": "true"})
     if erro:
         return (True, f"finalizado, mas não apagou da lista: {erro}")
     return (True, "excluído")
+
+
+# A REPETIÇÃO (15/12, Processo #): a rodada das 21:03 deixou 120 — 107 por
+# limite de requisições (429), 2 por conflito (409) e 11 que o ML não deixa
+# mexer (400 item.status.not_modifiable). Os dois primeiros passam sozinhos
+# com espera; o terceiro só se exclui à mão, no ML.
+SUCESSOS = ("excluído", "já não existe no ML")
+TRANSITORIOS = ("limite de requisições", "respondeu 429", "respondeu 409")
+PAUSA_ITEM = 0.3        # entre um anúncio e outro, para não bater no limite
+ESPERA_REPETIR = 30     # antes de repetir, no fim da rodada, os 429/409
+
+
+def saiu(ok, msg):
+    """O anúncio saiu da conta? Pura."""
+    return bool(ok) and msg in SUCESSOS
+
+
+def transitorio(msg):
+    """Falha que passa com espera (429, 409). Pura."""
+    return any(t in str(msg) for t in TRANSITORIOS)
+
+
+def so_a_mao(msg):
+    """O ML não deixa a API mexer: só se exclui à mão. Pura."""
+    return "not_modifiable" in str(msg)
+
+
+def situacao_atual(conta, tok, itens, req):
+    """Antes de repetir, lê de novo no ML. (a_fazer, prontos): o que já
+    saiu conta como sucesso; o que já está «closed» só precisa ser apagado.
+    O que não deu para ler vai para a_fazer — tentar é melhor que pular."""
+    lidos, falhas = _ml.ler_anuncios(conta, tok, [i["item"] for i in itens],
+                                     "id,status,sub_status", req)
+    fazer, prontos = [], []
+    for it in itens:
+        b = lidos.get(it["item"])
+        if b is None:
+            f = falhas.get(it["item"], "")
+            if f == "o ML não achou este anúncio" or "respondeu 404" in f:
+                prontos.append((it, "já não existe no ML"))
+            else:
+                fazer.append(it)
+        elif "deleted" in (b.get("sub_status") or []):
+            prontos.append((it, "excluído"))
+        elif b.get("status") == "closed":
+            fazer.append({**it, "finalizado": True})
+        else:
+            fazer.append(it)
+    return fazer, prontos
+
+
+def req_de_fundo(conta, base=None):
+    """O `requisitar` da tarefa em segundo plano: espera longa no 429, e a
+    tela fica sabendo («aguardando o ML (8 s)»). Sem session_state."""
+    def _aviso(seg):
+        with _TRAVA:
+            if conta in _ANDAMENTO:
+                _ANDAMENTO[conta]["esperando"] = seg
+
+    def _req(metodo, c, tok, caminho, params=None, corpo=None):
+        return (base or _ml.requisitar)(metodo, c, tok, caminho, params, corpo,
+                                        espera_longa=True, ao_esperar=_aviso)
+    return _req
+
+
+def a_repetir(resumo):
+    """{conta: [itens]} do que ficou e AINDA dá para a API excluir. Pura."""
+    return {c: [{"item": i, "titulo": t} for i, m, t in v["ficaram"] if not so_a_mao(m)]
+            for c, v in resumo.items()}
+
+
+def a_mao(resumo):
+    """[(conta, item, título)] que só se excluem no ML, à mão. Pura."""
+    return [(c, i, t) for c, v in sorted(resumo.items()) for i, m, t in v["ficaram"] if so_a_mao(m)]
 
 
 def linha_de_log(conta, feitos, total, falhas):
@@ -199,28 +276,55 @@ def ler_registro():
 
 
 def resumo_do_registro(regs):
-    """{conta: {"excluidos", "ficaram": [(item, msg)]}} pela ÚLTIMA tentativa
-    de cada anúncio. Pura."""
+    """{conta: {"excluidos", "ficaram": [(item, msg, título)]}} pela ÚLTIMA
+    tentativa de cada anúncio. Pura."""
     ult = {}
     for r in regs:
         ult[(str(r.get("conta")), str(r.get("item")))] = r
     fora = {}
     for (c, i), r in ult.items():
         f = fora.setdefault(c, {"excluidos": 0, "ficaram": []})
-        if str(r.get("ok")).upper() in ("TRUE", "SIM", "1") and r.get("mensagem") == "excluído":
+        if saiu(str(r.get("ok")).upper() in ("TRUE", "SIM", "1"), r.get("mensagem")):
             f["excluidos"] += 1
         else:
-            f["ficaram"].append((i, str(r.get("mensagem") or "")))
+            f["ficaram"].append((i, str(r.get("mensagem") or ""), str(r.get("titulo") or "")))
     return fora
 
 
-def _trabalhar(conta, tok, itens, req, anotar=None, log=print):
+def log_railway(msg):
+    """Uma linha no log do Railway, JÁ. O `print` puro ficava no buffer da
+    saída padrão: o deploy das 20:44 de 15/12 cortou a exclusão com 215 de
+    1.573 e nenhuma linha dela tinha chegado ao log. stderr + flush, como o
+    resto do Studio (`fechar_expediente._log`, `inter_auto`)."""
+    import sys
+    print(msg, file=sys.stderr, flush=True)
+
+
+def linha_de_inicio(por_conta, quem):
+    """A linha do começo: a Subida lê antes de reiniciar o Studio. Pura."""
+    n = sum(len(v) for v in por_conta.values())
+    contas = ", ".join(f"{c.upper()} {len(v)}" for c, v in sorted(por_conta.items()) if v)
+    return f"Excluir: começou, {n} anúncio(s) ({contas}), por {quem or '?'}"
+
+
+def linha_de_fim(conta, feitos, total, falhas):
+    return f"Excluir {conta.upper()}: TERMINOU, {feitos}/{total}, {falhas} falha(s)"
+
+
+def _trabalhar(conta, tok, itens, req, anotar=None, log=None, reler=False):
     """A thread de UMA conta. Tudo chega por argumento (Forma 6). A cada
     ANOTAR_A_CADA, o pedaço vai para o registro e para o log: um reinício
-    no meio deixa rastro de até onde foi."""
+    no meio deixa rastro de até onde foi. No fim, o que caiu por 429/409 é
+    relido e repetido UMA vez. `reler`: lê a situação antes da 1ª volta
+    (o botão «Tentar de novo»: parte já pode ter saído)."""
+    import time as _tm
     anotar = anotar or _anotar_planilha
+    log = log or log_railway
     import placar_core as _pc
-    buf, falhas, feitos = [], 0, 0
+    buf, res = [], []
+
+    def _falhas():
+        return sum(1 for r in res if not saiu(r[2], r[3]))
 
     def _descarregar():
         try:
@@ -229,26 +333,67 @@ def _trabalhar(conta, tok, itens, req, anotar=None, log=print):
         except Exception as e:
             log(f"Excluir {conta.upper()}: não gravei o registro ({type(e).__name__})")
         buf.clear()
-        log(linha_de_log(conta, feitos, len(itens), falhas))
+        log(linha_de_log(conta, len(res), len(itens), _falhas()))
 
-    for it in itens:
-        try:
-            ok, msg = excluir_um(conta, tok, it["item"], req)
-        except Exception as e:          # a thread não pode morrer calada
-            ok, msg = False, f"caiu: {type(e).__name__}"
-        feitos += 1
-        falhas += (not ok) or msg != "excluído"
+    def _guardar(k, it, ok, msg):
+        r = (it["item"], it.get("titulo", ""), ok, msg)
         with _TRAVA:
             a = _ANDAMENTO[conta]
-            a["feitos"] += 1
-            a["resultados"].append((it["item"], it["titulo"], ok, msg))
+            if k is None:
+                a["feitos"] += 1
+                a["resultados"].append(r)
+            else:
+                a["resultados"][k] = r
+        if k is None:
+            res.append(r)
+        else:
+            res[k] = r
         buf.append([_pc.agora_br().strftime("%d/%m/%Y %H:%M:%S"), conta, it["item"],
                     it.get("titulo", "")[:100], "TRUE" if ok else "FALSE", msg[:200]])
         if len(buf) >= ANOTAR_A_CADA:
             _descarregar()
+
+    def _um(it):
+        try:
+            return excluir_um(conta, tok, it["item"], req, it.get("finalizado", False))
+        except Exception as e:          # a thread não pode morrer calada
+            return False, f"caiu: {type(e).__name__}"
+
+    def _reler(lista):
+        try:
+            return situacao_atual(conta, tok, lista, req)
+        except Exception as e:
+            log(f"Excluir {conta.upper()}: não reli a situação ({type(e).__name__})")
+            return list(lista), []
+
+    fila, prontos = _reler(itens) if reler else (list(itens), [])
+    for it, msg in prontos:
+        _guardar(None, it, True, msg)
+    for n, it in enumerate(fila):
+        if n and PAUSA_ITEM:
+            _tm.sleep(PAUSA_ITEM)
+        _guardar(None, it, *_um(it))
+    voltar = [k for k, r in enumerate(res) if not saiu(r[2], r[3]) and transitorio(r[3])]
+    if voltar:
+        log(f"Excluir {conta.upper()}: repetindo {len(voltar)} (limite/conflito do ML)")
+        with _TRAVA:
+            _ANDAMENTO[conta]["repetindo"] = len(voltar)
+        if ESPERA_REPETIR:
+            _tm.sleep(ESPERA_REPETIR)
+        por_item = {res[k][0]: k for k in voltar}
+        orig = {it["item"]: it for it in itens}
+        fila, prontos = _reler([orig[res[k][0]] for k in voltar])
+        for it, msg in prontos:
+            _guardar(por_item[it["item"]], it, True, msg)
+        for n, it in enumerate(fila):
+            if n and PAUSA_ITEM:
+                _tm.sleep(PAUSA_ITEM)
+            _guardar(por_item[it["item"]], it, *_um(it))
     _descarregar()
+    log(linha_de_fim(conta, len(res), len(itens), _falhas()))
     with _TRAVA:
         _ANDAMENTO[conta]["rodando"] = False
+        _ANDAMENTO[conta]["repetindo"] = 0
 
 
 def sem_token(conta, itens, erro):
@@ -260,10 +405,13 @@ def sem_token(conta, itens, erro):
                                              f"não excluí: sem token ({erro})") for i in itens]}
 
 
-def disparar(por_conta, tokens, req=None, anotar=None):
+def disparar(por_conta, tokens, req=None, anotar=None, quem="", log=None, reler=False):
     """Uma thread por conta. `tokens` já buscados na thread da tela. Conta
-    com itens e sem token vira erro (`sem_token`), nunca silêncio."""
-    req = req or _ml.requisitar
+    com itens e sem token vira erro (`sem_token`), nunca silêncio. Sem `req`,
+    cada conta usa `req_de_fundo` (espera longa no 429)."""
+    log = log or log_railway
+    if any(por_conta.values()):
+        log(linha_de_inicio(por_conta, quem))
     threads = []
     for conta, itens in por_conta.items():
         if not itens:
@@ -276,8 +424,9 @@ def disparar(por_conta, tokens, req=None, anotar=None):
                 continue            # dois cliques não disparam duas vezes
             _ANDAMENTO[conta] = {"total": len(itens), "feitos": 0,
                                  "resultados": [], "rodando": True}
-        t = threading.Thread(target=_trabalhar, args=(conta, tokens[conta], itens, req, anotar),
-                             daemon=True)
+        t = threading.Thread(target=_trabalhar,
+                             args=(conta, tokens[conta], itens, req or req_de_fundo(conta),
+                                   anotar, log, reler), daemon=True)
         t.start()
         threads.append(t)
     return threads
@@ -401,7 +550,7 @@ def _desarmar():
     st.session_state.pop("eam_armado", None)
 
 
-def _ao_excluir(qual):
+def _ao_excluir(qual, quem=""):
     conf = st.session_state.get("eam_conf") or {}
     por_conta = {c: v["excluir"] for c, v in conf.items()}
     if qual == "teste":
@@ -417,9 +566,29 @@ def _ao_excluir(qual):
                 sem_token(c, its, erro)
             else:
                 tokens[c] = tok
-    disparar({c: its for c, its in por_conta.items() if c in tokens}, tokens)
+    disparar({c: its for c, its in por_conta.items() if c in tokens}, tokens, quem=quem)
     st.session_state.pop("eam_armado", None)
     st.session_state.pop("eam_conf", None)   # o que mudou se confere de novo
+
+
+def _ao_repetir(quem=""):
+    """«Tentar de novo os que ficaram»: lê o registro AGORA (no clique) e
+    repete o que a API ainda pode excluir, relendo a situação antes."""
+    regs, erro = ler_registro()
+    if erro:
+        st.session_state["eam_avisos"] = [erro]
+        return
+    por_conta = {c: its for c, its in a_repetir(resumo_do_registro(regs)).items() if its}
+    tokens = {}
+    for c, its in por_conta.items():
+        tok, erro = _ml.token(c)
+        if erro:
+            sem_token(c, its, erro)
+        else:
+            tokens[c] = tok
+    disparar({c: its for c, its in por_conta.items() if c in tokens}, tokens,
+             quem=quem, reler=True)
+    st.session_state.pop("eam_reg_res", None)   # o registro muda: lê de novo depois
 
 
 def _ao_ler_registro():
@@ -435,12 +604,14 @@ def _andamento_da_exclusao():
         return
     for c in sorted(a):
         v = a[c]
-        bons = sum(1 for r in v["resultados"] if r[2])
+        bons = sum(1 for r in v["resultados"] if saiu(r[2], r[3]))
+        extra = (f" · repetindo {v['repetindo']}" if v.get("repetindo") else "") + \
+                (f" · aguardando o ML ({v['esperando']:.0f} s)" if v.get("esperando") else "")
         st.progress(v["feitos"] / max(v["total"], 1),
                     text=f"{c.upper()}: {v['feitos']} de {v['total']} · {bons} excluídos"
-                         + (" · rodando" if v["rodando"] else " · terminou"))
+                         + extra + (" · rodando" if v["rodando"] else " · terminou"))
     ruins = [(c, r) for c in sorted(a) for r in a[c]["resultados"]
-             if not r[2] or r[3] != "excluído"]
+             if not saiu(r[2], r[3])]
     if ruins:
         with st.expander(f"⚠️ {len(ruins)} com problema", expanded=len(ruins) <= 10):
             for c, (item, tit, _ok, msg) in ruins[:300]:
@@ -459,17 +630,31 @@ def pagina(usuario_logado=None):
     st.markdown("### 🗑️ Excluir anúncios — Mercado Livre")
     st.caption("Sobe a Análise de Anúncios. Sai só o que tem «s» ou «sim» na coluna EXCLUIR? da aba "
                "Excluir (maiúsculo ou minúsculo); o resto fica.")
-    st.button("📜 O que ficou da última exclusão (lê o registro)", key="eam_reg",
+    reg = st.session_state.get("eam_reg_res") or {}
+    n_rep = sum(len(v) for v in a_repetir(reg).values())
+    b1, b2 = st.columns(2)
+    b1.button("📜 O que ficou da última exclusão (lê o registro)", key="eam_reg",
               on_click=_ao_ler_registro)
-    for c, v in sorted((st.session_state.get("eam_reg_res") or {}).items()):
+    if n_rep:
+        b2.button(f"🔁 Tentar de novo os que ficaram ({n_rep})", key="eam_repetir",
+                  on_click=_ao_repetir, args=(str(usuario_logado or ""),),
+                  disabled=any(v["rodando"] for v in andamento().values()))
+    for c, v in sorted(reg.items()):
         st.markdown(f"**{c.upper()}**: {v['excluidos']} excluídos · ficaram {len(v['ficaram'])}")
         if v["ficaram"]:
             with st.expander(f"Por que ficaram ({c.upper()})"):
-                for item, msg in v["ficaram"][:300]:
+                for item, msg, _tit in v["ficaram"][:300]:
                     st.markdown(f"{item} — {msg}")
+    mao = a_mao(reg)
+    if mao:
+        with st.expander(f"⚠️ Excluir à mão no ML ({len(mao)})"):
+            st.caption("O Mercado Livre não deixa a API mexer nestes (not_modifiable).")
+            for c, item, tit in mao:
+                st.markdown(f"**{c.upper()}** · {item} · {tit[:80]}")
     st.file_uploader("Planilha (.xlsx)", type=["xlsx"], key="eam_arq", on_change=_ao_subir)
     for a in st.session_state.get("eam_avisos") or []:
         st.warning(a)
+    st.session_state["eam_quem"] = str(usuario_logado or "")
     _painel()
 
 
@@ -522,7 +707,7 @@ def _painel():
                    "agora. Não tem volta.")
         c1, c2 = st.columns(2)
         c1.button("✅ Confirmar", key="eam_sim", type="primary",
-                  on_click=_ao_excluir, args=(armado,))
+                  on_click=_ao_excluir, args=(armado, st.session_state.get("eam_quem", "")))
         c2.button("Cancelar", key="eam_nao", on_click=_desarmar)
         return
     c1, c2 = st.columns(2)
@@ -681,14 +866,136 @@ if __name__ == "__main__":
     _ANDAMENTO["ml4"] = {"total": 45, "feitos": 0, "resultados": [], "rodando": True}
     _trabalhar("ml4", "T", [{"item": f"MLB1{n}", "titulo": ""} for n in range(45)],
                lambda *a, **k: ({}, ""), anotar=lambda l: _anot2.append(len(l)), log=_log.append)
+    ok("fim: linha TERMINOU no log", _log[-1] == "Excluir ML4: TERMINOU, 45/45, 0 falha(s)")
+    _log = _log[:-1]
     ok("registro em pedaços de 20 e uma linha de log por pedaço",
        _anot2 == [20, 20, 5] and _log[-1] == "Excluir ML4: 45/45, 0 falha(s)")
+    _li = []
+    _ANDAMENTO.clear()
+    for _t in disparar({"ml1": [{"item": "MLB1", "titulo": ""}], "ml2": []}, {"ml1": "T"},
+                       req=lambda *a, **k: ({}, ""), anotar=lambda l: None, quem="léo",
+                       log=_li.append):
+        _t.join(5)
+    ok("início: uma linha com o total, as contas e quem disparou, ANTES das outras",
+       _li[0] == "Excluir: começou, 1 anúncio(s) (ML1 1), por léo"
+       and _li[-1].startswith("Excluir ML1: TERMINOU"))
+    import io as _io, contextlib as _cl
+    _err = _io.StringIO()
+    with _cl.redirect_stderr(_err):
+        log_railway("x")
+    ok("o log vai para stderr (o print puro ficava no buffer e o deploy o perdia)",
+       _err.getvalue() == "x\n")
+    _ANDAMENTO.clear()
     _rs = resumo_do_registro([{"conta": "ml1", "item": "A", "ok": "FALSE", "mensagem": "400"},
                               {"conta": "ml1", "item": "A", "ok": "TRUE", "mensagem": "excluído"},
                               {"conta": "ml1", "item": "B", "ok": "FALSE",
                                "mensagem": "não finalizou: 403 promoção"}])
     ok("resumo: vale a última tentativa, e o que ficou vem com o motivo",
-       _rs["ml1"]["excluidos"] == 1 and _rs["ml1"]["ficaram"] == [("B", "não finalizou: 403 promoção")])
+       _rs["ml1"]["excluidos"] == 1 and _rs["ml1"]["ficaram"] == [("B", "não finalizou: 403 promoção", "")])
+
+    # A REPETIÇÃO (15/12, Processo #): as mensagens REAIS da rodada das 21:03,
+    # como `excluir_um` + `ml_api.requisitar` as escrevem.
+    _M429 = "não finalizou: Mercado Livre: limite de requisições, mesmo após esperar"
+    _M409 = "não finalizou: Mercado Livre respondeu 409: {\"message\":\"conflict\"}"
+    _M400 = ("não finalizou: Mercado Livre respondeu 400: {\"message\":\"item.status.not_modifiable\","
+             "\"error\":\"validation_error\"}")
+    _rr = resumo_do_registro(
+        [{"conta": "ml2", "item": "MLB1", "ok": "FALSE", "mensagem": _M429, "titulo": "Porta 2 Relógio + Jóias"},
+         {"conta": "ml2", "item": "MLB2", "ok": "FALSE", "mensagem": _M400, "titulo": "Álbum (Azul) ?"},
+         {"conta": "ml3", "item": "MLB3", "ok": "FALSE", "mensagem": _M409, "titulo": "c"},
+         {"conta": "ml3", "item": "MLB4", "ok": "TRUE", "mensagem": "já não existe no ML", "titulo": "d"}])
+    ok("resumo: «já não existe no ML» conta como saiu",
+       _rr["ml3"]["excluidos"] == 1 and len(_rr["ml3"]["ficaram"]) == 1)
+    ok("tentar de novo: 429 e 409 voltam, not_modifiable NÃO",
+       a_repetir(_rr) == {"ml2": [{"item": "MLB1", "titulo": "Porta 2 Relógio + Jóias"}],
+                          "ml3": [{"item": "MLB3", "titulo": "c"}]})
+    ok("à mão: só o not_modifiable, com conta e título inteiro",
+       a_mao(_rr) == [("ml2", "MLB2", "Álbum (Azul) ?")])
+    ok("transitorio: 429 e 409 sim; 400 e 403 não",
+       transitorio(_M429) and transitorio(_M409) and not transitorio(_M400)
+       and not transitorio("não finalizou: o aplicativo não tem permissão (403)"))
+
+    def _rede_sit(metodo, conta, tok, caminho, params=None, corpo=None):
+        if caminho == "/items":
+            base = {"MLB1": {"status": "active"}, "MLB2": {"status": "closed", "sub_status": ["deleted"]},
+                    "MLB3": {"status": "closed", "sub_status": []}}
+            return [{"code": 200, "body": {"id": i, **base[i]}} if i in base else {"code": 404, "body": {}}
+                    for i in params["ids"].split(",")], ""
+        if caminho.endswith("MLB4"):
+            return None, "Mercado Livre respondeu 404: {}"
+        return None, "Mercado Livre: limite de requisições, mesmo após esperar"
+    _fz, _pr = situacao_atual("ml1", "T", [{"item": f"MLB{n}", "titulo": ""} for n in (1, 2, 3, 4, 5)],
+                              _rede_sit)
+    ok("reler: ativo refaz; fechado só apaga; não leu tenta mesmo assim",
+       [(i["item"], i.get("finalizado", False)) for i in _fz]
+       == [("MLB1", False), ("MLB3", True), ("MLB5", False)])
+    ok("reler: já apagado e 404 contam como saiu",
+       [(i["item"], m) for i, m in _pr] == [("MLB2", "excluído"), ("MLB4", "já não existe no ML")])
+    chamadas.clear()
+    ok("já finalizado: só o passo de apagar",
+       excluir_um("ml1", "T", "MLB1", rede, True) == (True, "excluído")
+       and [c[4] for c in chamadas] == [{"deleted": "true"}])
+
+    # A thread, de ponta a ponta: 1ª volta com 429/409/400; no fim, relê e
+    # repete só os dois que passam — o 400 fica.
+    PAUSA_ITEM, ESPERA_REPETIR = 0, 0
+    _volta, _pedidos = [0], []
+
+    def _rede_rodada(metodo, conta, tok, caminho, params=None, corpo=None):
+        _pedidos.append((metodo, caminho, corpo))
+        if metodo == "GET":
+            _volta[0] += 1
+            st_ = {"MLB1": "active", "MLB2": "closed"}
+            return [{"code": 200, "body": {"id": i, "status": st_[i]}}
+                    for i in params["ids"].split(",")], ""
+        if _volta[0] == 0 and corpo == {"status": "closed"}:
+            if caminho.endswith("MLB1"):
+                return None, "Mercado Livre: limite de requisições, mesmo após esperar"
+            if caminho.endswith("MLB3"):
+                return None, "Mercado Livre respondeu 400: item.status.not_modifiable"
+        if _volta[0] == 0 and corpo == {"deleted": "true"} and caminho.endswith("MLB2"):
+            return None, "Mercado Livre respondeu 409: conflict"
+        return {}, ""
+    _ANDAMENTO.clear()
+    _ANDAMENTO["ml1"] = {"total": 4, "feitos": 0, "resultados": [], "rodando": True}
+    _lr, _an = [], []
+    _trabalhar("ml1", "T", [{"item": f"MLB{n}", "titulo": f"t{n}"} for n in (1, 2, 3, 4)],
+               _rede_rodada, anotar=_an.extend, log=_lr.append)
+    _a = andamento()["ml1"]
+    ok("repetição: 429 e 409 saem na 2ª volta; o 400 fica; nada conta em dobro",
+       [(r[0], saiu(r[2], r[3])) for r in _a["resultados"]]
+       == [("MLB1", True), ("MLB2", True), ("MLB3", False), ("MLB4", True)]
+       and _a["feitos"] == 4 and not _a["rodando"])
+    ok("repetição: o 409 já fechado só é apagado (sem finalizar de novo)",
+       [c for m, cam, c in _pedidos if cam.endswith("MLB2")][-1:] == [{"deleted": "true"}]
+       and sum(1 for m, cam, c in _pedidos if cam.endswith("MLB2") and c == {"status": "closed"}) == 1)
+    ok("repetição: o log diz que repetiu, e o fim conta 1 falha",
+       "Excluir ML1: repetindo 2 (limite/conflito do ML)" in _lr
+       and _lr[-1] == "Excluir ML1: TERMINOU, 4/4, 1 falha(s)")
+    ok("repetição: o registro guarda a 2ª tentativa (o resumo lê a última)",
+       resumo_do_registro([dict(zip(COLUNAS_REGISTRO, l)) for l in _an])["ml1"]["ficaram"]
+       == [("MLB3", "não finalizou: Mercado Livre respondeu 400: item.status.not_modifiable", "t3")])
+
+    # PELA CADEIA: sem `req`, a exclusão usa a espera LONGA do ml_api, e a
+    # tela fica sabendo que está esperando.
+    _orig_rq, _kw = _ml.requisitar, []
+
+    def _rq_fundo(m, c, t, cam, p=None, corpo=None, cabecalhos=None, espera_longa=False, ao_esperar=None):
+        _kw.append(espera_longa)
+        if ao_esperar:
+            ao_esperar(8)
+        return {}, ""
+    _ANDAMENTO.clear()
+    _ml.requisitar = _rq_fundo
+    try:
+        for _t in disparar({"ml4": [{"item": "MLB1", "titulo": ""}]}, {"ml4": "T"},
+                           anotar=lambda l: None, log=lambda m: None):
+            _t.join(5)
+    finally:
+        _ml.requisitar = _orig_rq
+    ok("disparar sem req: toda ida ao ML com espera_longa, e o aviso chega ao andamento",
+       _kw and all(_kw) and andamento()["ml4"].get("esperando") == 8)
+    _ANDAMENTO.clear()
     _ANDAMENTO.clear()
     _ANDAMENTO["ml1"] = {"total": 1, "feitos": 0, "resultados": [], "rodando": True}
     ok("dois cliques não disparam duas vezes",
