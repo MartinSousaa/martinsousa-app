@@ -640,9 +640,10 @@ if __name__ == "__main__":
     import ajustes as _aj_t
     import custo_fixo as _cf_t
     import nao_operacional as _no_t
+    import custo_real as _cr_t
     _g2 = (_pv_t._custo_fixo, _pv_t._nao_operacional, _fs_t.carregar,
            _as_t.carregar, _aj_t.carregar, _bv.somas_por_mes,
-           _cf_t.carregar, _no_t.carregar)
+           _cf_t.carregar, _no_t.carregar, _cr_t.carregar)
     _gest = _pd_t.DataFrame([{**{v: 0.0 for v in _fs_t.VERBAS},
                               **_fs_t.VERBAS_GESTOR, "vigente_desde": "",
                               **p} for p in _fs_t.SUGESTOES])
@@ -657,6 +658,15 @@ if __name__ == "__main__":
                                                      columns=_cf_t.COLUNAS)
         _no_t.carregar = lambda: _pd_t.DataFrame([{"programa": "PRONAMP 1"}],
                                                  columns=_no_t.COLUNAS)
+        # As assinaturas saem de DUAS fontes (`_partes_do_mes`, linha 203): o
+        # cadastro (`assinaturas.carregar`) e o real do extrato
+        # (`custo_real.carregar`). Faltava o duplo do segundo, e ele ia à
+        # PLANILHA DE VERDADE: `custo_real.carregar` engole a falha e devolve
+        # `{}` (custo_real.py:240-242), então SEM as chaves o teste passava e
+        # COM elas as divergências gravadas mudavam o número — o resultado
+        # dependia do ambiente, não do código. `{}` é a forma fiel de
+        # "nenhuma divergência gravada": o mesmo tipo que a aba devolve.
+        _cr_t.carregar = lambda: {}
         lpv_do_ano.clear()
         _a9 = lpv_do_ano(2026)[0][9]
         _ger = _fs_t.total_da_folha(_gest, 2026, 9, _aj_t.carregar())
@@ -672,6 +682,22 @@ if __name__ == "__main__":
                                                  "assinaturas", "nao_operacional"})
         ok("mês sem vendas na BASE DE VENDAS diz por quê",
            lpv_do_ano(2026)[0][10]["lpv"] is None)
+        # E O REAL DO EXTRATO CHEGA AO LPV — senão o duplo acima estaria
+        # cegando o teste em vez de corrigi-lo (Forma 2). A divergência vem
+        # na forma que `custo_real.carregar` devolve, {(grade, item,
+        # 'AAAA-MM'): valor}, e o item é o do cadastro DE VERDADE: a primeira
+        # medição deste defeito usou "Canva" e ficou verde à toa, porque na
+        # planilha ele se chama "Canva PRO" (Forma 7).
+        _linhas_as = _as_t.sugestoes_como_linhas()
+        _item_real = _linhas_as[0]["item"]
+        _mensal_item = _as_t.custo_mensal(_linhas_as[0])
+        _cr_t.carregar = lambda: {("assinaturas", _item_real, "2026-09"): 500.0}
+        lpv_do_ano.clear()
+        ok("o real do extrato vence o cadastro da assinatura (" + _item_real + ")",
+           lpv_do_ano(2026)[0][9]["partes"]["assinaturas"]
+           == round(_as_t.total_mensal(_linhas_as) - _mensal_item + 500.0, 2))
+        _cr_t.carregar = lambda: {}
+        lpv_do_ano.clear()
         # Folha salarial NÃO SALVA: o LPV não sai como se a gerência fosse 0.
         _fs_t.carregar = lambda: _pd_t.DataFrame(columns=_fs_t.COLUNAS)
         lpv_do_ano.clear()
@@ -681,7 +707,8 @@ if __name__ == "__main__":
     finally:
         (_pv_t._custo_fixo, _pv_t._nao_operacional, _fs_t.carregar,
          _as_t.carregar, _aj_t.carregar, _bv.somas_por_mes,
-         _cf_t.carregar, _no_t.carregar) = _g2
+         _cf_t.carregar, _no_t.carregar, _cr_t.carregar) = _g2
+        _cr_t.carregar.clear()
         lpv_do_ano.clear()
 
     ok("setembro está fechado em outubro",
