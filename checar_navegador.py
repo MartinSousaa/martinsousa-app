@@ -153,6 +153,59 @@ if aba == "Estoque":
                                         k[0] == p["id"] and _E.eh_full(k[1]) for k in _s) else "")
                                     for p in _db["p"]))
     _ET.pagina("t")
+
+# ── A URL GUARDA ONDE A PESSOA ESTA (dono, 15/12) ────────────────────────
+#
+# "Por que algumas vezes que eu atualizo a tela ela vai para outra tela, nada
+# a ver com onde eu estava?". A cadeia de verdade tem tres niveis — SECAO
+# (botao), ABA e SUB-ABA (seletores) — e cada um guarda a escolha num
+# parametro proprio da URL. Aqui ela e montada com a MESMA regra do app:
+# comparar com a URL A CADA PASSADA e escrever quando ela discordar.
+#
+# O que se mede nao e "o parametro existe": e a RECARGA. O duplo do
+# `checar_tela` ve o HTML e nao ve a pagina recarregando (Forma 11).
+# SÓ COM `?nav=1`, E POR UM MOTIVO MEDIDO: desenhada sempre, esta cadeia
+# somava três rádios a TODAS as telas — a busca por "o rádio marcado" passou a
+# achar três, e as escritas na URL contaram como navegação de quadro, fazendo
+# o cenário do Estoque acusar 3 recargas que não existiram. Cenário que
+# atrapalha o vizinho ensina a ignorar o verificador.
+if str(st.query_params.get("nav", "")) == "1":
+ _SECOES_T = ["Indicadores", "Gestao"]
+ _ABAS_T = {{"Gestao": ["Home", "Operacional"], "Indicadores": ["Painel", "Metas"]}}
+ _SUB_T = {{"Operacional": ["Devolucoes", "Excluir"], "Home": ["Painel"],
+           "Painel": ["Geral"], "Metas": ["Configuracao"]}}
+
+ if "sec_t" not in st.session_state:
+     _u = str(st.query_params.get("secao_t", ""))
+     st.session_state["sec_t"] = _u if _u in _SECOES_T else _SECOES_T[0]
+ if str(st.query_params.get("secao_t", "")) != st.session_state["sec_t"]:
+     st.query_params["secao_t"] = st.session_state["sec_t"]
+
+ def _ir(destino):
+     st.session_state["sec_t"] = destino
+
+ _c1, _c2 = st.columns(2)
+ for _col, _sec in zip((_c1, _c2), _SECOES_T):
+     _col.button(_sec, key="secbtn_" + _sec, on_click=_ir, args=(_sec,))
+
+ _sec_t = st.session_state["sec_t"]
+ _rot_t = _ABAS_T[_sec_t]
+ if "aba_t" not in st.session_state or st.session_state["aba_t"] not in _rot_t:
+     _u = str(st.query_params.get("aba_t", ""))
+     st.session_state["aba_t"] = _u if _u in _rot_t else _rot_t[0]
+ _aba_t = st.radio("aba", _rot_t, horizontal=True, key="aba_t")
+ if str(st.query_params.get("aba_t", "")) != _aba_t:
+     st.query_params["aba_t"] = _aba_t
+
+ _subs = _SUB_T[_aba_t]
+ if "sub_t" not in st.session_state or st.session_state["sub_t"] not in _subs:
+     _u = str(st.query_params.get("sub_t", ""))
+     st.session_state["sub_t"] = _u if _u in _subs else _subs[0]
+ _sub_t = st.radio("sub", _subs, horizontal=True, key="sub_t")
+ if str(st.query_params.get("sub_t", "")) != _sub_t:
+     st.query_params["sub_t"] = _sub_t
+
+ st.markdown("ONDE=" + _sec_t + ">" + _aba_t + ">" + _sub_t)
 '''
 
 
@@ -748,6 +801,45 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"estoque: troca com vários modelos e quantidades num envio só "
                   f"({_tdif}, lista={_tlista}, recargas={len(navegou) - 1})")
+            # ── A RECARGA VOLTA PARA A MESMA TELA (dono, 15/12) ──────────
+            #
+            # O caminho do print dele: estava em Gestão > Operacional >
+            # Excluir, recarregou e caiu em outra seção — porque a URL
+            # guardava a SEÇÃO de uma visita anterior. Aqui se navega os três
+            # níveis, recarrega de verdade, e se exige a MESMA tela.
+            def _onde():
+                return (pg.inner_text("body").split("ONDE=")[1]
+                        .split("\n")[0].strip())
+
+            pg.goto(f"http://127.0.0.1:{porta}/?nav=1")
+            pg.wait_for_timeout(2500)
+            pg.get_by_text("Indicadores", exact=True).first.click()
+            pg.wait_for_timeout(1200)
+            pg.get_by_text("Gestao", exact=True).first.click()
+            pg.wait_for_timeout(1200)
+            pg.get_by_text("Operacional", exact=True).first.click()
+            pg.wait_for_timeout(1200)
+            pg.get_by_text("Excluir", exact=True).first.click()
+            pg.wait_for_timeout(1200)
+            _antes = _onde()
+            _url_antes = pg.url
+            pg.reload()
+            pg.wait_for_timeout(3000)
+            _depois = _onde()
+            ok = _antes == "Gestao>Operacional>Excluir" and _depois == _antes
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ")
+                  + f"navegação: recarregar volta para a MESMA tela "
+                    f"(antes={_antes}, depois={_depois})")
+            # E A URL CARREGA OS TRÊS NÍVEIS: sem isso a recarga acerta por
+            # sorte, pelo `session_state` que ainda não morreu.
+            ok = all(f"{_k}={_v}" in _url_antes for _k, _v in
+                     (("secao_t", "Gestao"), ("aba_t", "Operacional"),
+                      ("sub_t", "Excluir")))
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ")
+                  + f"navegação: seção, aba e sub-aba estão todas na URL "
+                    f"({_url_antes.split('?')[-1][:90]})")
             nav.close()
     except Exception as e:
         falhas += 1

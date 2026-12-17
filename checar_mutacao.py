@@ -5344,6 +5344,64 @@ MUTACOES = [
         ["python3", "meu_desempenho.py"],
     ),
     (
+        "a Analise de Metas volta a escrever a URL so na troca de sub-aba (15/12)",
+        "analise_metas.py",
+        '    if str(st.query_params.get("aba_am", "")) != _aba_sel:\n'
+        '        st.query_params["aba_am"] = _aba_sel\n',
+        "    if False:\n"
+        '        st.query_params["aba_am"] = _aba_sel\n',
+        ["python3", "checar_alcance.py"],
+    ),
+    (
+        "a sub-aba do colaborador volta a ser lida da URL sem nunca escrever (15/12)",
+        "meu_desempenho.py",
+        "    if str(st.query_params.get(CHAVE_ABA, \"\")) != _escolhida:\n"
+        "        st.query_params[CHAVE_ABA] = _escolhida\n",
+        "\n",
+        ["python3", "checar_alcance.py"],
+    ),
+    (
+        "o recorte sai so do TIME, e o individual dele continua somando (17/12)",
+        "placar_core.py",
+        '                    if not _fora_fm:\n'
+        '                        (d.setdefault(_destino_mb + "_media", {})\n'
+        '                          .setdefault(u, {}).setdefault(nl, []).append(v))\n',
+        '                    (d.setdefault(_destino_mb + "_media", {})\n'
+        '                      .setdefault(u, {}).setdefault(nl, []).append(v))\n',
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o recorte nao atravessa _analisar_meses e some na fronteira (17/12)",
+        "analise_metas.py",
+        '            "tempo_membro_lista_media": d.get("tempo_membro_lista_media", {}),\n',
+        "",
+        ["python3", "analise_metas.py"],
+    ),
+    (
+        "o cartao da DEMANDAS BLING volta para a media do time (17/12)",
+        "placar_core.py",
+        "                if fora_da_media(nl, _users(card, membros_map)):\n",
+        "                if False:\n",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o cartao fora da media some de tempo_lista, apagando trabalho (17/12)",
+        "placar_core.py",
+        '                d["tempo_lista"].setdefault(nl, []).append(_min_col)\n',
+        "                if not fora_da_media(nl, _users(card, membros_map)):\n"
+        '                    d["tempo_lista"].setdefault(nl, []).append(_min_col)\n',
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "a Analise de Metas volta a ter a propria conta da media (17/12)",
+        "analise_metas.py",
+        "    return _pc.media_execucao(dados)\n",
+        '    _t = [x for r in dados for ts in (r.get("tempo_lista") or {}).values()\n'
+        "          for x in ts]\n"
+        "    return (sum(_t) / len(_t)) if _t else None\n",
+        ["python3", "analise_metas.py"],
+    ),
+    (
         'a busca da triagem volta a ler o nome como padrao: "+" nao acha (30/10)',
         "triagem.py",
         [('        trecho_l, na=False, regex=False)]', '        trecho_l, na=False)]')],
@@ -5955,6 +6013,20 @@ MUTACOES = [
         "        if quando > agora or dia_lib >= hoje:\n",
         "        if quando > agora:\n",
         ["python3", "mp_api.py"],
+    ),
+    (
+        "o auto-teste volta a falar com a planilha de verdade (17/12)",
+        "lancamentos.py",
+        "    import duplo_planilha as _dup_t\n    _dup_t.instalar()\n",
+        "",
+        ["python3", "checar_autoteste.py"],
+    ),
+    (
+        "o verificador volta a contar 'nao medido' como medido (17/12)",
+        "checar_autoteste.py",
+        '        return nome, [], f"n\u00e3o medido: passou de {TETO_POR_MODULO}s"\n',
+        '        return nome, [], ""\n',
+        ["python3", "checar_autoteste.py", "--autoteste"],
     ),
 ]
 
