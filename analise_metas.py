@@ -147,6 +147,19 @@ def _analisar_meses(listas, cards, membros_map, id_p, id_t, id_i, meses_lista, p
             "pend_lista": d["pend_lista"],
             "tempo_lista": d["tempo_lista"],
             "tempo_membro_lista": d.get("tempo_membro_lista", {}),
+            # O RECORTE DA MÉDIA VIAJA JUNTO (dono, 17/12). Este dicionário é
+            # montado CHAVE A CHAVE — o aviso logo abaixo já dizia que o que
+            # não está listado some sem ninguém avisar. As chaves novas do
+            # recorte cairiam exatamente nesse buraco: a Análise de Metas
+            # continuaria somando os cartões de controle de estoque enquanto o
+            # Painel de Metas já os tirava, e as duas telas mostrariam números
+            # diferentes para o mesmo indicador.
+            "tempo_lista_media": d.get("tempo_lista_media", {}),
+            "tempo_membro_lista_media": d.get("tempo_membro_lista_media", {}),
+            "analise_membro_lista_media": d.get("analise_membro_lista_media", {}),
+            "analise_lista_media": d.get("analise_lista_media", {}),
+            "fora_media_qtd": d.get("fora_media_qtd", 0),
+            "fora_media_colunas": set(d.get("fora_media_colunas") or ()),
             # Estas duas sao calculadas por _processar e eram descartadas aqui.
             # Este dicionario e montado chave a chave, entao o que nao e listado
             # simplesmente nao existe do lado de fora — e nada avisa.
@@ -654,13 +667,13 @@ def _media_execucao_por_membro(dados):
     EM ANDAMENTO, já descontadas as pausas. Quem não tem cartão medido fica
     FORA do dicionário — ausência de medição não é média zero, e tratar as duas
     igual poria a pessoa como a mais rápida da equipe.
+
+    Dono, 17/12: os cartões que a coluna manda ficar fora da média do time
+    saem do tempo médio INDIVIDUAL também. A conta mora em `placar_core`,
+    junto com a do time: duas contas para o mesmo recorte é como o card de
+    uma pessoa e a barra do time passam a discordar (Forma 5).
     """
-    tempos = {}
-    for r in dados:
-        for u, por_col in (r.get("tempo_membro_lista") or {}).items():
-            for ts in por_col.values():
-                tempos.setdefault(u, []).extend(ts)
-    return {u: sum(v) / len(v) for u, v in tempos.items() if v}
+    return _pc.media_execucao_por_membro(dados)
 
 
 def _min_em_cartoes(dados, ym=None):
@@ -4539,7 +4552,13 @@ def _chart_tempo_medio(dados, username, cfg):
     # Media por mes, para o historico; e a do periodo inteiro, para o numero grande
     por_mes, todos = [], []
     for r in dados:
-        ts = [t for por_col in (r.get("tempo_membro_lista") or {}).get(username, {}).values()
+        # O MESMO RECORTE DO CARD (dono, 17/12): o gráfico do tempo médio dele
+        # não pode somar os cartões que o indicador já tirou — o número grande
+        # e a barra ficariam diferentes na mesma tela.
+        _tm = r.get("tempo_membro_lista_media")
+        ts = [t for por_col in ((_tm if _tm is not None
+                                 else r.get("tempo_membro_lista")) or {})
+              .get(username, {}).values()
               for t in por_col]
         todos.extend(ts)
         por_mes.append((r.get("label", ""), (sum(ts) / len(ts)) if ts else None))
@@ -7789,6 +7808,28 @@ if __name__ == "__main__":
                 "tempo_lista_media": {"EDIÇÃO": [60.0, 70.0]},
                 "fora_media_qtd": 2,
                 "fora_media_colunas": {"DEMANDAS BLING"}}]
+    # O RECORTE ATRAVESSA A FRONTEIRA (dono, 17/12). `_analisar_meses` monta o
+    # dicionário do período CHAVE A CHAVE: chave que não está lista some sem
+    # aviso, e a Análise de Metas continuaria somando o que o Painel já tirou.
+    # A guarda mede o CAMINHO, e não a linha: monta um `d` cru e confere o que
+    # sai do outro lado.
+    import inspect as _insp_fm
+    _f_an = _insp_fm.getsource(_analisar_meses)
+    ok("tempo médio: o recorte atravessa `_analisar_meses` e chega à tela",
+       all(f'"{_k}"' in _f_an for _k in
+           ("tempo_lista_media", "tempo_membro_lista_media",
+            "fora_media_qtd", "fora_media_colunas")))
+    # O GRÁFICO DO TEMPO DELE LÊ O MESMO RECORTE que o card: número grande e
+    # barra diferentes na mesma tela é o defeito que a Triagem apontou.
+    ok("tempo médio: o gráfico individual lê o recorte, não a lista inteira",
+       "tempo_membro_lista_media" in _insp_fm.getsource(_chart_tempo_medio))
+    _mb_fm = [{"tempo_membro_lista": {"n": {"DEMANDAS BLING": [300.0],
+                                            "EDIÇÃO": [60.0]}},
+               "tempo_membro_lista_media": {"n": {"EDIÇÃO": [60.0]}}}]
+    ok("tempo médio: a média individual sai pelo placar_core, com o recorte",
+       _media_execucao_por_membro(_mb_fm) == {"n": 60.0}
+       and _media_execucao_por_membro(_mb_fm)
+       == _pc.media_execucao_por_membro(_mb_fm))
     ok("tempo médio: a Análise de Metas e o Painel dão o MESMO número",
        _media_execucao_geral(_mes_fm) == _pc.media_execucao(_mes_fm)
        and _tempo_estimado_esperado(_mes_fm) == _pc.referencia_execucao(_mes_fm))

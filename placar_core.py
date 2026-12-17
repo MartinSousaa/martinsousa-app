@@ -3188,6 +3188,39 @@ def tempos_da_media(meses):
     return fora
 
 
+def tempos_da_media_por_membro(meses, chave="tempo_membro_lista"):
+    """{username: [minutos]} que entram na média INDIVIDUAL. Puro.
+
+    Dono, 17/12: os cartões de controle de estoque saem do tempo médio DELE
+    também. Mesma queda do recorte do time: mês sem a chave nova (o
+    `placar_snapshot` já gravado) cai na lista inteira e continua dando o
+    número que sempre deu.
+    """
+    fora = {}
+    for r in (meses or []):
+        _m = r.get(chave + "_media")
+        for u, por_col in ((_m if _m is not None else r.get(chave)) or {}).items():
+            for ts in por_col.values():
+                fora.setdefault(u, []).extend(ts)
+    return fora
+
+
+def media_execucao_por_membro(meses, chave="tempo_membro_lista"):
+    """{username: média de execução, em minutos}. Puro.
+
+    Quem não tem cartão medido fica FORA do dicionário — ausência de medição
+    não é média zero, e tratar as duas igual poria a pessoa como a mais
+    rápida da equipe.
+
+    UM NOME, UMA RESPOSTA: `analise_metas._media_execucao_por_membro` chama
+    esta. O recorte do time e o do indivíduo saem da MESMA pergunta
+    (`fora_da_media`) — com duas, o card de uma pessoa e a barra do time
+    passariam a discordar sobre quais cartões valem.
+    """
+    return {u: sum(v) / len(v)
+            for u, v in tempos_da_media_por_membro(meses, chave).items() if v}
+
+
 def media_execucao(meses):
     """A média REAL de execução do time, em minutos, ou None. Puro.
 
@@ -3473,6 +3506,10 @@ def contar_cartoes(listas, cards, membros_map, id_p, id_t, id_i, filtro_mes=None
         # filtro na hora de ler: quem lê a média não precisa saber da regra,
         # e quem lê o trabalho feito não a herda sem querer.
         "tempo_lista_media": {}, "fora_media_qtd": 0, "fora_media_colunas": set(),
+        # O MESMO recorte por membro (dono, 17/12): o tempo médio individual
+        # dele também não carrega os cartões de controle de estoque.
+        "tempo_membro_lista_media": {}, "analise_membro_lista_media": {},
+        "analise_lista_media": {},
         "qtd_membro": {u: 0 for u in MEMBROS_ATIVOS},  # cartões concluídos por membro
         "pts_lista": {},   # pontos por coluna (cartões concluídos com pontuação)
         "qtd_lista": {},   # quantidade de cartões concluídos por coluna
@@ -3633,12 +3670,30 @@ def contar_cartoes(listas, cards, membros_map, id_p, id_t, id_i, filtro_mes=None
             _destino = "analise_lista" if coluna_em(nl, LISTAS_ANALISE) else "tempo_lista"
             _destino_mb = ("analise_membro_lista" if coluna_em(nl, LISTAS_ANALISE)
                            else "tempo_membro_lista")
+            # O MESMO RECORTE, AGORA TAMBÉM NO INDIVIDUAL (dono, 17/12): os
+            # cartões de controle de estoque saem do tempo médio DELE pelo
+            # mesmo motivo por que saem do time — são longos de propósito e
+            # não são demanda de anúncio. Pontos continuam contando.
+            #
+            # UM RECORTE SÓ, e a MESMA pergunta (`fora_da_media`): se o time
+            # tirasse por uma regra e o indivíduo por outra, o card dele e a
+            # barra do time passariam a discordar sobre quais cartões valem.
+            _fora_fm = fora_da_media(nl, us)
             if minutos > 0:
                 d.setdefault(_destino, {}).setdefault(nl, []).append(minutos)
+                if _fora_fm:
+                    d["fora_media_qtd"] = d.get("fora_media_qtd", 0) + 1
+                    d["fora_media_colunas"].add(nl)
+                else:
+                    d.setdefault(_destino + "_media", {}).setdefault(
+                        nl, []).append(minutos)
             for u, v in por_membro.items():
                 if v > 0:
                     (d.setdefault(_destino_mb, {}).setdefault(u, {})
                       .setdefault(nl, []).append(v))
+                    if not _fora_fm:
+                        (d.setdefault(_destino_mb + "_media", {})
+                          .setdefault(u, {}).setdefault(nl, []).append(v))
 
         # Contagem de concluídos para retrabalho
         d["total_concl"] += 1
@@ -4602,6 +4657,46 @@ if __name__ == "__main__":
     finally:
         MEMBROS_ATIVOS.clear()
         MEMBROS_ATIVOS.update(_g_mb_fm)
+
+    # ── O MESMO RECORTE NO INDIVIDUAL (dono, 17/12) ──────────────────────────
+    _g_mb_i = dict(MEMBROS_ATIVOS)
+    MEMBROS_ATIVOS.clear()
+    MEMBROS_ATIVOS.update({"nicollas1": "Nicollas", "beatriz51": "Beatriz"})
+    try:
+        _cards_i = [{"id": "i1", "idList": "LB", "idMembers": ["nicollas1"],
+                     "dueComplete": True, "name": "i1", "labels": [],
+                     "idLabels": [], "customFieldItems": [],
+                     "dateLastActivity": "2026-12-10T10:00:00.000Z"},
+                    {"id": "i2", "idList": "LE", "idMembers": ["nicollas1"],
+                     "dueComplete": True, "name": "i2", "labels": [],
+                     "idLabels": [], "customFieldItems": [],
+                     "dateLastActivity": "2026-12-10T10:00:00.000Z"}]
+        _d_i = contar_cartoes(
+            {"LB": "DEMANDAS BLING", "LE": "EDIÇÃO"}, _cards_i,
+            {"nicollas1": "Nicollas"}, "idp", "idt", "idi", None,
+            tempos={"i1": {"total": 300.0, "por_membro": {"nicollas1": 300.0}},
+                    "i2": {"total": 60.0, "por_membro": {"nicollas1": 60.0}}},
+            conclusoes={}, janela_ini=None, entradas={},
+            prioridade_de=lambda nl: 5, regra_placar=False)
+        ok("individual (cadeia real): o tempo dele continua inteiro em "
+           "`tempo_membro_lista`",
+           sorted(t for p_ in _d_i["tempo_membro_lista"]["nicollas1"].values()
+                  for t in p_) == [60.0, 300.0])
+        ok("individual (cadeia real): a média DELE não carrega o cartão da BLING",
+           media_execucao_por_membro([_d_i]) == {"nicollas1": 60.0})
+        # O MESMO RECORTE NOS DOIS: tirar de um só é o defeito que a Triagem
+        # apontou — o card da pessoa e a barra do time discordarem.
+        ok("individual: time e indivíduo saem do MESMO recorte",
+           _d_i["fora_media_qtd"] == 1
+           and "DEMANDAS BLING" not in (
+               _d_i.get("tempo_membro_lista_media", {}).get("nicollas1", {})))
+        ok("individual: mês sem o recorte continua dando o número de sempre",
+           media_execucao_por_membro(
+               [{"tempo_membro_lista": {"x": {"A": [100.0, 200.0]}}}])
+           == {"x": 150.0})
+    finally:
+        MEMBROS_ATIVOS.clear()
+        MEMBROS_ATIVOS.update(_g_mb_i)
 
     ok("hm: minutos viram a unidade em que a equipe pensa o mês",
        _hm(0) == "0h00" and _hm(90) == "1h30" and _hm(924) == "15h24"

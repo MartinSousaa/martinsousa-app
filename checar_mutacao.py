@@ -5344,6 +5344,23 @@ MUTACOES = [
         ["python3", "meu_desempenho.py"],
     ),
     (
+        "o recorte sai so do TIME, e o individual dele continua somando (17/12)",
+        "placar_core.py",
+        '                    if not _fora_fm:\n'
+        '                        (d.setdefault(_destino_mb + "_media", {})\n'
+        '                          .setdefault(u, {}).setdefault(nl, []).append(v))\n',
+        '                    (d.setdefault(_destino_mb + "_media", {})\n'
+        '                      .setdefault(u, {}).setdefault(nl, []).append(v))\n',
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o recorte nao atravessa _analisar_meses e some na fronteira (17/12)",
+        "analise_metas.py",
+        '            "tempo_membro_lista_media": d.get("tempo_membro_lista_media", {}),\n',
+        "",
+        ["python3", "analise_metas.py"],
+    ),
+    (
         "o cartao da DEMANDAS BLING volta para a media do time (17/12)",
         "placar_core.py",
         "                if fora_da_media(nl, _users(card, membros_map)):\n",
