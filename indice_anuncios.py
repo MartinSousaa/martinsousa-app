@@ -30,11 +30,14 @@ from datetime import datetime
 ABA = "anuncios_indice"
 COLUNAS = ("Plataforma", "Conta", "ID do anúncio", "ID da variação", "Título", "Variação",
            "SKU da plataforma", "Status", "Estoque", "Preço",
-           "Código do produto no Studio (corrigir)", "atualizado", "lido_em")
+           "Código do produto no Studio (corrigir)", "atualizado", "lido_em", "Foto")
+SEM_FOTO = "-"               # leu e o anúncio não tem foto (não relê toda vez)
+CEL_DIA = "P1"               # o dia da última completa, fora das colunas
+COLS_ABA = 16                # A..P
 CONTAS = ("ml1", "ml2", "ml3", "ml4", "shp1", "shp2")
 NOME = {"ml1": "ML1", "ml2": "ML2", "ml3": "ML3", "ml4": "ML4", "shp1": "SHP1", "shp2": "SHP2"}
 ATRIB_ML = ("id,title,status,price,available_quantity,seller_custom_field,attributes,"
-            "variations,last_updated")
+            "variations,last_updated,thumbnail,secure_thumbnail,pictures")
 STATUS_SHOPEE = ("NORMAL", "UNLIST", "BANNED", "REVIEWING")
 PAGINA_SHOPEE = 100
 FORMATO = "%d/%m/%Y %H:%M"
@@ -56,12 +59,29 @@ def _sku_ml(obj):
     return ""
 
 
+def foto_ml(b):
+    """A capa do anúncio do ML: secure_thumbnail, thumbnail, ou a 1ª foto. Sem
+    foto = SEM_FOTO. Nada de baixar: só a URL, que o navegador carrega."""
+    u = str(b.get("secure_thumbnail") or b.get("thumbnail") or "").strip()
+    if not u:
+        ps = b.get("pictures") or []
+        u = str((ps[0] or {}).get("secure_url") or (ps[0] or {}).get("url") or "") if ps else ""
+    if u.startswith("http://"):
+        u = "https://" + u[7:]
+    return u or SEM_FOTO
+
+
+def foto_shopee(b):
+    us = (b.get("image") or {}).get("image_url_list") or []
+    return str(us[0] or "").strip() if us and us[0] else SEM_FOTO
+
+
 def linhas_ml(conta, b, codigo_de, agora_txt):
     """As linhas de UM anúncio do ML (uma por variação)."""
     base = [
         "Mercado Livre", NOME[conta], str(b.get("id") or ""), "", str(b.get("title") or ""), "",
         _sku_ml(b), str(b.get("status") or ""), b.get("available_quantity", ""),
-        b.get("price", ""), "", str(b.get("last_updated") or ""), agora_txt]
+        b.get("price", ""), "", str(b.get("last_updated") or ""), agora_txt, foto_ml(b)]
     var = b.get("variations") or []
     if not var:
         base[10] = codigo_de(base[6])
@@ -91,7 +111,7 @@ def linhas_shopee(conta, b, modelos, codigo_de, agora_txt):
                 .get("total_available_stock", ""))
     base = ["Shopee", NOME[conta], str(b.get("item_id") or ""), "", str(b.get("item_name") or ""),
             "", str(b.get("item_sku") or "").strip(), str(b.get("item_status") or ""),
-            estoque(b), preco(b), "", str(b.get("update_time") or ""), agora_txt]
+            estoque(b), preco(b), "", str(b.get("update_time") or ""), agora_txt, foto_shopee(b)]
     ms = (modelos or {}).get("model") or []
     if not ms:
         base[10] = codigo_de(base[6])
@@ -222,23 +242,25 @@ def _aba():
         return pl.worksheet(ABA)
     except gspread.exceptions.WorksheetNotFound:
         # +1 coluna: N1 guarda o dia da última completa (rodar_agendado).
-        a = pl.add_worksheet(title=ABA, rows=10, cols=len(COLUNAS) + 1)
+        a = pl.add_worksheet(title=ABA, rows=10, cols=COLS_ABA)
         a.update("A1", [list(COLUNAS)], value_input_option="RAW")
         return a
 
 
 def ler_aba():
     vals = _aba().get_all_values()
-    return [list(r) + [""] * (len(COLUNAS) - len(r)) for r in vals[1:] if any(r)]
+    # A aba vai até P (P1 = dia da completa): toda linha vem com 16 células.
+    return [(list(r) + [""] * len(COLUNAS))[:len(COLUNAS)] for r in vals[1:] if any(r)]
 
 
 def gravar_aba(linhas):
     """Regrava a aba inteira (uma escrita). O índice é UM só arquivo."""
     a = _aba()
     corpo = [list(COLUNAS)] + [[("" if v is None else v) for v in r] for r in linhas]
-    if a.row_count < len(corpo) or a.col_count < len(COLUNAS):
-        a.resize(rows=max(len(corpo), a.row_count), cols=max(len(COLUNAS) + 1, a.col_count))
-    a.batch_clear([f"A{len(corpo) + 1}:M{a.row_count}"]) if a.row_count > len(corpo) else None
+    if a.row_count < len(corpo) or a.col_count < COLS_ABA:
+        a.resize(rows=max(len(corpo), a.row_count), cols=max(COLS_ABA, a.col_count))
+    ult = chr(ord("A") + len(COLUNAS) - 1)
+    a.batch_clear([f"A{len(corpo) + 1}:{ult}{a.row_count}"]) if a.row_count > len(corpo) else None
     a.update("A1", corpo, value_input_option="RAW")
 
 
@@ -336,12 +358,15 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
                 raise RuntimeError(f"sem acesso ({erro})")
             nome = NOME[conta]
             ja = {r[2] for r in atual if r[1] == nome}
+            # Sem foto (índice de antes da foto, 17/12): a rápida relê esses
+            # também, uma vez — depois deles a foto é URL ou SEM_FOTO.
+            sem_foto = {r[2] for r in atual if r[1] == nome and not str(r[13] if len(r) > 13 else "")}
             if conta.startswith("ml"):
                 r_ = req or _pa.req_de_fundo(conta)
                 ids, erro = ids_ml(conta, cred, uid(conta), r_)
                 if erro:
                     raise RuntimeError(f"lista do ML: {erro}")
-                ler_ids = ids if completa else [i for i in ids if i not in ja]
+                ler_ids = ids if completa else [i for i in ids if i not in ja or i in sem_foto]
                 saiu = [] if completa else [i for i in ja if i not in set(ids)]
                 _por_conta(conta, fase="lendo os anúncios", total=len(ler_ids))
                 import ml_api as _ml
@@ -362,6 +387,8 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
                 if erro:
                     raise RuntimeError(f"lista da Shopee: {erro}")
                 ler_ids = [i for i, _u in lista]
+                if not completa:
+                    ler_ids += sorted(sem_foto - set(ler_ids))
                 saiu = []
                 _por_conta(conta, fase="lendo os anúncios", total=len(ler_ids))
                 det, falhas = detalhes_shopee(cred, ler_ids, ch,
@@ -415,7 +442,7 @@ def rodar_agendado(agora, log, simular=False):
     """A completa da madrugada, pela rotina 24 h (`fechar_expediente`)."""
     try:
         import sheets as _sh
-        meta = _sh.planilha().worksheet(ABA).acell("N1").value or ""
+        meta = _sh.planilha().worksheet(ABA).acell(CEL_DIA).value or ""
     except Exception:
         meta = ""
     if not deve_completa(agora, meta):
@@ -427,9 +454,9 @@ def rodar_agendado(agora, log, simular=False):
     # 3h15 (outro processo) não pode começar uma segunda por cima.
     try:
         a = _aba()
-        if a.col_count < len(COLUNAS) + 1:
-            a.resize(cols=len(COLUNAS) + 1)
-        a.update("N1", [[agora.strftime("%Y-%m-%d")]], value_input_option="RAW")
+        if a.col_count < COLS_ABA:
+            a.resize(cols=COLS_ABA)
+        a.update(CEL_DIA, [[agora.strftime("%Y-%m-%d")]], value_input_option="RAW")
     except Exception as e:
         log(f"Índice: não anotei o dia da completa ({type(e).__name__}) — não rodei, para não repetir.")
         return None
@@ -476,7 +503,22 @@ if __name__ == "__main__":
     ls = linhas_shopee("shp2", b_sp, mods, lambda s: cod(s) or "", ag)
     ok("Shopee: variação pelo tier_index, SKU do modelo, preço e estoque do modelo",
        ls == [["Shopee", "SHP2", "22912345678", "5", "Tabuleiro de Xadrez", "Branco", "XAD-1", "NORMAL",
-               2, 120.0, "Xadrez Medieval", "1766000000", ag]])
+               2, 120.0, "Xadrez Medieval", "1766000000", ag, SEM_FOTO]])
+    # A FOTO DE CAPA (dono, 17/12): só a URL, sem chamada a mais.
+    ok("foto ML: secure_thumbnail; http vira https; sem ela, a 1ª foto; sem nada, SEM_FOTO",
+       foto_ml({"secure_thumbnail": "https://a/1.jpg", "thumbnail": "http://a/2.jpg"}) == "https://a/1.jpg"
+       and foto_ml({"thumbnail": "http://a/2.jpg"}) == "https://a/2.jpg"
+       and foto_ml({"pictures": [{"secure_url": "https://a/3.jpg"}]}) == "https://a/3.jpg"
+       and foto_ml({"pictures": []}) == SEM_FOTO and foto_ml({}) == SEM_FOTO)
+    ok("foto Shopee: image.image_url_list[0]; vazia, SEM_FOTO",
+       foto_shopee({"image": {"image_url_list": ["https://cf.shopee/x", "y"]}}) == "https://cf.shopee/x"
+       and foto_shopee({"image": {"image_url_list": []}}) == SEM_FOTO and foto_shopee({}) == SEM_FOTO)
+    ok("o multiget do ML pede a foto (sem chamada extra)",
+       all(c in ATRIB_ML.split(",") for c in ("thumbnail", "secure_thumbnail", "pictures")))
+    _lf = linhas_ml("ml1", {"id": "MLB5", "secure_thumbnail": "https://f/5.jpg",
+                            "variations": [{"id": 1}, {"id": 2}]}, lambda s: "", ag)
+    ok("foto vai em toda variação, na coluna Foto", [r[13] for r in _lf] == ["https://f/5.jpg"] * 2
+       and COLUNAS[13] == "Foto")
     # A cadeia até a BUSCA da tela (anuncios_tela.anuncios_da_base + buscar).
     import anuncios_tela as _at
     base = _at.anuncios_da_base(list(COLUNAS), lm + lm2 + ls)
@@ -485,6 +527,10 @@ if __name__ == "__main__":
     ok("PELA CADEIA: «Porta 2 Relógio + Jóias» acha a si mesmo, e pelo SKU da variação",
        [a["item"] for a in _at.buscar(base, "Porta 2 Relógio + Jóias")] == ["MLB111"]
        and [a["item"] for a in _at.buscar(base, "prj-02")] == ["MLB111"])
+    _bf = _at.anuncios_da_base(list(COLUNAS), _lf + lm2)
+    ok("PELA CADEIA: a foto do índice chega à linha da tela; SEM_FOTO vira célula vazia",
+       _at.linha_da_tela(_bf[0])["foto"] == "https://f/5.jpg" and _at.linha_da_tela(_bf[1])["foto"] == ""
+       and _at.fotos_por_anuncio(_bf) == {("ml1", "MLB5"): "https://f/5.jpg"})
     # trocar_conta: rápida troca só os itens lidos; completa troca a conta.
     idx = lm + lm2 + ls
     t1 = trocar_conta(idx, "ml1", [["Mercado Livre", "ML1", "MLB777"] + [""] * 10], ["MLB777"])
@@ -544,6 +590,27 @@ if __name__ == "__main__":
     ok("log: começo e TERMINOU", logs[0].startswith("Índice (rápida): começou")
        and logs[-1] == "Índice (rápida): TERMINOU, 1 novo(s)")
     ok("a memória do processo passa a ter o índice novo", any(r[2] == "MLB9" for r in _INDICE["linhas"]))
+    # Índice de ANTES da foto (13 colunas): a rápida relê esses uma vez.
+    _velho = [r[:13] for r in idx]
+    _lidos_sp = []
+
+    def _chamar2(cred, cam, p=None):
+        if cam.endswith("get_item_list"):
+            return {"response": {"item": [], "has_next_page": False}}, ""
+        if cam.endswith("get_item_base_info"):
+            _lidos_sp.extend(p["item_id_list"].split(","))
+            return {"response": {"item_list": [{**b_sp, "has_model": False,
+                                                "image": {"image_url_list": ["https://cf/x"]}}]}}, ""
+        return {"response": {}}, ""
+    gravados.clear()
+    e3 = atualizar(contas=("ml2", "shp2"), log=lambda m: None, acesso=lambda c: ("T", ""),
+                   req=_req, chamar=_chamar2, ler=lambda: list(_velho), gravar=lambda l: gravados.append(list(l)),
+                   agora=datetime(2026, 12, 17, 11, 0, tzinfo=fz), uid=lambda c: "7", codigo_de=lambda s: "")
+    _g = gravados[-1]
+    ok("rápida relê quem está SEM FOTO (ML e Shopee), e não conta como novo",
+       e3["contas"]["ml2"]["feitos"] == 1 and _lidos_sp == ["22912345678"]
+       and [r[13] for r in _g if r[2] == "22912345678"] == ["https://cf/x"]
+       and [r[13] for r in _g if r[2] == "MLB9"] == [SEM_FOTO] and e3["novos"] == 0)
     # Completa que volta vazia NÃO zera a conta.
     gravados.clear()
     e2 = atualizar(completa=True, contas=("shp2",), log=lambda m: None, acesso=lambda c: ("T", ""),
@@ -581,13 +648,13 @@ if __name__ == "__main__":
     # A completa das 3h: uma por dia, o dia anotado ANTES, e a aba criada
     # com 13 colunas ganha a 14ª (N1 fora da grade = erro do Sheets).
     class _Ws:
-        col_count = len(COLUNAS)
+        col_count = len(COLUNAS) - 1
         n1 = ""
         def acell(self, c): return _ty.SimpleNamespace(value=self.n1)
         def resize(self, rows=None, cols=None): self.col_count = cols or self.col_count
         def update(self, rng, v, value_input_option=None):
-            if rng == "N1":
-                if self.col_count < 14:
+            if rng == CEL_DIA:
+                if self.col_count < COLS_ABA:
                     raise RuntimeError("exceeds grid limits")
                 self.n1 = v[0][0]
     _ws = _Ws()

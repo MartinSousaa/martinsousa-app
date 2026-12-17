@@ -94,7 +94,8 @@ def anuncios_da_base(cabecalho, linhas):
         "plat": ("plataforma",), "conta": ("conta",), "item": ("id do anuncio",),
         "tit": ("titulo",), "var": ("variacao",), "sku": ("sku da plataforma", "sku"),
         "status": ("status",), "prod": ("produto do studio",),
-        "cod": ("codigo do produto no studio (corrigir)", "codigo do produto no studio")}.items()}
+        "cod": ("codigo do produto no studio (corrigir)", "codigo do produto no studio"),
+        "foto": ("foto",)}.items()}
     out, ordem = {}, []
     for r in linhas:
         r = list(r) + [None] * (len(cab) - len(r))
@@ -110,9 +111,12 @@ def anuncios_da_base(cabecalho, linhas):
             out[chave] = {"plataforma": str(v("plat") or ""), "conta": conta,
                           "conta_txt": str(v("conta") or ""), "item": item,
                           "titulo": str(v("tit") or ""), "status": str(v("status") or ""),
-                          "skus": [], "codigos": [], "variacoes": []}
+                          "skus": [], "codigos": [], "variacoes": [], "foto": ""}
             ordem.append(chave)
         a = out[chave]
+        f = str(v("foto") or "").strip()
+        if not a["foto"] and f.startswith(("https://", "data:image/")):
+            a["foto"] = f
         for campo, k in (("skus", "sku"), ("codigos", "cod"), ("codigos", "prod"),
                          ("variacoes", "var")):
             x = str(v(k) or "").strip()
@@ -144,7 +148,21 @@ def linha_da_tela(a, desativar_em=""):
             "conta_txt": a.get("conta_txt", ""), "item": a["item"],
             "titulo": a.get("titulo", ""), "sku": ", ".join(a.get("skus", []))[:60],
             "codigo": ", ".join(a.get("codigos", []))[:60], "status": a.get("status", ""),
-            "desativar_em": desativar_em}
+            "desativar_em": desativar_em, "foto": a.get("foto", "")}
+
+
+def fotos_por_anuncio(anuncios):
+    """{(conta, nº): url} — a Reativação lê da memória da pausa, que não tem
+    foto; a foto vem do índice. Pura."""
+    return {(a["conta"], a["item"]): a["foto"] for a in anuncios if a.get("foto")}
+
+
+def fatia(linhas, pagina, por_pagina):
+    """(as linhas da página, nº de páginas, página válida). Pura. A tabela
+    desenha UMA página: milhares de fotos de uma vez travariam o navegador."""
+    n = max(1, -(-len(linhas) // por_pagina))
+    p = min(max(1, int(pagina or 1)), n)
+    return linhas[(p - 1) * por_pagina:p * por_pagina], n, p
 
 
 def somar(linhas, novas):
@@ -449,8 +467,14 @@ def _ao_desativar(qual, quem):
 
 def _ao_carregar_operacoes():
     try:
+        anuncios, _o, _e = _base()
+        st.session_state["anu_fotos"] = fotos_por_anuncio(anuncios)
+    except Exception:
+        st.session_state["anu_fotos"] = {}
+    try:
         st.session_state["anu_mem"] = _pa.memoria()
         st.session_state.pop("anu_aviso_r", None)
+        st.session_state.pop("anu_marc_r", None)
     except Exception as e:
         st.session_state["anu_aviso_r"] = f"não li a memória: {type(e).__name__}"
     _versao()
@@ -485,6 +509,7 @@ def _ao_reativar(linhas):
                               agora)
     _pa.disparar({c: v for c, v in por_conta.items() if c in tokens}, tokens, "active", _marca)
     st.session_state.pop("anu_mem", None)
+    st.session_state.pop("anu_marc_r", None)
     _versao()
 
 
@@ -594,23 +619,26 @@ def _desativacao(usuario_logado):
                        key="anu_modelo")
     if st.session_state.get("anu_aviso"):
         st.warning(st.session_state["anu_aviso"])
-    linhas = st.session_state.get("anu_linhas") or []
-    if not linhas:
+    todas = st.session_state.get("anu_linhas") or []
+    if not todas:
         return
+    linhas, pag = _pagina(todas, "anu_pag")
     df = pd.DataFrame([{
-        "☐": l["marcado"], "Plataforma": l["plataforma"],
+        "☐": l["marcado"], "Foto": l.get("foto") or "", "Plataforma": l["plataforma"],
         "Conta": NOMES_CONTA.get(l["conta"], f"{l['conta_txt']} (sem ação)"),
         "Nº do anúncio": l["item"], "Título": l["titulo"], "SKU": l["sku"],
         "Código": l["codigo"], "Status": l["status"], "Desativar em": l["desativar_em"],
         "Executa em": _executa(l["desativar_em"], agora)} for l in linhas])
     ed = st.data_editor(
-        df, key=f"anu_ed_{st.session_state.get('anu_v', 0)}", hide_index=True,
+        df, key=f"anu_ed_{st.session_state.get('anu_v', 0)}_{pag}", hide_index=True,
+        row_height=ALTURA_FOTO,
         disabled=[c for c in df.columns if c not in ("☐", "Desativar em")],
-        column_config={"Desativar em": st.column_config.TextColumn(
+        column_config={"Foto": _COL_FOTO, "Desativar em": st.column_config.TextColumn(
             help="vazio = agora · dd/mm/aaaa hh:mm = programar")})
     for l, (_i, r) in zip(linhas, ed.iterrows()):
         l["marcado"] = bool(r["☐"])
         l["desativar_em"] = str(r["Desativar em"] or "").strip()
+    linhas = todas
     ja, prog, erros = separar(linhas, agora)
     st.markdown(f"**{len(ja) + len(prog)} marcados** · {len(ja)} agora · {len(prog)} programados")
     for item, e in erros:
@@ -661,6 +689,24 @@ def _desativacao(usuario_logado):
               args=("todos",))
 
 
+ALTURA_FOTO = 48             # px da linha; a miniatura ocupa a altura dela
+POR_PAGINA = 50
+_COL_FOTO = st.column_config.ImageColumn("Foto", width="small",
+                                         help="capa do anúncio (o navegador carrega a URL)")
+
+
+def _pagina(linhas, chave):
+    """A página da tabela. Mais de POR_PAGINA: escolher a página (as marcas
+    das outras ficam guardadas nas linhas). Devolve (linhas da página, nº)."""
+    if len(linhas) <= POR_PAGINA:
+        return linhas, 1
+    n = -(-len(linhas) // POR_PAGINA)
+    p = st.selectbox(f"Página ({len(linhas)} anúncios, {POR_PAGINA} por página)",
+                     list(range(1, n + 1)), key=chave)
+    pg, _n, p = fatia(linhas, p, POR_PAGINA)
+    return pg, p
+
+
 def _executa(txt, agora):
     q, e = quando(txt, agora.tzinfo)
     if e:
@@ -702,17 +748,32 @@ def _reativacao(usuario_logado):
             or (busca and busca in norm(f"{r.get('titulo')} {r.get('item')}"))]
     if not pend:
         return
-    df = pd.DataFrame([{"☐": True, "Conta": NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
+    fotos = st.session_state.get("anu_fotos") or {}
+    todas_p = pend
+    pend, pag = _pagina(todas_p, "anu_pag_r")
+    # As marcas e horas de TODAS as páginas: a tabela desenha uma página só,
+    # e o «Reativar os N» vale para as desativadas da operação inteira.
+    esc = st.session_state.setdefault("anu_marc_r", {})
+
+    def _k(r):
+        return (str(r.get("conta")), str(r.get("item")))
+
+    def _e(r):
+        return esc.get(_k(r), (True, str(r.get("reativar_em") or "")))
+    df = pd.DataFrame([{"☐": _e(r)[0],
+                        "Foto": fotos.get(_k(r)) or "",
+                        "Conta": NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
                         "Nº do anúncio": str(r.get("item")), "Título": r.get("titulo"),
                         "Operação": r.get("lote"), "Desativado em": r.get("pausado_em"),
-                        "Reativar em": str(r.get("reativar_em") or "")} for r in pend])
-    ed = st.data_editor(df, key=f"anu_ed_r_{st.session_state.get('anu_v', 0)}_{rot[escolha]}",
-                        hide_index=True,
+                        "Reativar em": _e(r)[1]} for r in pend])
+    ed = st.data_editor(df, key=f"anu_ed_r_{st.session_state.get('anu_v', 0)}_{rot[escolha]}_{pag}",
+                        hide_index=True, row_height=ALTURA_FOTO,
                         disabled=[c for c in df.columns if c not in ("☐", "Reativar em")],
-                        column_config={"Reativar em": st.column_config.TextColumn(
+                        column_config={"Foto": _COL_FOTO, "Reativar em": st.column_config.TextColumn(
                             help="vazio = agora · dd/mm/aaaa hh:mm = programar")})
-    marc = [(r, str(e["Reativar em"] or "").strip()) for r, (_i, e) in zip(pend, ed.iterrows())
-            if e["☐"]]
+    for r, (_i, e) in zip(pend, ed.iterrows()):
+        esc[_k(r)] = (bool(e["☐"]), str(e["Reativar em"] or "").strip())
+    marc = [(r, _e(r)[1]) for r in todas_p if _e(r)[0]]
     ruins = [(r, q) for r, q in marc if quando(q, agora.tzinfo)[1]]
     for r, q in ruins:
         st.caption(f"⚠️ {r.get('item')}: «{q}» não é dd/mm/aaaa hh:mm — não entra")
@@ -722,7 +783,7 @@ def _reativacao(usuario_logado):
     c1, c2 = st.columns(2)
     c1.download_button("⬇ Excel da operação", key="anu_xlsx_op",
                        data=_xlsx_op(tuple(tuple(sorted((k, str(v)) for k, v in r.items()))
-                                           for r in pend)),
+                                           for r in todas_p)),
                        file_name=f"operacao_{norm(rot[escolha]).replace(' ', '_') or 'sem_nome'}.xlsx")
     if marc:
         c2.button(f"▶️ Reativar os {len(marc)}", key="anu_reativar", type="primary",
@@ -750,17 +811,20 @@ def _busca_exc(usuario_logado):
     c2.button("🔎 Buscar", key="anx_buscar", on_click=_ao_buscar_exc)
     if st.session_state.get("anx_aviso"):
         st.warning(st.session_state["anx_aviso"])
-    linhas = st.session_state.get("anx_linhas") or []
-    if linhas:
+    todas = st.session_state.get("anx_linhas") or []
+    if todas:
+        linhas, pag = _pagina(todas, "anx_pag")
         df = pd.DataFrame([{
-            "☐": l["marcado"], "Plataforma": l["plataforma"],
+            "☐": l["marcado"], "Foto": l.get("foto") or "", "Plataforma": l["plataforma"],
             "Conta": NOMES_CONTA.get(l["conta"], f"{l['conta_txt']} (sem ação)"),
             "Nº do anúncio": l["item"], "Título": l["titulo"], "SKU": l["sku"],
             "Status": l["status"]} for l in linhas])
-        ed = st.data_editor(df, key=f"anx_ed_{st.session_state.get('anu_v', 0)}", hide_index=True,
+        ed = st.data_editor(df, key=f"anx_ed_{st.session_state.get('anu_v', 0)}_{pag}", hide_index=True,
+                            row_height=ALTURA_FOTO, column_config={"Foto": _COL_FOTO},
                             disabled=[c for c in df.columns if c != "☐"])
         for l, (_i, r) in zip(linhas, ed.iterrows()):
             l["marcado"] = bool(r["☐"])
+        linhas = todas
         marc = [l for l in linhas if l["marcado"] and l["conta"]]
         sem = sum(1 for l in linhas if l["marcado"] and not l["conta"])
         st.markdown(f"**{len(marc)} marcados para excluir**"
@@ -840,6 +904,10 @@ if __name__ == "__main__":
     ok("Regra 13 com o título REAL do índice (sem o «+»): o nome digitado acha",
        [a["item"] for a in buscar(_real, "Porta 2 Relógio + Jóias")] == ["MLB9"]
        and buscar(_real, " + / ") == [])
+    _ls = list(range(120))
+    ok("fatia: 50 por página, a última com o resto, página fora do limite vira válida",
+       fatia(_ls, 1, 50)[0] == _ls[:50] and fatia(_ls, 3, 50) == (_ls[100:], 3, 3)
+       and fatia(_ls, 9, 50)[2] == 3 and fatia([], 1, 50) == ([], 1, 1))
     ok("símbolos ( ) ? * passam, e sem acento/maiúscula",
        [a["item"] for a in buscar(base, "ALBUM (azul) ? 200 FOTOS*")] == ["22912345678"])
     ok("busca por SKU, nº, código e palavra",
