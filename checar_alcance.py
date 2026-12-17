@@ -840,6 +840,7 @@ def main():
         "metas_config.py:LABELS": "rotulos dos campos de meta",
         "cor_pedido.py:CORES": "registro de cores, montado no import",
         "fechar_expediente_conferencia.py:POSTS": "registro de conferencias",
+        "fechar_expediente_conferencia.py:AGENDA": "registro de conferencias: quando a rotina chamou os anuncios programados (17/12)",
         "placar.py:TV_STATUS": "estado da TV, que e uma tela so para todos",
         "placar_snapshot.py:_ULTIMO_DIA": "dia do ultimo retrato gravado",
         # POR THREAD, que e o conserto desta familia.
