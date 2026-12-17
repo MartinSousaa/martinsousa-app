@@ -1814,6 +1814,13 @@ def limpar_conversa():
 # `python3 chat_assistente.py`. Só as funções puras — a conversa com o modelo
 # não se testa sem rede, e a tela se confere em `checar_tela.py`.
 if __name__ == "__main__":
+    # A PLANILHA NÃO RESPONDE AQUI (`duplo_planilha`). Este auto-teste
+    # chegava à planilha de verdade por um leitor que ninguém trocou, e
+    # leitor que engole a falha devolve vazio: sem as chaves ele media uma
+    # coisa, com elas outra. Fechando o gargalo, cada leitor aplica o
+    # fallback que ELE documenta, e o veredito é do código.
+    import duplo_planilha as _dup_t
+    _dup_t.instalar()
     falhas = 0
 
     def ok(nome, cond):

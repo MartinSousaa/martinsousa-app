@@ -7529,6 +7529,13 @@ def pagina_analise_metas(usuario_logado):
 # meta_maxx, pen_qtd); sem `filtro_mes`, o relógio de ponto fica de fora — e
 # critério sem medição não reprova, que é a regra.
 if __name__ == "__main__":
+    # A PLANILHA NÃO RESPONDE AQUI (`duplo_planilha`). Este auto-teste
+    # chegava à planilha de verdade por um leitor que ninguém trocou, e
+    # leitor que engole a falha devolve vazio: sem as chaves ele media uma
+    # coisa, com elas outra. Fechando o gargalo, cada leitor aplica o
+    # fallback que ELE documenta, e o veredito é do código.
+    import duplo_planilha as _dup_t
+    _dup_t.instalar()
     import inspect as _insp
     falhas = 0
 

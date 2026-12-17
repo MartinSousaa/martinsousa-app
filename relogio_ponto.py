@@ -2324,6 +2324,13 @@ def pagina_ponto(usuario_logado: str):
 # locais o `date.today()` já era o dia seguinte: o painel "quem está
 # disponível agora" ficava com todo mundo em "não registrado".
 if __name__ == "__main__":
+    # A PLANILHA NÃO RESPONDE AQUI (`duplo_planilha`). Este auto-teste
+    # chegava à planilha de verdade por um leitor que ninguém trocou, e
+    # leitor que engole a falha devolve vazio: sem as chaves ele media uma
+    # coisa, com elas outra. Fechando o gargalo, cada leitor aplica o
+    # fallback que ELE documenta, e o veredito é do código.
+    import duplo_planilha as _dup_t
+    _dup_t.instalar()
     falhas = 0
 
     def ok(nome, cond):
