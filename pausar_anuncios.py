@@ -38,14 +38,14 @@ A reativação agendada roda em `fechar_expediente` (fora do Studio).
 import threading
 from datetime import datetime
 
-import streamlit as st
-
 import ml_api as _ml
 
 ABA = "anuncios_pausados"
+# `lote` é o NOME DA OPERAÇÃO que o dono digita (17/12). `pausar_em` (17/12)
+# fica no FIM para não mudar a letra das colunas que já existiam.
 COLUNAS = ("lote", "plataforma", "conta", "item", "titulo", "status_antes",
-           "pausado_em", "quem", "reativar_em", "reativado_em", "resultado")
-TESTE = 5
+           "pausado_em", "quem", "reativar_em", "reativado_em", "resultado", "pausar_em")
+TESTE = 1                 # 17/12: «Testar com 1»
 FORMATO = "%d/%m/%Y %H:%M"
 
 _TRAVA = threading.Lock()
@@ -284,10 +284,58 @@ def pendentes(registros):
 
 
 def linha_da_memoria(lote, conta, it, quem, agora, reativar_em):
+    """Anúncio que o Studio ACABOU de pausar. A reativação da linha vence a
+    geral (`it["reativar_em"]`, editada por linha na tela)."""
     plat = "ML" if conta.startswith("ml") else "Shopee"
     return [lote, plat, conta, it["item"], it.get("titulo", "")[:120],
             it.get("status_antes", ""), agora.strftime(FORMATO), quem,
-            reativar_em, "", ""]
+            it.get("reativar_em") or reativar_em, "", "", ""]
+
+
+def linha_agendada(lote, conta, it, quem, reativar_em):
+    """Anúncio com desativação PROGRAMADA: ainda não foi pausado, então não
+    tem status de antes. `rodar_agendado` confere e pausa na hora. Pura."""
+    plat = "ML" if conta.startswith("ml") else "Shopee"
+    return [lote, plat, conta, it["item"], it.get("titulo", "")[:120], "", "", quem,
+            it.get("reativar_em") or reativar_em, "", "", it["desativar_em"]]
+
+
+def _hora(txt, fuso):
+    try:
+        return datetime.strptime(str(txt or "").strip(), FORMATO).replace(tzinfo=fuso)
+    except ValueError:
+        return None
+
+
+def a_pausar(registros, agora):
+    """Linhas programadas cuja hora chegou e que ainda não rodaram. Pura."""
+    fora = []
+    for i, r in enumerate(registros, 2):
+        if str(r.get("pausado_em") or "").strip() or str(r.get("resultado") or "").strip():
+            continue
+        h = _hora(r.get("pausar_em"), agora.tzinfo)
+        if h and h <= agora:
+            fora.append({**r, "_linha": i, "item": str(r.get("item"))})
+    return fora
+
+
+def faixas_pausado(marcas, agora):
+    """[(linha, status_antes, resultado)] → batch_update de F:G (antes, pausado
+    em) e K (resultado). Pura."""
+    fora = []
+    for l, antes, res in marcas:
+        fora.append({"range": f"F{l}:G{l}",
+                     "values": [[antes, agora.strftime(FORMATO) if res == "pausado" else ""]]})
+        fora.append({"range": f"K{l}:K{l}", "values": [[res]]})
+    return fora
+
+
+def operacoes(registros):
+    """[(nome, n pendentes)] na ordem em que apareceram. Pura."""
+    cont = {}
+    for r in pendentes(registros):
+        cont[str(r.get("lote") or "")] = cont.get(str(r.get("lote") or ""), 0) + 1
+    return list(cont.items())
 
 
 # ── Memória (planilha do Studio) ──────────────────────────────────────────────
@@ -296,11 +344,15 @@ def _aba():
     import sheets as _sh
     pl = _sh.planilha()
     try:
-        return pl.worksheet(ABA)
+        a = pl.worksheet(ABA)
     except gspread.exceptions.WorksheetNotFound:
         a = pl.add_worksheet(title=ABA, rows=10, cols=len(COLUNAS))
         a.append_row(list(COLUNAS), value_input_option="RAW")
         return a
+    if len(a.row_values(1)) < len(COLUNAS):     # aba de antes de 17/12
+        fim = chr(ord("A") + len(COLUNAS) - 1)
+        a.update(f"A1:{fim}1", [list(COLUNAS)], value_input_option="RAW")
+    return a
 
 
 def memoria():
@@ -322,6 +374,20 @@ def faixas_reativado(marcas, agora):
             for l, r in marcas]
 
 
+def marcar_pausados(marcas, agora):
+    if marcas:
+        _aba().batch_update(faixas_pausado(marcas, agora), value_input_option="RAW")
+
+
+def mudar_reativar_em(linhas, quando):
+    """Reprograma a reativação de linhas da memória (aba Reativação)."""
+    i = COLUNAS.index("reativar_em")
+    col = chr(ord("A") + i)
+    if linhas:
+        _aba().batch_update([{"range": f"{col}{l}:{col}{l}", "values": [[q]]}
+                             for l, q in zip(linhas, quando)], value_input_option="RAW")
+
+
 def marcar_reativados(marcas, agora):
     if marcas:
         _aba().batch_update(faixas_reativado(marcas, agora), value_input_option="RAW")
@@ -331,12 +397,39 @@ def marcar_reativados(marcas, agora):
 ANOTAR_A_CADA = 20     # memória gravada aos poucos: reinício não a perde inteira
 
 
+def log_railway(msg):
+    """Linha no log do Railway, JÁ (stderr + flush): o print puro ficava no
+    buffer e o deploy de 15/12 o perdeu (`excluir_anuncios_ml.log_railway`)."""
+    import sys
+    print(msg, file=sys.stderr, flush=True)
+
+
+PAUSA_ITEM = 0.3      # entre um anúncio e outro do ML (o limite de 15/12)
+
+
+def req_de_fundo(conta, base=None):
+    """O `requisitar` da tarefa em segundo plano: espera longa no 429 (#348),
+    e a tela mostra «aguardando o ML (x s)». Sem session_state."""
+    def _aviso(seg):
+        with _TRAVA:
+            if conta in _ANDAMENTO:
+                _ANDAMENTO[conta]["esperando"] = seg
+
+    def _req(metodo, c, tok, caminho, params=None, corpo=None):
+        return (base or _ml.requisitar)(metodo, c, tok, caminho, params, corpo,
+                                        espera_longa=True, ao_esperar=_aviso)
+    return _req
+
+
 def executor(conta, credencial, status, req=None, escrever=None):
     """A função que muda UM lote desta conta: [it] → [(it, ok, msg)]."""
     if conta.startswith("ml"):
-        req = req or _ml.requisitar
+        req = req or req_de_fundo(conta)
 
         def f(lote):
+            import time as _tm
+            if PAUSA_ITEM:
+                _tm.sleep(PAUSA_ITEM)
             return [(it, *mudar_ml(conta, credencial, it["item"], status, req)) for it in lote]
         return f, 1
     import shopee_api as _sp
@@ -344,9 +437,15 @@ def executor(conta, credencial, status, req=None, escrever=None):
     return (lambda lote: mudar_shopee(credencial, lote, status == "paused", escrever)), LOTE_SHOPEE
 
 
-def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None):
+def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None, log=None,
+               conferir=None):
     """`ao_terminar([(it, ok, msg)])` recebe os resultados em pedaços de
-    ANOTAR_A_CADA — uma escrita na planilha por pedaço, não por anúncio."""
+    ANOTAR_A_CADA — uma escrita na planilha por pedaço, não por anúncio.
+    `conferir(itens)` (17/12): lê o status REAL antes de pausar, DENTRO da
+    thread — o que já estava pausado ou deu erro vira resultado, não some."""
+    log = log or log_railway
+    verbo = "Desativar" if status == "paused" else "Reativar"
+    log(f"{verbo} {conta.upper()}: começou, {len(itens)} anúncio(s)")
     buf = []
 
     def _descarregar():
@@ -361,6 +460,25 @@ def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None):
                     for it, okk, _m in buf if okk)
         buf.clear()
 
+    if conferir:
+        try:
+            conf = conferir(itens)
+        except Exception as e:
+            conf = {"pausar": [], "ja": [], "erros": [(i["item"], f"a conferência caiu: "
+                                                                  f"{type(e).__name__}")
+                                                       for i in itens]}
+        por_id = {str(i["item"]): i for i in itens}
+        with _TRAVA:
+            a = _ANDAMENTO[conta]
+            for it in conf["ja"]:
+                a["feitos"] += 1
+                a["resultados"].append((it["item"], it.get("titulo", ""), False,
+                                        "já estava desativado — o Studio não mexeu"))
+            for i, motivo in conf["erros"]:
+                a["feitos"] += 1
+                a["resultados"].append((i, por_id.get(str(i), {}).get("titulo", ""), False,
+                                        motivo))
+        itens = conf["pausar"]
     fazer, tam = executor(conta, tok, status, req, escrever)
     for k in range(0, len(itens), tam):
         lote = itens[k:k + tam]
@@ -376,10 +494,12 @@ def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None):
             buf.append((it, ok, msg))
         if len(buf) >= ANOTAR_A_CADA:
             _descarregar()
-        print(f"Pausar {conta.upper()}: {_ANDAMENTO[conta]['feitos']}/{len(itens)}")
     _descarregar()
     with _TRAVA:
-        _ANDAMENTO[conta]["rodando"] = False
+        a = _ANDAMENTO[conta]
+        a["rodando"] = False
+        ruins = sum(1 for r in a["resultados"] if not r[2])
+        log(f"{verbo} {conta.upper()}: TERMINOU, {a['feitos']}/{a['total']}, {ruins} sem mudar")
 
 
 def sem_acesso(conta, itens, erro, status="paused"):
@@ -391,9 +511,11 @@ def sem_acesso(conta, itens, erro, status="paused"):
                                              f"não mexi: sem acesso ({erro})") for i in itens]}
 
 
-def disparar(por_conta, tokens, status, ao_terminar, req=None, escrever=None):
+def disparar(por_conta, tokens, status, ao_terminar, req=None, escrever=None, log=None,
+             conferir=None):
     """`tokens`: {conta: token do ML | credencial da Shopee}, buscados na
-    thread da tela. Conta com itens e sem acesso vira erro (`sem_acesso`)."""
+    thread da tela. Conta com itens e sem acesso vira erro (`sem_acesso`).
+    `conferir`: {conta: função(itens) → conferência} — roda na thread."""
     threads = []
     for conta, itens in por_conta.items():
         if not itens:
@@ -408,7 +530,7 @@ def disparar(por_conta, tokens, status, ao_terminar, req=None, escrever=None):
                                  "rodando": True, "acao": status}
         t = threading.Thread(target=_trabalhar,
                              args=(conta, tokens[conta], itens, status, req, ao_terminar,
-                                   escrever),
+                                   escrever, log, (conferir or {}).get(conta)),
                              daemon=True)
         t.start()
         threads.append(t)
@@ -429,10 +551,71 @@ def acesso(conta):
 
 
 # ── Reativação agendada (fechar_expediente) ───────────────────────────────────
-def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
-    """Reativa o que venceu. Síncrono: roda fora do Studio. Devolve (ok, falhas)."""
+def conferidor(conta, cred, req=None, chamar=None):
+    """A conferência de UMA conta: itens → {pausar, ja, erros}. Só lê (e o
+    teste de escrita do ML, que não muda nada)."""
+    if conta.startswith("ml"):
+        uid = _uid(conta)
+        return lambda its: conferir_ml(conta, cred, uid, its, req or req_de_fundo(conta))
+    import shopee_api as _sp
+    return lambda its: conferir_shopee(conta, cred, its, chamar or _sp.chamar)
+
+
+def pausar_agendados(regs, agora, log, simular=False, req=None, escrever=None, chamar=None):
+    """Desativa o que estava PROGRAMADO e venceu: confere o status de agora,
+    pausa o que está no ar, e grava o status de antes. (ok, falhas)."""
+    venc = a_pausar(regs, agora)
+    if not venc:
+        return 0, 0
+    oks = falhas = 0
+    marcas = []
+    por_conta = {}
+    for r in venc:
+        por_conta.setdefault(str(r.get("conta")), []).append(r)
+    for conta, its in por_conta.items():
+        if simular:
+            log(f"  [simulado] desativaria {len(its)} anúncio(s) da {conta.upper()}")
+            continue
+        cred, erro = acesso(conta)
+        if erro:
+            marcas += [(r["_linha"], "", f"sem acesso ({erro})") for r in its]
+            falhas += len(its)
+            continue
+        conf = conferidor(conta, cred, req, chamar)(its)
+        marcas += [(r["_linha"], "paused" if conta.startswith("ml") else "UNLIST",
+                    "já estava desativado") for r in conf["ja"]]
+        por_id = {r["item"]: r for r in its}
+        marcas += [(por_id[str(i)]["_linha"], "", m) for i, m in conf["erros"] if str(i) in por_id]
+        falhas += len(conf["erros"])
+        fazer, tam = executor(conta, cred, "paused", req, escrever)
+        for k in range(0, len(conf["pausar"]), tam):
+            for r, ok, msg in fazer(conf["pausar"][k:k + tam]):
+                marcas.append((r["_linha"], r["status_antes"] if ok else "",
+                               "pausado" if ok else msg))
+                oks += ok
+                falhas += not ok
     try:
-        venc = a_reativar(memoria(), agora)
+        marcar_pausados(marcas, agora)
+    except Exception as e:
+        log(f"  Pausas: desativei, mas não anotei {len(marcas)} ({type(e).__name__}).")
+    log(f"Pausas programadas: {oks} desativado(s), {falhas} sem mudar.")
+    return oks, falhas
+
+
+def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
+    """Desativa e reativa o que venceu. Síncrono: roda fora do Studio.
+    Devolve (ok, falhas) da reativação."""
+    try:
+        regs = memoria()
+    except Exception as e:
+        log(f"Pausas: não li a memória ({type(e).__name__}).")
+        return 0, 0
+    try:
+        pausar_agendados(regs, agora, log, simular, req, escrever)
+    except Exception as e:
+        log(f"Pausas programadas: caíram ({type(e).__name__}).")
+    try:
+        venc = a_reativar(regs, agora)
     except Exception as e:
         log(f"Pausas: não li a memória ({type(e).__name__}).")
         return 0, 0
@@ -477,181 +660,11 @@ def _marcar_log(marcas, agora, log):
     marcas.clear()
 
 
-# ── A tela ────────────────────────────────────────────────────────────────────
 def _uid(conta):
     return str((_ml._ler_da_planilha(conta) or {}).get("user_id", "")).strip()
 
 
-def _ao_subir():
-    arq = st.session_state.get("pa_arq")
-    for k in ("pa_itens", "pa_avisos", "pa_conf", "pa_armado"):
-        st.session_state.pop(k, None)
-    if arq is None:
-        return
-    try:
-        itens, avisos = ler_planilha(arq.getvalue())
-    except Exception as e:
-        itens, avisos = [], [f"não consegui abrir a planilha: {type(e).__name__}"]
-    st.session_state["pa_itens"], st.session_state["pa_avisos"] = itens, avisos
-
-
-def _ao_conferir():
-    itens = [i for i in st.session_state.get("pa_itens") or [] if i["decisao"] == "pausar"]
-    conf = {}
-    for c in sorted({i["conta"] for i in itens}):
-        dela = [i for i in itens if i["conta"] == c]
-        tok, erro = acesso(c)
-        if erro:
-            conf[c] = {"pausar": [], "ja": [], "erros": [(i["item"], erro) for i in dela]}
-            continue
-        if c.startswith("ml"):
-            conf[c] = conferir_ml(c, tok, _uid(c), dela, _ml.requisitar)
-        else:
-            import shopee_api as _sp
-            conf[c] = conferir_shopee(c, tok, dela, _sp.chamar)
-    st.session_state["pa_conf"] = conf
-    st.session_state.pop("pa_armado", None)
-
-
-def _armar(qual):
-    st.session_state["pa_armado"] = qual
-
-
-def _desarmar():
-    st.session_state.pop("pa_armado", None)
-
-
-def _ao_pausar(qual, quem):
-    import placar_core as _pc
-    conf = st.session_state.get("pa_conf") or {}
-    por_conta = {c: v["pausar"] for c, v in conf.items()}
-    if qual == "teste":
-        sobra, corte = TESTE, {}
-        for c, its in por_conta.items():
-            corte[c], sobra = its[:sobra], sobra - len(its[:sobra])
-        por_conta = corte
-    d, h = st.session_state.get("pa_dia"), st.session_state.get("pa_hora")
-    reativar_em = f"{d:%d/%m/%Y} {h:%H:%M}" if d and h else ""
-    agora = _pc.agora_br()
-    lote = agora.strftime("%Y%m%d-%H%M")
-    tokens = {}
-    for c, its in por_conta.items():
-        if its:
-            tok, erro = acesso(c)
-            if erro:
-                sem_acesso(c, its, erro)
-            else:
-                tokens[c] = tok
-
-    def _anota(conta):
-        def f(res):
-            anotar([linha_da_memoria(lote, conta, it, quem, agora, reativar_em)
-                    for it, okk, _m in res if okk])
-        return f
-
-    for c, its in por_conta.items():
-        if c in tokens:
-            disparar({c: its}, tokens, "paused", _anota(c))
-    st.session_state.pop("pa_armado", None)
-    st.session_state.pop("pa_conf", None)
-
-
-def _ao_reativar_agora():
-    regs = memoria()
-    pend = pendentes(regs)
-    tokens, por_conta = {}, {}
-    for r in pend:
-        por_conta.setdefault(str(r.get("conta")), []).append({**r, "item": str(r.get("item"))})
-    for c, its in por_conta.items():
-        tok, erro = acesso(c)
-        if erro:
-            sem_acesso(c, its, erro, "active")
-        else:
-            tokens[c] = tok
-    import placar_core as _pc
-    agora = _pc.agora_br()
-
-    def _marca(res):
-        marcar_reativados([(it["_linha"], "reativado" if okk else m) for it, okk, m in res],
-                          agora)
-
-    disparar({c: v for c, v in por_conta.items() if c in tokens}, tokens, "active", _marca)
-
-
-@st.fragment(run_every="3s")
-def _andamento_ao_vivo():
-    a = andamento()
-    for c in sorted(a):
-        v = a[c]
-        bons = sum(1 for r in v["resultados"] if r[2])
-        verbo = "pausados" if v["acao"] == "paused" else "reativados"
-        st.progress(v["feitos"] / max(v["total"], 1),
-                    text=f"{c.upper()}: {v['feitos']} de {v['total']} · {bons} {verbo}"
-                         + (" · rodando" if v["rodando"] else " · terminou"))
-    ruins = [(c, r) for c in sorted(a) for r in a[c]["resultados"] if not r[2]]
-    if ruins:
-        with st.expander(f"⚠️ {len(ruins)} com problema", expanded=len(ruins) <= 10):
-            for c, (item, tit, _ok, msg) in ruins[:300]:
-                st.markdown(f"**{c.upper()}** · {item} · {tit[:60]} — {msg}")
-
-
-def pagina(usuario_logado=None):
-    import auth
-    import placar_core as _pc
-    if not auth.eh_dono(usuario_logado):
-        st.error("Acesso restrito ao dono do Studio: esta tela pausa anúncios.")
-        return
-    st.markdown("### ⏸ Pausar anúncios — Mercado Livre e Shopee")
-    st.caption("Sobe a planilha. Pausa só o que tem **N** em «Manter ativo? (S/N)»; "
-               "S, vazio ou outro valor fica ativo.")
-    _andamento_ao_vivo()
-    st.file_uploader("Planilha (.xlsx)", type=["xlsx"], key="pa_arq", on_change=_ao_subir)
-    for a in st.session_state.get("pa_avisos") or []:
-        st.warning(a)
-    itens = st.session_state.get("pa_itens")
-    if itens:
-        n = {d: sum(1 for i in itens if i["decisao"] == d) for d in ("pausar", "manter", "parcial")}
-        st.markdown(f"**{n['pausar']}** a pausar · {n['manter']} ficam · "
-                    f"{n['parcial']} parciais (não pausam)")
-        parc = [i for i in itens if i["decisao"] == "parcial"]
-        if parc:
-            with st.expander(f"⚠️ {len(parc)} anúncio(s) com variação N e S — o ML pausa o "
-                             "anúncio inteiro, então NÃO pausam"):
-                for i in parc[:300]:
-                    st.markdown(f"{i['conta'].upper()} · {i['item']} · {i['titulo'][:60]} · "
-                                f"N em: {', '.join(i['variacoes_n'])[:80]}")
-        st.button("🔎 Conferir nas contas", key="pa_conferir", on_click=_ao_conferir)
-    conf = st.session_state.get("pa_conf")
-    if conf:
-        st.dataframe([{"Conta": c.upper(), "Vai pausar": len(v["pausar"]),
-                       "Já pausado": len(v["ja"]), "Erro": len(v["erros"])}
-                      for c, v in sorted(conf.items())], hide_index=True)
-        erros = [(c, e) for c, v in sorted(conf.items()) for e in v["erros"]]
-        if erros:
-            with st.expander(f"⚠️ {len(erros)} não serão pausados"):
-                for c, (item, motivo) in erros[:300]:
-                    st.markdown(f"**{c.upper()}** · {item} — {motivo}")
-        if any(c.startswith("shp") and v["pausar"] for c, v in conf.items()):
-            st.info("Shopee: item em PROMOÇÃO não sai do ar (a Shopee recusa). As duas lojas "
-                    "têm promoção geral até 30/04 — o teste com 5 mostra a resposta real.")
-        hoje = _pc.agora_br().date()
-        c1, c2 = st.columns(2)
-        c1.date_input("Reativar em", min_value=hoje, format="DD/MM/YYYY", key="pa_dia")
-        c2.time_input("Hora (Brasília)", key="pa_hora", step=900)
-        total = sum(len(v["pausar"]) for v in conf.values())
-        armado = st.session_state.get("pa_armado")
-        if total and not armado:
-            st.button(f"⏸ Pausar só {min(TESTE, total)} (teste)", key="pa_t",
-                      on_click=_armar, args=("teste",))
-            st.button(f"⏸ Pausar os {total}", key="pa_tudo", on_click=_armar, args=("tudo",))
-        if armado:
-            st.warning("Confirma? Pausar tira o anúncio da venda até a reativação.")
-            st.button("Sim, pausar", key="pa_sim", on_click=_ao_pausar,
-                      args=(armado, str(usuario_logado or "")))
-            st.button("Cancelar", key="pa_nao", on_click=_desarmar)
-    st.divider()
-    st.button("▶️ Reativar agora tudo o que o Studio pausou", key="pa_reat",
-              on_click=_ao_reativar_agora)
+# A tela é `anuncios_tela.py` (17/12: Desativação · Reativação · Exclusão).
 
 
 # ── Conferência ──────────────────────────────────────────────────────────────
@@ -665,7 +678,9 @@ if __name__ == "__main__":
         falhas += not cond
         print(("ok    " if cond else "FALHA ") + nome)
 
+    PAUSA_ITEM = 0
     # A planilha consolidada da Triagem: cabeçalho e marcas como o dono digita.
+
     _cab_real = ["Plataforma", "Conta", "ID do anúncio", "ID da variação", "Título",
                  "Variação", "SKU da plataforma", "EAN", "Status", "Estoque na plataforma",
                  "Estoque no Full", "Preço", "Produto do Studio", "Estoque físico",
@@ -875,6 +890,90 @@ if __name__ == "__main__":
        and _ida[0][2]["shop_id"] == 9 and _ida[0][2]["access_token"] == "tok"
        and _ida[0][2]["sign"] == _sp.assinar("k", "1", "/api/v2/product/unlist_item",
                                              _ida[0][2]["timestamp"], "tok", "9"))
+
+    # A PROGRAMAÇÃO (17/12): a linha agendada não tem status de antes; o
+    # agendador confere na hora, pausa só o que está no ar e grava o antes.
+    _lin = linha_agendada("Férias fornecedor", "ml1", {"item": "MLB5", "titulo": "Porta 2 Relógio + Jóias",
+                                                       "desativar_em": "20/12/2026 19:00",
+                                                       "reativar_em": "04/01/2027 08:00"}, "léo", "")
+    _mem2 = [dict(zip(COLUNAS, _lin)),
+             dict(zip(COLUNAS, linha_agendada("X", "ml1", {"item": "MLB6", "desativar_em": "21/12/2026 19:00"},
+                                              "léo", ""))),
+             dict(zip(COLUNAS, linha_agendada("X", "ml1", {"item": "MLB7", "desativar_em": "20/12/2026 08:00"},
+                                              "léo", ""))),
+             dict(zip(COLUNAS, linha_agendada("X", "shp1", {"item": "77", "desativar_em": "20/12/2026 08:00"},
+                                              "léo", "")))]
+    _mem2[2]["resultado"] = "já estava desativado"
+    _ag2 = datetime(2026, 12, 20, 19, 5, tzinfo=_fz)
+    ok("programado: a linha tem as colunas na ordem, e pausar_em por último",
+       len(_lin) == len(COLUNAS) and _lin[-1] == "20/12/2026 19:00" and _lin[5] == "" and _lin[8] == "04/01/2027 08:00")
+    ok("programado: vence só o que chegou a hora e ainda não rodou",
+       [(r["item"], r["_linha"]) for r in a_pausar(_mem2, _ag2)] == [("MLB5", 2), ("77", 5)])
+    ok("programado não entra em «Reativar» antes de ser pausado",
+       pendentes(_mem2) == [] and a_reativar(_mem2, datetime(2027, 1, 5, tzinfo=_fz)) == [])
+    ok("faixas_pausado: status de antes, hora e resultado nas colunas certas",
+       faixas_pausado([(2, "active", "pausado")], _ag2)
+       == [{"range": "F2:G2", "values": [["active", "20/12/2026 19:05"]]},
+           {"range": "K2:K2", "values": [["pausado"]]}]
+       and COLUNAS.index("status_antes") == 5 and COLUNAS.index("resultado") == 10)
+    _marc2, _log2 = [], []
+    _tk = _ml.token
+    _ml.token = lambda c: ("t", "")
+    _g2 = dict(globals())
+    globals()["marcar_pausados"] = lambda ms, a: _marc2.extend(ms)
+    globals()["_uid"] = lambda c: "9"
+    globals()["acesso"] = lambda c: ("t", "") if c.startswith("ml") else (None, "Shopee 1 sem token")
+    _orig_la = _ml.ler_anuncios
+    _ml.ler_anuncios = lambda c, t, ids, at, req=None: ({"MLB5": {"status": "active", "seller_id": 9}}, {})
+    try:
+        _r2 = pausar_agendados(_mem2, _ag2, _log2.append,
+                               req=lambda m, c, t, cam, p=None, corpo=None: ({"status": corpo["status"]}, ""))
+    finally:
+        _ml.token, _ml.ler_anuncios = _tk, _orig_la
+        for _k in ("marcar_pausados", "_uid", "acesso"):
+            globals()[_k] = _g2[_k]
+    ok("programado pela cadeia: confere, pausa, grava o antes; loja sem acesso vira erro anotado",
+       _r2 == (1, 1) and sorted(_marc2) == [(2, "active", "pausado"), (5, "", "sem acesso (Shopee 1 sem token)")])
+
+    # A conferência DENTRO da thread (17/12): o que já estava pausado e o erro
+    # viram resultado — nada some.
+    _ANDAMENTO.clear()
+    _an3, _lg3 = [], []
+    for _t in disparar({"ml1": [{"item": "A", "titulo": "a"}, {"item": "B", "titulo": "b"},
+                                {"item": "C", "titulo": "c"}]}, {"ml1": "t"}, "paused",
+                       lambda res: _an3.extend(it["item"] for it, okk, _m in res if okk),
+                       req=lambda *a, **k: ({"status": "paused"}, ""), log=_lg3.append,
+                       conferir={"ml1": lambda its: {"pausar": [{**its[0], "status_antes": "active"}],
+                                                     "ja": [its[1]], "erros": [("C", "não é da ML1")]}}):
+        _t.join(5)
+    _a3 = andamento()["ml1"]
+    ok("conferir na thread: pausa só o ativo; já pausado e erro aparecem com o motivo",
+       _an3 == ["A"] and _a3["feitos"] == 3 and _a3["total"] == 3
+       and sorted((r[0], r[2]) for r in _a3["resultados"]) == [("A", True), ("B", False), ("C", False)])
+    ok("log: começo e TERMINOU no Railway",
+       _lg3[0] == "Desativar ML1: começou, 3 anúncio(s)" and _lg3[-1] == "Desativar ML1: TERMINOU, 3/3, 2 sem mudar")
+    ok("operações: nome e quantos ainda pausados",
+       operacoes([{"lote": "Natal", "status_antes": "active"}, {"lote": "Natal", "status_antes": "NORMAL"},
+                  {"lote": "X", "status_antes": "active", "reativado_em": "01/01/2027 08:00"}])
+       == [("Natal", 2)])
+    # PELA CADEIA: sem req, o ML vai com a espera LONGA do #348.
+    _orig_rq, _kw = _ml.requisitar, []
+
+    def _rq_f(m, c, t, cam, p=None, corpo=None, cabecalhos=None, espera_longa=False, ao_esperar=None):
+        _kw.append(espera_longa)
+        if ao_esperar:
+            ao_esperar(4)
+        return {"status": "paused"}, ""
+    _ANDAMENTO.clear()
+    _ml.requisitar = _rq_f
+    try:
+        for _t in disparar({"ml4": [{"item": "Z"}]}, {"ml4": "t"}, "paused", lambda r: None,
+                           log=lambda m: None):
+            _t.join(5)
+    finally:
+        _ml.requisitar = _orig_rq
+    ok("sem req: toda ida ao ML com espera_longa, e o aviso chega ao andamento",
+       _kw == [True] and andamento()["ml4"].get("esperando") == 4)
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

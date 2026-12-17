@@ -1,0 +1,797 @@
+"""anuncios_tela.py — Anúncios: Desativação · Reativação · Exclusão (ML + Shopee).
+
+O PEDIDO (dono, 17/12, layout aprovado na Triagem)
+--------------------------------------------------
+Um lugar só para os anúncios das seis contas (ML1–ML4, Shopee 1 e 2):
+
+- DESATIVAÇÃO: busca no Studio (título, palavra, SKU, nº do anúncio, código)
+  ou planilha; marca; desativa agora ou programa por linha; reativação
+  programada opcional; «Nome da operação» obrigatório.
+- REATIVAÇÃO: escolhe a operação gravada, todos marcados, reativa agora ou
+  programa. Só o que o Studio desativou e estava no ar antes.
+- EXCLUSÃO: a tela de `excluir_anuncios_ml` (sempre na hora).
+
+A BASE DA BUSCA é a planilha consolidada do Controle MS (o mesmo arquivo do
+`controle_ms`). A aba se acha pelo CABEÇALHO, não pelo nome. Lida no clique
+de «Buscar» e guardada 15 min: digitar não custa rede (Regra 8). A busca é
+TEXTO, nunca padrão (Regra 13): sem acento, sem maiúscula, e `in` puro.
+
+QUEM EXECUTA: agora → threads de `pausar_anuncios` (conferem o status real
+antes); programado → linha na memória `anuncios_pausados`, e o Fim de
+Expediente (`rodar_agendado`) roda no horário do cron dele, que a tela mostra.
+"""
+import io
+import unicodedata
+from datetime import datetime, timedelta
+
+import streamlit as st
+
+import pausar_anuncios as _pa
+
+FORMATO = _pa.FORMATO
+CABECALHOS_BASE = ("plataforma", "conta", "id do anuncio", "titulo")
+NOMES_CONTA = {"ml1": "ML1", "ml2": "ML2", "ml3": "ML3", "ml4": "ML4",
+               "shp1": "Shopee 1", "shp2": "Shopee 2"}
+COLUNAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "Ação", "Data", "Hora")
+ACOES = {"desativar": "paused", "reativar": "active", "excluir": "excluir"}
+SUBABAS = ("Desativação", "Reativação", "Exclusão")
+# O cron do Fim de Expediente (Railway, conferido em 17/12): «*/15 12-23 * * 1-5»
+# em UTC = de 15 em 15 min, 9h00–20h45 de Brasília, segunda a sexta.
+CRON_HORA_INI, CRON_HORA_FIM, CRON_PASSO = 9, 20, 15
+
+
+# ── Puras ─────────────────────────────────────────────────────────────────────
+def norm(txt):
+    """Sem acento, minúsculo, espaços simples. A busca e os cabeçalhos."""
+    t = unicodedata.normalize("NFKD", str(txt if txt is not None else ""))
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return " ".join(t.lower().split())
+
+
+def eh_base(cabecalho):
+    """A aba consolidada? Pelos nomes das colunas."""
+    tem = {norm(c) for c in cabecalho or []}
+    return all(c in tem for c in CABECALHOS_BASE)
+
+
+def _id(v):
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v if v is not None else "").strip().upper()
+
+
+def conta_da_linha(plataforma, conta):
+    """'ml1'..'shp2', ou '' quando a plataforma não tem ação (TikTok, Shein)."""
+    c = norm(conta).replace(" ", "")
+    if c in _pa.CONTAS:
+        return c
+    p = norm(plataforma)
+    dig = "".join(ch for ch in c if ch.isdigit())
+    if dig and ("mercado" in p or p in ("ml", "meli")):
+        return f"ml{dig}" if f"ml{dig}" in _pa.CONTAS else ""
+    if dig and "shopee" in p:
+        return f"shp{dig}" if f"shp{dig}" in _pa.CONTAS else ""
+    if c.startswith("shopee") and dig:
+        return f"shp{dig}" if f"shp{dig}" in _pa.CONTAS else ""
+    return ""
+
+
+def anuncios_da_base(cabecalho, linhas):
+    """Um registro por (conta, anúncio) — a base tem uma linha por variação."""
+    cab = [norm(c) for c in cabecalho]
+
+    def col(*nomes):
+        for n in nomes:
+            if n in cab:
+                return cab.index(n)
+        return None
+    i = {k: col(*v) for k, v in {
+        "plat": ("plataforma",), "conta": ("conta",), "item": ("id do anuncio",),
+        "tit": ("titulo",), "var": ("variacao",), "sku": ("sku da plataforma", "sku"),
+        "status": ("status",), "prod": ("produto do studio",),
+        "cod": ("codigo do produto no studio (corrigir)", "codigo do produto no studio")}.items()}
+    out, ordem = {}, []
+    for r in linhas:
+        r = list(r) + [None] * (len(cab) - len(r))
+
+        def v(k):
+            return r[i[k]] if i[k] is not None else None
+        item = _id(v("item"))
+        if not item:
+            continue
+        conta = conta_da_linha(v("plat"), v("conta"))
+        chave = (conta or norm(v("conta")), item)
+        if chave not in out:
+            out[chave] = {"plataforma": str(v("plat") or ""), "conta": conta,
+                          "conta_txt": str(v("conta") or ""), "item": item,
+                          "titulo": str(v("tit") or ""), "status": str(v("status") or ""),
+                          "skus": [], "codigos": [], "variacoes": []}
+            ordem.append(chave)
+        a = out[chave]
+        for campo, k in (("skus", "sku"), ("codigos", "cod"), ("codigos", "prod"),
+                         ("variacoes", "var")):
+            x = str(v(k) or "").strip()
+            if x and x not in a[campo]:
+                a[campo].append(x)
+    return [out[k] for k in ordem]
+
+
+def buscar(anuncios, texto):
+    """Os anúncios em que o texto aparece — título, SKU, nº, código, variação.
+    Texto, nunca padrão: «Porta 2 Relógio + Jóias» acha a si mesmo."""
+    q = norm(texto)
+    if not q:
+        return []
+    return [a for a in anuncios
+            if q in norm(" ".join([a["titulo"], a["item"], *a["skus"], *a["codigos"],
+                                   *a["variacoes"]]))]
+
+
+def linha_da_tela(a, desativar_em=""):
+    """O anúncio na tabela da Desativação."""
+    return {"marcado": False, "plataforma": a.get("plataforma", ""), "conta": a["conta"],
+            "conta_txt": a.get("conta_txt", ""), "item": a["item"],
+            "titulo": a.get("titulo", ""), "sku": ", ".join(a.get("skus", []))[:60],
+            "codigo": ", ".join(a.get("codigos", []))[:60], "status": a.get("status", ""),
+            "desativar_em": desativar_em}
+
+
+def somar(linhas, novas):
+    """As marcadas ficam, na MESMA ordem; as não marcadas dão lugar às novas.
+    Ordem estável: a tabela não pode mudar de ordem com um clique, senão a
+    edição cai na linha vizinha."""
+    fica = [l for l in linhas if l["marcado"]]
+    ja = {(l["conta"] or l["conta_txt"], l["item"]) for l in fica}
+    return fica + [n for n in novas if (n["conta"] or n["conta_txt"], n["item"]) not in ja]
+
+
+def quando(txt, fuso):
+    """(datetime | None, erro). '' = agora."""
+    t = str(txt or "").strip()
+    if not t:
+        return None, ""
+    try:
+        return datetime.strptime(t, FORMATO).replace(tzinfo=fuso), ""
+    except ValueError:
+        return None, f"«{t}» não é dd/mm/aaaa hh:mm"
+
+
+def hora_real(pedido):
+    """A hora em que o Fim de Expediente vai mesmo rodar: o próximo quarto de
+    hora dentro de 9h00–20h45, segunda a sexta (o cron de 17/12)."""
+    t = pedido.replace(second=0, microsecond=0)
+    if t < pedido:
+        t += timedelta(minutes=1)
+    if t.minute % CRON_PASSO:
+        t += timedelta(minutes=CRON_PASSO - t.minute % CRON_PASSO)
+    for _ in range(10):
+        if t.weekday() < 5 and CRON_HORA_INI <= t.hour <= CRON_HORA_FIM:
+            return t
+        if t.weekday() < 5 and t.hour < CRON_HORA_INI:
+            t = t.replace(hour=CRON_HORA_INI, minute=0)
+            continue
+        t = (t + timedelta(days=1)).replace(hour=CRON_HORA_INI, minute=0)
+    return t
+
+
+def ler_modelo(linhas):
+    """([{conta, item, acao, quando}], avisos) do modelo da tela."""
+    linhas = list(linhas)
+    if not linhas:
+        return [], ["a planilha está vazia"]
+    cab = [norm(c) for c in linhas[0]]
+    faltam = [c for c in COLUNAS_MODELO[:4] if norm(c) not in cab]
+    if faltam:
+        return [], ["faltam as colunas: " + ", ".join(faltam)]
+    ix = {k: cab.index(norm(c)) for k, c in zip(("plataforma", "conta", "item", "acao", "data", "hora"),
+                                                 COLUNAS_MODELO) if norm(c) in cab}
+    fora, avisos = [], []
+    for n, r in enumerate(linhas[1:], 2):
+        r = list(r) + [None] * (len(cab) - len(r))
+        item = _id(r[ix["item"]])
+        if not item:
+            continue
+        conta = conta_da_linha(r[ix["plataforma"]], r[ix["conta"]])
+        acao = ACOES.get(norm(r[ix["acao"]]))
+        if not conta:
+            avisos.append(f"linha {n}: «{r[ix['plataforma']]} {r[ix['conta']]}» não tem ação "
+                          "no Studio — fica")
+            continue
+        if not acao:
+            avisos.append(f"linha {n}: ação «{r[ix['acao']]}» — use Desativar, Reativar ou Excluir")
+            continue
+        d = r[ix["data"]] if "data" in ix else None
+        h = r[ix["hora"]] if "hora" in ix else None
+        q = ""
+        if d:
+            dd = d.strftime("%d/%m/%Y") if hasattr(d, "strftime") else str(d).strip()[:10]
+            hh = h.strftime("%H:%M") if hasattr(h, "strftime") else (str(h).strip()[:5] if h else "00:00")
+            q = f"{dd} {hh}"
+        fora.append({"conta": conta, "item": item, "acao": acao, "quando": q})
+    return fora, avisos
+
+
+def ler_arquivo(dados):
+    """Bytes do .xlsx → (linhas do modelo, avisos). Aceita o modelo da tela
+    e a consolidada com «Manter ativo? = N» (vira Desativar, agora)."""
+    import planilha_xlsx
+    wb = planilha_xlsx.abrir(dados)
+    try:
+        for ws in wb.worksheets:
+            rows = list(ws.iter_rows(values_only=True))
+            if not rows:
+                continue
+            cab = {norm(c) for c in rows[0]}
+            if "acao" in cab:
+                return ler_modelo(rows)
+            if any(c.startswith("manter ativo") for c in cab):
+                its, av = _pa.ler_linhas(rows)
+                parc = sum(1 for i in its if i["decisao"] == "parcial")
+                if parc:
+                    av.append(f"{parc} anúncio(s) com variação N e S: o ML desativa o anúncio "
+                              "inteiro, então NÃO entram")
+                return ([{"conta": i["conta"], "item": i["item"], "acao": "paused", "quando": "",
+                          "titulo": i.get("titulo", "")} for i in its if i["decisao"] == "pausar"],
+                        av)
+        return [], ["nenhuma aba tem «Ação» nem «Manter ativo? (S/N)»"]
+    finally:
+        wb.close()
+
+
+def modelo_xlsx():
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Anúncios"
+    ws.append(list(COLUNAS_MODELO))
+    ws.append(["Mercado Livre", "ML1", "MLB1234567890", "Desativar", "20/12/2026", "19:00"])
+    ws.append(["Shopee", "Shopee 1", "22912345678", "Reativar", "04/01/2027", "08:00"])
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def xlsx_da_operacao(linhas):
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Operação", "Conta", "Nº do anúncio", "Título", "Desativado em", "Reativar em"])
+    for r in linhas:
+        ws.append([r.get("lote"), NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
+                   str(r.get("item")), r.get("titulo"), r.get("pausado_em"), r.get("reativar_em")])
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def separar(linhas, agora):
+    """(agora, programadas, erros) das linhas MARCADAS com conta de ação."""
+    ja, prog, erros = [], [], []
+    for l in linhas:
+        if not l["marcado"]:
+            continue
+        if not l["conta"]:
+            erros.append((l["item"], f"{l['plataforma'] or l['conta_txt']}: sem ação no Studio"))
+            continue
+        q, e = quando(l["desativar_em"], agora.tzinfo)
+        if e:
+            erros.append((l["item"], e))
+        elif q is None or q <= agora:
+            ja.append(l)
+        else:
+            prog.append(l)
+    return ja, prog, erros
+
+
+# ── A base (Controle MS) ──────────────────────────────────────────────────────
+@st.cache_data(ttl=900, show_spinner=False)
+def _base():
+    """(anúncios, nome da aba, erro). Abre o arquivo UMA vez."""
+    import controle_ms as _cm
+    dados, erro = _cm._bytes_do_arquivo()
+    if erro or not dados:
+        return [], "", erro or "o Controle MS não devolveu o arquivo"
+    wb = _cm._workbook(dados)
+    try:
+        for ws in wb.worksheets:
+            topo = next(ws.iter_rows(max_row=1, values_only=True), ())
+            if eh_base(topo):
+                cab, linhas = _cm.linhas_da_aba(ws)
+                return anuncios_da_base(cab, linhas), ws.title, ""
+        return [], "", ("não achei a aba consolidada no Controle MS (cabeçalho com Plataforma, "
+                        "Conta, ID do anúncio, Título). Abas: " + ", ".join(wb.sheetnames))
+    finally:
+        wb.close()
+
+
+# ── Cliques ───────────────────────────────────────────────────────────────────
+def _versao():
+    st.session_state["anu_v"] = st.session_state.get("anu_v", 0) + 1
+
+
+def _ao_buscar():
+    anuncios, aba, erro = _base()
+    st.session_state["anu_aviso"] = erro
+    achados = buscar(anuncios, st.session_state.get("anu_busca", ""))
+    if not achados and not erro:
+        st.session_state["anu_aviso"] = (f"nada achado na aba «{aba}» para "
+                                         f"«{st.session_state.get('anu_busca', '')}»")
+    st.session_state["anu_linhas"] = somar(st.session_state.get("anu_linhas") or [],
+                                           [linha_da_tela(a) for a in achados])
+    _versao()
+
+
+def _ao_subir():
+    arq = st.session_state.get("anu_arq")
+    if arq is None:
+        return
+    try:
+        its, avisos = ler_arquivo(arq.getvalue())
+    except Exception as e:
+        its, avisos = [], [f"não consegui abrir a planilha: {type(e).__name__}"]
+    outras = [i for i in its if i["acao"] != "paused"]
+    if outras:
+        avisos.append(f"{len(outras)} linha(s) com Reativar/Excluir: use a sub-aba delas")
+    try:
+        por_chave = {(a["conta"], a["item"]): a for a in _base()[0]}
+    except Exception:
+        por_chave = {}
+    novas = []
+    for i in its:
+        if i["acao"] != "paused":
+            continue
+        a = por_chave.get((i["conta"], i["item"])) or {
+            "plataforma": "ML" if i["conta"].startswith("ml") else "Shopee", "conta": i["conta"],
+            "item": i["item"], "titulo": i.get("titulo", "")}
+        l = linha_da_tela(a, i["quando"])
+        l["marcado"] = True
+        novas.append(l)
+    st.session_state["anu_linhas"] = somar(st.session_state.get("anu_linhas") or [], []) + [
+        n for n in novas if (n["conta"], n["item"]) not in
+        {(l["conta"], l["item"]) for l in st.session_state.get("anu_linhas") or [] if l["marcado"]}]
+    st.session_state["anu_aviso"] = " · ".join(avisos)
+    _versao()
+
+
+def _ao_aplicar_todos():
+    if st.session_state.get("anu_modo") == "Agora":
+        q = ""
+    else:
+        d, h = st.session_state.get("anu_dia"), st.session_state.get("anu_hora")
+        q = f"{d:%d/%m/%Y} {h:%H:%M}" if d and h else ""
+    for l in st.session_state.get("anu_linhas") or []:
+        if l["marcado"]:
+            l["desativar_em"] = q
+    _versao()
+
+
+def _ao_limpar():
+    st.session_state["anu_linhas"] = []
+    _versao()
+
+
+def _armar(qual):
+    st.session_state["anu_armado"] = qual
+
+
+def _desarmar():
+    st.session_state.pop("anu_armado", None)
+
+
+def _tokens(contas, status):
+    """{conta: acesso}; conta sem acesso já vira erro no andamento."""
+    tk = {}
+    for c in contas:
+        cred, erro = _pa.acesso(c)
+        if erro:
+            continue
+        tk[c] = cred
+    return tk
+
+
+def _ao_desativar(qual, quem):
+    import placar_core as _pc
+    agora = _pc.agora_br()
+    nome = str(st.session_state.get("anu_nome") or "").strip()
+    d, h = st.session_state.get("anu_reat_dia"), st.session_state.get("anu_reat_hora")
+    reativar_em = f"{d:%d/%m/%Y} {h:%H:%M}" if d and h else ""
+    ja, prog, _erros = separar(st.session_state.get("anu_linhas") or [], agora)
+    if qual == "teste":
+        ja, prog = ja[:1], []
+    if prog:
+        try:
+            _pa.anotar([_pa.linha_agendada(nome, l["conta"], {**l}, quem, reativar_em)
+                        for l in prog])
+            st.session_state["anu_aviso"] = f"{len(prog)} programado(s) gravado(s)."
+        except Exception as e:
+            st.session_state["anu_aviso"] = f"NÃO gravei os programados: {type(e).__name__}"
+    por_conta = {}
+    for l in ja:
+        por_conta.setdefault(l["conta"], []).append({"item": l["item"], "titulo": l["titulo"]})
+    tokens, conferir = {}, {}
+    for c, its in por_conta.items():
+        cred, erro = _pa.acesso(c)
+        if erro:
+            _pa.sem_acesso(c, its, erro)
+            continue
+        tokens[c] = cred
+        conferir[c] = _pa.conferidor(c, cred)
+
+    def _anota(conta):
+        def f(res):
+            _pa.anotar([_pa.linha_da_memoria(nome, conta, it, quem, agora, reativar_em)
+                        for it, okk, _m in res if okk])
+        return f
+    for c, its in por_conta.items():
+        if c in tokens:
+            _pa.disparar({c: its}, tokens, "paused", _anota(c), conferir=conferir)
+    st.session_state.pop("anu_armado", None)
+    feitos = {(l["conta"], l["item"]) for l in ja + prog}
+    st.session_state["anu_linhas"] = [l for l in st.session_state.get("anu_linhas") or []
+                                      if (l["conta"], l["item"]) not in feitos]
+    _versao()
+
+
+def _ao_carregar_operacoes():
+    try:
+        st.session_state["anu_mem"] = _pa.memoria()
+        st.session_state.pop("anu_aviso_r", None)
+    except Exception as e:
+        st.session_state["anu_aviso_r"] = f"não li a memória: {type(e).__name__}"
+    _versao()
+
+
+def _ao_reativar(linhas):
+    """`linhas`: [(registro da memória, reativar_em txt)] marcadas."""
+    import placar_core as _pc
+    agora = _pc.agora_br()
+    ja, prog = [], []
+    for r, q in linhas:
+        h, e = quando(q, agora.tzinfo)
+        (prog if h and h > agora else ja).append((r, q))
+    if prog:
+        try:
+            _pa.mudar_reativar_em([r["_linha"] for r, _q in prog], [q for _r, q in prog])
+        except Exception as e:
+            st.session_state["anu_aviso_r"] = f"NÃO reprogramei: {type(e).__name__}"
+    por_conta = {}
+    for r, _q in ja:
+        por_conta.setdefault(str(r.get("conta")), []).append({**r, "item": str(r.get("item"))})
+    tokens = {}
+    for c, its in por_conta.items():
+        cred, erro = _pa.acesso(c)
+        if erro:
+            _pa.sem_acesso(c, its, erro, "active")
+        else:
+            tokens[c] = cred
+
+    def _marca(res):
+        _pa.marcar_reativados([(it["_linha"], "reativado" if okk else m) for it, okk, m in res],
+                              agora)
+    _pa.disparar({c: v for c, v in por_conta.items() if c in tokens}, tokens, "active", _marca)
+    st.session_state.pop("anu_mem", None)
+    _versao()
+
+
+# ── A tela ────────────────────────────────────────────────────────────────────
+@st.fragment(run_every="2s")
+def _andamento():
+    """UM fragmento, chamado sempre no mesmo lugar, sem st.rerun (a tela
+    branca de 15/12, `excluir_anuncios_ml._painel`)."""
+    a = _pa.andamento()
+    for c in sorted(a):
+        v = a[c]
+        bons = sum(1 for r in v["resultados"] if r[2])
+        verbo = "desativados" if v["acao"] == "paused" else "reativados"
+        extra = f" · aguardando o ML ({v['esperando']:.0f} s)" if v.get("esperando") else ""
+        st.progress(v["feitos"] / max(v["total"], 1),
+                    text=f"{NOMES_CONTA.get(c, c)}: {v['feitos']} de {v['total']} · {bons} {verbo}"
+                         + extra + (" · rodando" if v["rodando"] else " · terminou"))
+    ruins = [(c, r) for c in sorted(a) for r in a[c]["resultados"] if not r[2]]
+    if ruins:
+        with st.expander(f"⚠️ {len(ruins)} sem mudar", expanded=len(ruins) <= 10):
+            for c, (item, tit, _ok, msg) in ruins[:300]:
+                st.markdown(f"**{NOMES_CONTA.get(c, c)}** · {item} · {str(tit)[:60]} — {msg}")
+
+
+def _desativacao(usuario_logado):
+    import pandas as pd
+    import placar_core as _pc
+    agora = _pc.agora_br()
+    c1, c2 = st.columns([3, 1])
+    c1.text_input("Buscar no Studio", key="anu_busca",
+                  placeholder="título, palavra-chave, SKU, nº do anúncio ou código do produto")
+    c2.button("🔎 Buscar", key="anu_buscar", on_click=_ao_buscar)
+    c3, c4 = st.columns([3, 1])
+    c3.file_uploader("Ou subir planilha (.xlsx)", type=["xlsx"], key="anu_arq",
+                     on_change=_ao_subir)
+    c4.download_button("⬇ Baixar modelo", data=_modelo(), file_name="modelo_anuncios.xlsx",
+                       key="anu_modelo")
+    if st.session_state.get("anu_aviso"):
+        st.warning(st.session_state["anu_aviso"])
+    linhas = st.session_state.get("anu_linhas") or []
+    if not linhas:
+        return
+    df = pd.DataFrame([{
+        "☐": l["marcado"], "Plataforma": l["plataforma"],
+        "Conta": NOMES_CONTA.get(l["conta"], f"{l['conta_txt']} (sem ação)"),
+        "Nº do anúncio": l["item"], "Título": l["titulo"], "SKU": l["sku"],
+        "Código": l["codigo"], "Status": l["status"], "Desativar em": l["desativar_em"],
+        "Executa em": _executa(l["desativar_em"], agora)} for l in linhas])
+    ed = st.data_editor(
+        df, key=f"anu_ed_{st.session_state.get('anu_v', 0)}", hide_index=True,
+        disabled=[c for c in df.columns if c not in ("☐", "Desativar em")],
+        column_config={"Desativar em": st.column_config.TextColumn(
+            help="vazio = agora · dd/mm/aaaa hh:mm = programar")})
+    for l, (_i, r) in zip(linhas, ed.iterrows()):
+        l["marcado"] = bool(r["☐"])
+        l["desativar_em"] = str(r["Desativar em"] or "").strip()
+    ja, prog, erros = separar(linhas, agora)
+    st.markdown(f"**{len(ja) + len(prog)} marcados** · {len(ja)} agora · {len(prog)} programados")
+    for item, e in erros:
+        st.caption(f"⚠️ {item}: {e} — não entra")
+    a1, a2, a3, a4, a5 = st.columns([2, 2, 2, 1, 1])
+    a1.radio("Aplicar a todos os marcados", ("Agora", "Programar"), key="anu_modo",
+             horizontal=True)
+    a2.date_input("Data", key="anu_dia", format="DD/MM/YYYY", value=None)
+    a3.time_input("Hora (Brasília)", key="anu_hora", step=900, value=None)
+    a4.button("Aplicar", key="anu_aplicar", on_click=_ao_aplicar_todos)
+    a5.button("Limpar", key="anu_limpar", on_click=_ao_limpar)
+    st.text_input("Nome da operação (obrigatório)", key="anu_nome",
+                  placeholder="ex.: Férias dos fornecedores dez/26")
+    r1, r2 = st.columns(2)
+    r1.date_input("Reativação programada (opcional): data", key="anu_reat_dia",
+                  format="DD/MM/YYYY", value=None)
+    r2.time_input("Hora", key="anu_reat_hora", step=900, value=None)
+    rd, rh = st.session_state.get("anu_reat_dia"), st.session_state.get("anu_reat_hora")
+    if rd and rh:
+        h = datetime.combine(rd, rh).replace(tzinfo=agora.tzinfo)
+        st.caption(f"Reativa às **{hora_real(h):%d/%m %H:%M}** (o Fim de Expediente roda de 15 "
+                   "em 15 min, 9h–20h45, seg–sex)")
+    nome = str(st.session_state.get("anu_nome") or "").strip()
+    n = len(ja) + len(prog)
+    if not n:
+        return
+    if not nome:
+        st.info("Dê um nome à operação para liberar os botões — é por ele que se reativa.")
+        return
+    if any(l["conta"].startswith("shp") for l in ja + prog):
+        st.info("Shopee: item em PROMOÇÃO pode ser recusado (as duas lojas têm promoção geral "
+                "até 30/04). A resposta aparece por anúncio.")
+    armado = st.session_state.get("anu_armado")
+    if armado:
+        m = 1 if armado == "teste" else n
+        st.warning(f"Confirma? Desativa **{m}** anúncio(s)"
+                   + (f" agora e programa {len(prog)}" if armado != "teste" and prog else "")
+                   + f" na operação «{nome}».")
+        b1, b2 = st.columns(2)
+        b1.button("✅ Confirmar", key="anu_sim", type="primary", on_click=_ao_desativar,
+                  args=(armado, str(usuario_logado or "")))
+        b2.button("Cancelar", key="anu_nao", on_click=_desarmar)
+        return
+    b1, b2 = st.columns(2)
+    if ja:
+        b1.button("🧪 Testar com 1", key="anu_teste", on_click=_armar, args=("teste",))
+    b2.button(f"⏸ Desativar os {n}", key="anu_todos", type="primary", on_click=_armar,
+              args=("todos",))
+
+
+def _executa(txt, agora):
+    q, e = quando(txt, agora.tzinfo)
+    if e:
+        return "data inválida"
+    if q is None or q <= agora:
+        return "agora"
+    return f"{hora_real(q):%d/%m %H:%M}"
+
+
+@st.cache_data(show_spinner=False)
+def _modelo():
+    return modelo_xlsx()
+
+
+@st.cache_data(show_spinner=False, max_entries=20)
+def _xlsx_op(chave):
+    return xlsx_da_operacao([dict(r) for r in chave])
+
+
+def _reativacao(usuario_logado):
+    import pandas as pd
+    import placar_core as _pc
+    agora = _pc.agora_br()
+    st.button("📂 Carregar operações gravadas", key="anu_carregar", on_click=_ao_carregar_operacoes)
+    if st.session_state.get("anu_aviso_r"):
+        st.warning(st.session_state["anu_aviso_r"])
+    mem = st.session_state.get("anu_mem")
+    if mem is None:
+        return
+    ops = _pa.operacoes(mem)
+    if not ops:
+        st.info("Nada desativado pelo Studio esperando reativação.")
+        return
+    rot = {f"{n or '(sem nome)'} · {q} anúncio(s)": n for n, q in ops}
+    escolha = st.selectbox("Operação gravada", list(rot), key="anu_op")
+    busca = norm(st.text_input("Buscar dentro das desativadas (título ou nº)", key="anu_busca_r"))
+    pend = [r for r in _pa.pendentes(mem)
+            if str(r.get("lote") or "") == rot[escolha]
+            or (busca and busca in norm(f"{r.get('titulo')} {r.get('item')}"))]
+    if not pend:
+        return
+    df = pd.DataFrame([{"☐": True, "Conta": NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
+                        "Nº do anúncio": str(r.get("item")), "Título": r.get("titulo"),
+                        "Operação": r.get("lote"), "Desativado em": r.get("pausado_em"),
+                        "Reativar em": str(r.get("reativar_em") or "")} for r in pend])
+    ed = st.data_editor(df, key=f"anu_ed_r_{st.session_state.get('anu_v', 0)}_{rot[escolha]}",
+                        hide_index=True,
+                        disabled=[c for c in df.columns if c not in ("☐", "Reativar em")],
+                        column_config={"Reativar em": st.column_config.TextColumn(
+                            help="vazio = agora · dd/mm/aaaa hh:mm = programar")})
+    marc = [(r, str(e["Reativar em"] or "").strip()) for r, (_i, e) in zip(pend, ed.iterrows())
+            if e["☐"]]
+    ruins = [(r, q) for r, q in marc if quando(q, agora.tzinfo)[1]]
+    for r, q in ruins:
+        st.caption(f"⚠️ {r.get('item')}: «{q}» não é dd/mm/aaaa hh:mm — não entra")
+    marc = [x for x in marc if x not in ruins]
+    agora_n = sum(1 for _r, q in marc if (quando(q, agora.tzinfo)[0] or agora) <= agora)
+    st.markdown(f"**{len(marc)} marcados** · {agora_n} agora · {len(marc) - agora_n} programados")
+    c1, c2 = st.columns(2)
+    c1.download_button("⬇ Excel da operação", key="anu_xlsx_op",
+                       data=_xlsx_op(tuple(tuple(sorted((k, str(v)) for k, v in r.items()))
+                                           for r in pend)),
+                       file_name=f"operacao_{norm(rot[escolha]).replace(' ', '_') or 'sem_nome'}.xlsx")
+    if marc:
+        c2.button(f"▶️ Reativar os {len(marc)}", key="anu_reativar", type="primary",
+                  on_click=_ao_reativar, args=(marc,))
+
+
+def pagina(usuario_logado=None):
+    import auth
+    if not auth.eh_dono(usuario_logado):
+        st.error("Acesso restrito ao dono do Studio: esta tela desativa e exclui anúncios.")
+        return
+    st.markdown("### 📣 Anúncios — Mercado Livre e Shopee")
+    _andamento()
+    sub = st.radio("Sub-aba", SUBABAS, key="anu_sub", horizontal=True,
+                   label_visibility="collapsed")
+    if sub == "Desativação":
+        _desativacao(usuario_logado)
+    elif sub == "Reativação":
+        _reativacao(usuario_logado)
+    else:
+        import excluir_anuncios_ml as _exc
+        _exc.pagina(usuario_logado)
+
+
+# ── Conferência ───────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    import sys
+    from datetime import timezone
+    falhas = 0
+
+    def ok(nome, cond):
+        global falhas
+        falhas += not cond
+        print(("ok    " if cond else "FALHA ") + nome)
+
+    # O cabeçalho REAL da consolidada (mensagem da Triagem, 17/12), e o pior
+    # título real (Regra 13).
+    CAB = ["Plataforma", "Conta", "ID do anúncio", "ID da variação", "Título", "Variação",
+           "SKU da plataforma", "EAN", "Status", "Estoque na plataforma", "Estoque no Full",
+           "Preço", "Produto do Studio", "Estoque físico no Studio", "Manter ativo? (S/N)",
+           "Código do produto no Studio (corrigir)", "VARIAÇÃO COM PREÇO DIFERENTE"]
+
+    def L(plat, conta, item, tit, var="", sku="", cod=""):
+        return [plat, conta, item, "", tit, var, sku, "", "active", 1, 0, 9.9, "", 0, "S", cod, ""]
+    LIN = [L("Mercado Livre", "ML1", "MLB111", "Porta 2 Relógio + Jóias", "Preto", "PRJ-01", "CX12"),
+           L("Mercado Livre", "ML1", "MLB111", "Porta 2 Relógio + Jóias", "Marrom", "PRJ-02", "CX12"),
+           L("Shopee", "Shopee 2", 22912345678.0, "Álbum (Azul) ? 200 fotos*", "", "ALB-200", ""),
+           L("TikTok", "TikTok", "TT1", "Porta Jóias TikTok", "", "", ""),
+           L("Mercado Livre", "ML3", "MLB333", "Caneca  Medieval", "", "CAN.M", "CN1")]
+    base = anuncios_da_base(CAB, LIN)
+    ok("cabeçalho real é reconhecido como a base", eh_base(CAB) and not eh_base(["Conta", "Título"]))
+    ok("uma linha por anúncio, as variações juntam SKU",
+       len(base) == 4 and base[0]["skus"] == ["PRJ-01", "PRJ-02"] and base[0]["codigos"] == ["CX12"])
+    ok("ID numérico da Shopee vira texto sem .0, e «Shopee 2» é shp2",
+       base[1]["item"] == "22912345678" and base[1]["conta"] == "shp2")
+    ok("TikTok aparece sem ação", base[2]["conta"] == "")
+    ok("Regra 13: o nome real acha a si mesmo (+ e acento)",
+       [a["item"] for a in buscar(base, "Porta 2 Relógio + Jóias")] == ["MLB111"])
+    ok("símbolos ( ) ? * passam, e sem acento/maiúscula",
+       [a["item"] for a in buscar(base, "ALBUM (azul) ? 200 FOTOS*")] == ["22912345678"])
+    ok("busca por SKU, nº, código e palavra",
+       [a["item"] for a in buscar(base, "prj-02")] == ["MLB111"]
+       and [a["item"] for a in buscar(base, "mlb333")] == ["MLB333"]
+       and [a["item"] for a in buscar(base, "cn1")] == ["MLB333"]
+       and {a["item"] for a in buscar(base, "jóias")} == {"MLB111", "TT1"})
+    ok("espaço duplo no título não esconde", [a["item"] for a in buscar(base, "caneca medieval")] == ["MLB333"])
+    ok("busca vazia não traz tudo", buscar(base, "  ") == [])
+    ok("contas: ML1, «Mercado Livre»+«2», SHP1, Shopee 1",
+       conta_da_linha("ML", "ML1") == "ml1" and conta_da_linha("Mercado Livre", "2") == "ml2"
+       and conta_da_linha("Shopee", "SHP1") == "shp1" and conta_da_linha("Shopee", "Shopee 1") == "shp1"
+       and conta_da_linha("Shein", "Shein") == "" and conta_da_linha("Mercado Livre", "9") == "")
+
+    # Várias buscas somam nos marcados, em ordem estável.
+    l1 = [linha_da_tela(a) for a in buscar(base, "porta")]
+    l1[0]["marcado"] = True
+    l2 = somar(l1, [linha_da_tela(a) for a in buscar(base, "caneca")] + [linha_da_tela(base[0])])
+    ok("somar: o marcado fica no topo e não duplica; o não marcado sai",
+       [(l["item"], l["marcado"]) for l in l2] == [("MLB111", True), ("MLB333", False)])
+
+    fz = timezone(timedelta(hours=-3))
+    ag = datetime(2026, 12, 17, 10, 7, tzinfo=fz)          # quinta
+    ok("hora real: arredonda ao próximo quarto de hora",
+       hora_real(datetime(2026, 12, 17, 10, 7, tzinfo=fz)) == datetime(2026, 12, 17, 10, 15, tzinfo=fz)
+       and hora_real(datetime(2026, 12, 17, 10, 15, tzinfo=fz)) == datetime(2026, 12, 17, 10, 15, tzinfo=fz))
+    ok("hora real: 21h vira 9h do dia útil seguinte; 7h vira 9h",
+       hora_real(datetime(2026, 12, 17, 21, 0, tzinfo=fz)) == datetime(2026, 12, 18, 9, 0, tzinfo=fz)
+       and hora_real(datetime(2026, 12, 17, 7, 0, tzinfo=fz)) == datetime(2026, 12, 17, 9, 0, tzinfo=fz))
+    ok("hora real: sábado e domingo vão para segunda 9h; 20h50 também",
+       hora_real(datetime(2026, 12, 19, 12, 0, tzinfo=fz)) == datetime(2026, 12, 21, 9, 0, tzinfo=fz)
+       and hora_real(datetime(2026, 12, 18, 20, 50, tzinfo=fz)) == datetime(2026, 12, 21, 9, 0, tzinfo=fz))
+    ok("hora real: 08:00 de 04/01/2027 (segunda) executa 09:00",
+       hora_real(datetime(2027, 1, 4, 8, 0, tzinfo=fz)) == datetime(2027, 1, 4, 9, 0, tzinfo=fz))
+
+    ls = [dict(linha_da_tela(a), marcado=True) for a in base]
+    ls[1]["desativar_em"] = "20/12/2026 19:00"
+    ls[3]["desativar_em"] = "20/12"
+    j, p, e = separar(ls, ag)
+    ok("separar: vazio é agora, futuro programa, TikTok e data ruim não entram",
+       [l["item"] for l in j] == ["MLB111"] and [l["item"] for l in p] == ["22912345678"]
+       and [x[0] for x in e] == ["TT1", "MLB333"])
+    lg = _pa.linha_agendada("Natal", "shp2", {**p[0]}, "léo", "")
+    ok("PELA CADEIA: a linha da tela vira a linha programada da memória",
+       lg[2] == "shp2" and lg[3] == "22912345678" and lg[-1] == "20/12/2026 19:00"
+       and len(lg) == len(_pa.COLUNAS))
+
+    # O modelo da tela, de ida e volta (cadeia: modelo_xlsx → ler_arquivo).
+    import openpyxl
+    its, av = ler_arquivo(modelo_xlsx())
+    ok("modelo: o que a tela entrega, a tela lê",
+       its == [{"conta": "ml1", "item": "MLB1234567890", "acao": "paused", "quando": "20/12/2026 19:00"},
+               {"conta": "shp1", "item": "22912345678", "acao": "active", "quando": "04/01/2027 08:00"}]
+       and av == [])
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(list(COLUNAS_MODELO))
+    ws.append(["Mercado Livre", "ML2", "MLB9", "desativar", datetime(2026, 12, 20), None])
+    ws.append(["TikTok", "TikTok", "T1", "Desativar", None, None])
+    ws.append(["Mercado Livre", "ML2", "MLB8", "pausar", None, None])
+    b = io.BytesIO()
+    wb.save(b)
+    its, av = ler_arquivo(b.getvalue())
+    ok("modelo: data de célula do Excel, sem hora = 00:00; TikTok e ação estranha avisam",
+       its == [{"conta": "ml2", "item": "MLB9", "acao": "paused", "quando": "20/12/2026 00:00"}]
+       and len(av) == 2 and "TikTok" in av[0] and "pausar" in av[1])
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(CAB)
+    r1 = L("Mercado Livre", "ML1", "MLB5", "x")
+    r1[14] = "N"
+    ws.append(r1)
+    ws.append(L("Mercado Livre", "ML1", "MLB6", "y"))
+    b = io.BytesIO()
+    wb.save(b)
+    its, av = ler_arquivo(b.getvalue())
+    ok("a consolidada com «Manter ativo? = N» vira Desativar agora",
+       [(i["conta"], i["item"], i["acao"], i["quando"]) for i in its] == [("ml1", "MLB5", "paused", "")])
+    ok("Excel da operação abre",
+       openpyxl.load_workbook(io.BytesIO(xlsx_da_operacao(
+           [{"lote": "Natal", "conta": "shp1", "item": "1", "titulo": "t"}]))).active.max_row == 2)
+
+    # A tela: nada de rede ao desenhar, um fragmento só, nenhum st.rerun.
+    import ast
+    import inspect
+    arv = ast.parse(open(__file__, encoding="utf-8").read())
+    frags = [f.name for f in arv.body if isinstance(f, ast.FunctionDef)
+             and any("fragment" in ast.unparse(d) for d in f.decorator_list)]
+    reruns = [n for n in ast.walk(arv) if isinstance(n, ast.Call)
+              and ast.unparse(n.func).endswith("st.rerun")]
+    ok("um fragmento ao vivo só, e nenhum st.rerun", frags == ["_andamento"] and not reruns)
+    desenho = "".join(inspect.getsource(f) for f in (pagina, _desativacao, _reativacao))
+    ok("desenhar a tela não chama rede (acesso, memória, base, disparar)",
+       not any(x in desenho for x in ("_pa.acesso(", "memoria()", "_base()", "disparar(",
+                                       "_pa.anotar(")))
+    ok("sem st.tabs (checar_interacao)", "st.tabs" not in open(__file__, encoding="utf-8").read()
+       .split("# ── Conferência")[0])
+    print("\nfalhas:", falhas)
+    sys.exit(1 if falhas else 0)
