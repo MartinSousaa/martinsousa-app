@@ -396,6 +396,15 @@ def chamar(credencial, caminho, params=None, ida=None):
                                 **parametros_comuns(pid, chave, caminho, ts, tok, sid)})
 
 
+def escrever(credencial, caminho, corpo, ida=None):
+    """POST de loja (a única escrita: `pausar_anuncios`, 15/12), com a mesma
+    assinatura e o mesmo tratamento de erro do GET. Thread-safe."""
+    ida = ida or _ida
+    pid, chave, tok, sid = credencial
+    ts = int(_t.time())
+    return ida("POST", caminho, parametros_comuns(pid, chave, caminho, ts, tok, sid), corpo)
+
+
 def credencial_da_loja(loja):
     """((partner_id, chave, token, shop_id), erro). Na thread da tela."""
     tok, sid, erro = token(loja)

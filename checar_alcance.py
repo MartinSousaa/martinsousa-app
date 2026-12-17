@@ -774,6 +774,7 @@ def main():
         # ML, que sao de todos: dois donos vendo a mesma barra e o certo, e
         # `disparar` recusa a segunda exclusao enquanto a primeira roda.
         "excluir_anuncios_ml.py:_ANDAMENTO": "andamento da exclusao nas contas do ML, que sao de todos",
+        "pausar_anuncios.py:_ANDAMENTO": "andamento da pausa nas contas do ML e da Shopee, que sao de todos",
         # A conferencia (15/12) roda em Thread e e UMA por processo: a `vez`
         # diz de que sessao e o resultado (`adotar_conferencia`), e a segunda
         # conferencia e recusada enquanto a primeira roda.

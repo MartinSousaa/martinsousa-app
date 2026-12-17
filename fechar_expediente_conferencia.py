@@ -16,6 +16,11 @@ import sys, types, datetime as dt, io
 sys.path.insert(0, __import__('os').path.dirname(__file__) or '.')
 
 HOJE = dt.date.today()
+# Um dia de SEMANA (17/12): a rotina só fecha seg–sex, 9h–20h59
+# (`na_janela_de_antes`); rodar esta conferência num sábado não muda nada.
+while HOJE.weekday() >= 5:
+    HOJE -= dt.timedelta(days=1)
+AGENDA = []
 POSTS = []
 
 # A tarefa monta o secrets.toml a partir do ambiente antes de qualquer coisa.
@@ -89,6 +94,9 @@ def montar(ambiente="producao", saida_my="17:45", tem_label=True,
     req.post = post
     sys.modules["requests"] = req
 
+    pan = types.ModuleType("pausar_anuncios")
+    pan.rodar_agendado = lambda agora, log, simular=False: AGENDA.append((agora, simular))
+    sys.modules["pausar_anuncios"] = pan
     for m in ("fim_expediente", "fechar_expediente", "meu_desempenho", "alertas_trello"):
         sys.modules.pop(m, None)
     import fechar_expediente as fx
@@ -136,6 +144,17 @@ f += not rodar("11h, duas demandas: um aviso no cartão, nenhuma etiqueta", 1,
                dois_cartoes=True, agora=_as(11, 0))
 f += not (POSTS and POSTS[-1][0].endswith("/actions/comments")
           and "@myrelladesouza" in POSTS[-1][1]["text"])
+# A AGENDA 24 h (17/12): os anúncios programados rodam a qualquer hora; o
+# resto só na janela de antes — de madrugada e no sábado, nada fecha.
+AGENDA.clear()
+_sab = HOJE + dt.timedelta(days=5 - HOJE.weekday())
+f += not rodar("22h de dia de semana: não fecha (era o cron que travava)", 0, agora=_as(22, 0))
+f += not rodar("sábado 10h: não fecha (era o cron que travava)", 0,
+               agora=dt.datetime.combine(_sab, dt.time(10, 0)), dia_util=False)
+f += not rodar("3h da manhã: não fecha", 0, agora=_as(3, 0))
+_ok_ag = len(AGENDA) == 3 and AGENDA[0][0].hour == 22 and AGENDA[1][0].weekday() == 5
+print(("ok    " if _ok_ag else "FALHA ") + "anúncios programados rodaram nas três, fora da janela")
+f += not _ok_ag
 print("\nfalhas:", f)
 if POSTS:
     print("ultimo POST:", POSTS[-1][0])
