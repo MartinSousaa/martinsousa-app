@@ -248,6 +248,51 @@ def a_mao(resumo):
     return [(c, i, t) for c, v in sorted(resumo.items()) for i, m, t in v["ficaram"] if so_a_mao(m)]
 
 
+# A SHOPEE (17/12): delete_item (POST, um anúncio por vez). O acesso foi
+# conferido no mesmo dia: com um item inexistente a Shopee responde
+# product.error_cannot_delete_item, não erro de permissão.
+NO_AR_SHOPEE = ("NORMAL", "UNLIST")
+APAGADO_SHOPEE = ("SELLER_DELETE", "SHOPEE_DELETE")
+
+
+def conferir_shopee(loja, cred, itens, chamar=None):
+    """Mesmo formato de `conferir_conta`. NORMAL e UNLIST saem; apagado já
+    saiu; banido ou em revisão a API não mexe. Só lê."""
+    import pausar_anuncios as _pa
+    if chamar is None:
+        import shopee_api as _sp
+        chamar = _sp.chamar
+    fora = {"excluir": [], "ja": [], "erros": []}
+    por_id = {str(i["item"]): i for i in itens}
+    lidos, erros = _pa.ler_shopee(cred, list(por_id), chamar)
+    for i, it in por_id.items():
+        if i in erros:
+            fora["erros"].append((i, erros[i]))
+            continue
+        b = lidos.get(i)
+        stt = (b or {}).get("item_status")
+        if b is None:
+            fora["erros"].append((i, f"a {loja.upper()} não tem este anúncio"))
+        elif stt in APAGADO_SHOPEE:
+            fora["ja"].append(it)
+        elif stt in NO_AR_SHOPEE:
+            fora["excluir"].append(it)
+        else:
+            fora["erros"].append((i, f"situação «{stt}» — não mexo"))
+    return fora
+
+
+def excluir_shopee_um(cred, item, escrever=None):
+    """(ok, mensagem). Na Shopee é um passo só."""
+    if escrever is None:
+        import shopee_api as _sp
+        escrever = _sp.escrever
+    _r, erro = escrever(cred, "/api/v2/product/delete_item", {"item_id": int(item)})
+    if erro:
+        return (False, f"não excluiu: {erro}")
+    return (True, "excluído")
+
+
 def linha_de_log(conta, feitos, total, falhas):
     """A linha do Railway por pedaço. Pura."""
     return f"Excluir {conta.upper()}: {feitos}/{total}, {falhas} falha(s)"
@@ -311,7 +356,7 @@ def linha_de_fim(conta, feitos, total, falhas):
     return f"Excluir {conta.upper()}: TERMINOU, {feitos}/{total}, {falhas} falha(s)"
 
 
-def _trabalhar(conta, tok, itens, req, anotar=None, log=None, reler=False):
+def _trabalhar(conta, tok, itens, req, anotar=None, log=None, reler=False, escrever=None):
     """A thread de UMA conta. Tudo chega por argumento (Forma 6). A cada
     ANOTAR_A_CADA, o pedaço vai para o registro e para o log: um reinício
     no meio deixa rastro de até onde foi. No fim, o que caiu por 429/409 é
@@ -355,11 +400,15 @@ def _trabalhar(conta, tok, itens, req, anotar=None, log=None, reler=False):
 
     def _um(it):
         try:
+            if conta.startswith("shp"):
+                return excluir_shopee_um(tok, it["item"], escrever)
             return excluir_um(conta, tok, it["item"], req, it.get("finalizado", False))
         except Exception as e:          # a thread não pode morrer calada
             return False, f"caiu: {type(e).__name__}"
 
     def _reler(lista):
+        if conta.startswith("shp"):     # a Shopee não tem «finalizado»: repete direto
+            return list(lista), []
         try:
             return situacao_atual(conta, tok, lista, req)
         except Exception as e:
@@ -405,7 +454,8 @@ def sem_token(conta, itens, erro):
                                              f"não excluí: sem token ({erro})") for i in itens]}
 
 
-def disparar(por_conta, tokens, req=None, anotar=None, quem="", log=None, reler=False):
+def disparar(por_conta, tokens, req=None, anotar=None, quem="", log=None, reler=False,
+             escrever=None):
     """Uma thread por conta. `tokens` já buscados na thread da tela. Conta
     com itens e sem token vira erro (`sem_token`), nunca silêncio. Sem `req`,
     cada conta usa `req_de_fundo` (espera longa no 429)."""
@@ -426,7 +476,7 @@ def disparar(por_conta, tokens, req=None, anotar=None, quem="", log=None, reler=
                                  "resultados": [], "rodando": True}
         t = threading.Thread(target=_trabalhar,
                              args=(conta, tokens[conta], itens, req or req_de_fundo(conta),
-                                   anotar, log, reler), daemon=True)
+                                   anotar, log, reler, escrever), daemon=True)
         t.start()
         threads.append(t)
     return threads
@@ -571,6 +621,12 @@ def _ao_excluir(qual, quem=""):
     st.session_state.pop("eam_conf", None)   # o que mudou se confere de novo
 
 
+def acesso(conta):
+    """(token do ML | credencial da Shopee, erro). Um dono: `pausar_anuncios`."""
+    import pausar_anuncios as _pa
+    return _pa.acesso(conta)
+
+
 def _ao_repetir(quem=""):
     """«Tentar de novo os que ficaram»: lê o registro AGORA (no clique) e
     repete o que a API ainda pode excluir, relendo a situação antes."""
@@ -581,7 +637,7 @@ def _ao_repetir(quem=""):
     por_conta = {c: its for c, its in a_repetir(resumo_do_registro(regs)).items() if its}
     tokens = {}
     for c, its in por_conta.items():
-        tok, erro = _ml.token(c)
+        tok, erro = acesso(c)
         if erro:
             sem_token(c, its, erro)
         else:
@@ -639,21 +695,29 @@ def pagina(usuario_logado=None):
         b2.button(f"🔁 Tentar de novo os que ficaram ({n_rep})", key="eam_repetir",
                   on_click=_ao_repetir, args=(str(usuario_logado or ""),),
                   disabled=any(v["rodando"] for v in andamento().values()))
-    for c, v in sorted(reg.items()):
-        st.markdown(f"**{c.upper()}**: {v['excluidos']} excluídos · ficaram {len(v['ficaram'])}")
-        if v["ficaram"]:
-            with st.expander(f"Por que ficaram ({c.upper()})"):
-                for item, msg, _tit in v["ficaram"][:300]:
-                    st.markdown(f"{item} — {msg}")
-    mao = a_mao(reg)
-    if mao:
-        with st.expander(f"⚠️ Excluir à mão no ML ({len(mao)})"):
-            st.caption("O Mercado Livre não deixa a API mexer nestes (not_modifiable).")
-            for c, item, tit in mao:
-                st.markdown(f"**{c.upper()}** · {item} · {tit[:80]}")
+    # O FRAGMENTO PELA POSIÇÃO (17/12): o Streamlit identifica o `_painel`
+    # pelo LUGAR dele na página (`runtime/fragment.py`, o delta path). Conteúdo
+    # que aparece e some ACIMA dele mudava esse lugar, e o navegador ficava
+    # pedindo, de 2 em 2 s, um fragmento que não existia mais — o mesmo aviso
+    # da tela branca de 15/12. Todo conteúdo variável daqui para cima fica
+    # num `st.container()`, que conta sempre como UM elemento.
+    with st.container():
+        for c, v in sorted(reg.items()):
+            st.markdown(f"**{c.upper()}**: {v['excluidos']} excluídos · ficaram {len(v['ficaram'])}")
+            if v["ficaram"]:
+                with st.expander(f"Por que ficaram ({c.upper()})"):
+                    for item, msg, _tit in v["ficaram"][:300]:
+                        st.markdown(f"{item} — {msg}")
+        mao = a_mao(reg)
+        if mao:
+            with st.expander(f"⚠️ Excluir à mão no ML ({len(mao)})"):
+                st.caption("O Mercado Livre não deixa a API mexer nestes (not_modifiable).")
+                for c, item, tit in mao:
+                    st.markdown(f"**{c.upper()}** · {item} · {tit[:80]}")
     st.file_uploader("Planilha (.xlsx)", type=["xlsx"], key="eam_arq", on_change=_ao_subir)
-    for a in st.session_state.get("eam_avisos") or []:
-        st.warning(a)
+    with st.container():
+        for a in st.session_state.get("eam_avisos") or []:
+            st.warning(a)
     st.session_state["eam_quem"] = str(usuario_logado or "")
     _painel()
 
@@ -976,6 +1040,38 @@ if __name__ == "__main__":
        resumo_do_registro([dict(zip(COLUNAS_REGISTRO, l)) for l in _an])["ml1"]["ficaram"]
        == [("MLB3", "não finalizou: Mercado Livre respondeu 400: item.status.not_modifiable", "t3")])
 
+    # A SHOPEE (17/12): status da doc v2; delete_item um por vez; a thread
+    # de verdade, com a resposta de erro que a Shopee deu no teste real.
+    def _chamar_sp(cred, cam, params=None):
+        st_ = {"1": "NORMAL", "2": "UNLIST", "3": "SELLER_DELETE", "4": "BANNED"}
+        return {"response": {"item_list": [{"item_id": int(i), "item_status": st_[i]}
+                                           for i in params["item_id_list"].split(",") if i in st_]}}, ""
+    _csp = conferir_shopee("shp1", None, [{"item": str(i), "titulo": ""} for i in (1, 2, 3, 4, 5)], _chamar_sp)
+    ok("Shopee: NORMAL e UNLIST saem; apagado já saiu; banido e sumido ficam com o motivo",
+       [i["item"] for i in _csp["excluir"]] == ["1", "2"] and [i["item"] for i in _csp["ja"]] == ["3"]
+       and dict(_csp["erros"]) == {"4": "situação «BANNED» — não mexo", "5": "a SHP1 não tem este anúncio"})
+    _env_sp = []
+
+    def _escr_sp(cred, cam, corpo):
+        _env_sp.append((cam, corpo))
+        if corpo["item_id"] == 2:
+            return None, "Shopee: product.error_cannot_delete_item — Delete item failed. please try later."
+        return {"response": {}}, ""
+    _ANDAMENTO.clear()
+    _an_sp = []
+    for _t in disparar({"shp2": [{"item": "1", "titulo": "Kit Licoreira Caveira"}, {"item": "2", "titulo": "b"}]},
+                       {"shp2": ("p", "k", "t", "s")}, anotar=_an_sp.extend, log=lambda m: None,
+                       escrever=_escr_sp):
+        _t.join(5)
+    _asp = andamento()["shp2"]
+    ok("Shopee pela thread: POST delete_item com item_id inteiro, um por vez, e o erro dela por anúncio",
+       _env_sp == [("/api/v2/product/delete_item", {"item_id": 1}), ("/api/v2/product/delete_item", {"item_id": 2})]
+       and [(r[0], saiu(r[2], r[3])) for r in _asp["resultados"]] == [("1", True), ("2", False)]
+       and "error_cannot_delete_item" in _asp["resultados"][1][3])
+    ok("Shopee: o registro guarda a conta shp2 (o «Tentar de novo» pega a loja certa)",
+       [(l[1], l[2], l[4]) for l in _an_sp] == [("shp2", "1", "TRUE"), ("shp2", "2", "FALSE")])
+    _ANDAMENTO.clear()
+
     # PELA CADEIA: sem `req`, a exclusão usa a espera LONGA do ml_api, e a
     # tela fica sabendo que está esperando.
     _orig_rq, _kw = _ml.requisitar, []
@@ -1046,6 +1142,14 @@ if __name__ == "__main__":
     ok("um fragmento ao vivo só, e nenhum st.rerun", _frag == ["_painel"] and not _reruns)
     _pag = next(f for f in _arv.body if isinstance(f, _ast.FunctionDef) and f.name == "pagina")
     _ult = _pag.body[-1]
+    # O FRAGMENTO PELA POSIÇÃO (17/12): antes do painel, nada que mude a
+    # CONTAGEM de elementos — laço e if no nível da página, só dentro de um
+    # container (o `if n_rep` desenha numa coluna que já existe).
+    _soltos = [n for n in _pag.body[2:] if isinstance(n, (_ast.For, _ast.While))
+               or (isinstance(n, _ast.If) and not all(
+                   _ast.unparse(x).startswith(("b2.", "b1.")) for x in n.body))]
+    ok("antes do painel, conteúdo variável só dentro de container (o id do fragmento é a posição)",
+       not _soltos)
     ok("o painel é a última coisa da página, sem if nem return antes dele",
        isinstance(_ult, _ast.Expr) and _ast.unparse(_ult) == "_painel()"
        and not any(isinstance(n, _ast.Return) for st_ in _pag.body[2:]

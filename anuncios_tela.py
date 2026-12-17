@@ -471,6 +471,61 @@ def _ao_reativar(linhas):
     _versao()
 
 
+def _ao_buscar_exc():
+    anuncios, aba, erro = _base()
+    achados = buscar(anuncios, st.session_state.get("anx_busca", ""))
+    st.session_state["anx_aviso"] = erro or ("" if achados else
+                                             f"nada achado na aba «{aba}» para "
+                                             f"«{st.session_state.get('anx_busca', '')}»")
+    st.session_state["anx_linhas"] = somar(st.session_state.get("anx_linhas") or [],
+                                           [linha_da_tela(a) for a in achados])
+    _versao()
+
+
+def _ao_excluir_busca(qual, quem):
+    """Confere no clique (poucos anúncios: vieram de uma busca) e dispara a
+    exclusão de `excluir_anuncios_ml` — ML e Shopee, o mesmo registro."""
+    import excluir_anuncios_ml as _exc
+    import ml_api as _ml
+    linhas = [l for l in st.session_state.get("anx_linhas") or [] if l["marcado"] and l["conta"]]
+    if qual == "teste":
+        linhas = linhas[:1]
+    por_conta = {}
+    for l in linhas:
+        por_conta.setdefault(l["conta"], []).append({"item": l["item"], "titulo": l["titulo"]})
+    tokens, avisos = {}, []
+    for c, its in list(por_conta.items()):
+        cred, erro = _pa.acesso(c)
+        if erro:
+            _exc.sem_token(c, its, erro)
+            continue
+        try:
+            conf = (_exc.conferir_shopee(c, cred, its) if c.startswith("shp")
+                    else _exc.conferir_conta(c, cred, _pa._uid(c), its, _ml.requisitar))
+        except Exception as e:
+            avisos.append(f"{NOMES_CONTA.get(c, c)}: a conferência caiu ({type(e).__name__})")
+            continue
+        por_conta[c] = conf["excluir"]
+        tokens[c] = cred
+        avisos += [f"{NOMES_CONTA.get(c, c)} · {i} — {m}" for i, m in conf["erros"]]
+        avisos += [f"{NOMES_CONTA.get(c, c)} · {i['item']} — já estava excluído" for i in conf["ja"]]
+    _exc.disparar({c: v for c, v in por_conta.items() if c in tokens}, tokens, quem=quem)
+    st.session_state["anx_aviso"] = " · ".join(avisos[:30])
+    feitos = {(l["conta"], l["item"]) for l in linhas}
+    st.session_state["anx_linhas"] = [l for l in st.session_state.get("anx_linhas") or []
+                                      if (l["conta"], l["item"]) not in feitos]
+    st.session_state.pop("anx_armado", None)
+    _versao()
+
+
+def _armar_exc(qual):
+    st.session_state["anx_armado"] = qual
+
+
+def _desarmar_exc():
+    st.session_state.pop("anx_armado", None)
+
+
 # ── A tela ────────────────────────────────────────────────────────────────────
 @st.fragment(run_every="2s")
 def _andamento():
@@ -642,6 +697,57 @@ def _reativacao(usuario_logado):
                   on_click=_ao_reativar, args=(marc,))
 
 
+def _exclusao(usuario_logado):
+    """Busca e exclui (ML e Shopee), sempre na hora; embaixo, a tela de
+    exclusão por planilha, com o andamento, o registro e o «Tentar de novo»."""
+    import excluir_anuncios_ml as _exc
+    # UM elemento só antes da tela de exclusão, cheio ou vazio: o fragmento
+    # dela (`_painel`) é identificado pela POSIÇÃO; a tabela da busca
+    # aparecendo acima dele mudava o id (medido no navegador, 17/12).
+    with st.container():
+        _busca_exc(usuario_logado)
+    st.divider()
+    _exc.pagina(usuario_logado)
+
+
+def _busca_exc(usuario_logado):
+    import pandas as pd
+    c1, c2 = st.columns([3, 1])
+    c1.text_input("Buscar no Studio para excluir", key="anx_busca",
+                  placeholder="título, palavra-chave, SKU, nº do anúncio ou código do produto")
+    c2.button("🔎 Buscar", key="anx_buscar", on_click=_ao_buscar_exc)
+    if st.session_state.get("anx_aviso"):
+        st.warning(st.session_state["anx_aviso"])
+    linhas = st.session_state.get("anx_linhas") or []
+    if linhas:
+        df = pd.DataFrame([{
+            "☐": l["marcado"], "Plataforma": l["plataforma"],
+            "Conta": NOMES_CONTA.get(l["conta"], f"{l['conta_txt']} (sem ação)"),
+            "Nº do anúncio": l["item"], "Título": l["titulo"], "SKU": l["sku"],
+            "Status": l["status"]} for l in linhas])
+        ed = st.data_editor(df, key=f"anx_ed_{st.session_state.get('anu_v', 0)}", hide_index=True,
+                            disabled=[c for c in df.columns if c != "☐"])
+        for l, (_i, r) in zip(linhas, ed.iterrows()):
+            l["marcado"] = bool(r["☐"])
+        marc = [l for l in linhas if l["marcado"] and l["conta"]]
+        sem = sum(1 for l in linhas if l["marcado"] and not l["conta"])
+        st.markdown(f"**{len(marc)} marcados para excluir**"
+                    + (f" · {sem} sem ação no Studio (não entram)" if sem else ""))
+        armado = st.session_state.get("anx_armado")
+        if marc and armado:
+            n = 1 if armado == "teste" else len(marc)
+            st.warning(f"Confirma? Isto EXCLUI **{n}** anúncio(s) agora. Não tem volta.")
+            b1, b2 = st.columns(2)
+            b1.button("✅ Confirmar exclusão", key="anx_sim", type="primary",
+                      on_click=_ao_excluir_busca, args=(armado, str(usuario_logado or "")))
+            b2.button("Cancelar", key="anx_nao", on_click=_desarmar_exc)
+        elif marc:
+            b1, b2 = st.columns(2)
+            b1.button("🧪 Excluir 1 (teste)", key="anx_teste", on_click=_armar_exc, args=("teste",))
+            b2.button(f"🗑️ Excluir os {len(marc)}", key="anx_todos", type="primary",
+                      on_click=_armar_exc, args=("todos",))
+
+
 def pagina(usuario_logado=None):
     import auth
     if not auth.eh_dono(usuario_logado):
@@ -656,8 +762,7 @@ def pagina(usuario_logado=None):
     elif sub == "Reativação":
         _reativacao(usuario_logado)
     else:
-        import excluir_anuncios_ml as _exc
-        _exc.pagina(usuario_logado)
+        _exclusao(usuario_logado)
 
 
 # ── Conferência ───────────────────────────────────────────────────────────────
@@ -803,10 +908,17 @@ if __name__ == "__main__":
     reruns = [n for n in ast.walk(arv) if isinstance(n, ast.Call)
               and ast.unparse(n.func).endswith("st.rerun")]
     ok("um fragmento ao vivo só, e nenhum st.rerun", frags == ["_andamento"] and not reruns)
-    desenho = "".join(inspect.getsource(f) for f in (pagina, _desativacao, _reativacao))
+    desenho = "".join(inspect.getsource(f) for f in (pagina, _desativacao, _reativacao,
+                                                       _exclusao, _busca_exc))
     ok("desenhar a tela não chama rede (acesso, memória, base, disparar)",
        not any(x in desenho for x in ("_pa.acesso(", "memoria()", "_base()", "disparar(",
-                                       "_pa.anotar(")))
+                                       "_pa.anotar(", "conferir_shopee(", "conferir_conta(")))
+    _exc_f = next(f for f in arv.body if isinstance(f, ast.FunctionDef) and f.name == "_exclusao")
+    _vis = [ast.unparse(n) for n in _exc_f.body if not isinstance(n, (ast.Import, ast.ImportFrom))
+            and not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+    ok("Exclusão: antes da tela da exclusão, um container fixo e um divisor (o id do fragmento)",
+       len(_vis) == 3 and _vis[0].startswith("with st.container():") and _vis[1] == "st.divider()"
+       and _vis[2] == "_exc.pagina(usuario_logado)")
     ok("sem st.tabs (checar_interacao)", "st.tabs" not in open(__file__, encoding="utf-8").read()
        .split("# ── Conferência")[0])
     print("\nfalhas:", falhas)
