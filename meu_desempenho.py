@@ -912,8 +912,20 @@ def _aba_escolhida():
     if CHAVE_ABA not in st.session_state:
         _da_url = str(st.query_params.get(CHAVE_ABA, "")).strip()
         st.session_state[CHAVE_ABA] = _da_url if _da_url in ABAS else ABAS[0]
-    return st.radio("Sub-aba", ABAS, horizontal=True, key=CHAVE_ABA,
-                    label_visibility="collapsed")
+    _escolhida = st.radio("Sub-aba", ABAS, horizontal=True, key=CHAVE_ABA,
+                          label_visibility="collapsed")
+    # E A URL GUARDA ONDE A PESSOA ESTÁ (dono, 15/12). Esta função LIA a
+    # sub-aba da URL e nunca escrevia nela: o colaborador trocava de sub-aba,
+    # recarregava, e voltava para a Visão Geral — a URL continuava dizendo a
+    # sub-aba de antes, ou nada. Ler sem escrever é meia navegação.
+    #
+    # Depois do widget é o único lugar onde esta escrita pode acontecer: ela
+    # vai na QUERY, não na chave do widget — escrever em
+    # `st.session_state[CHAVE_ABA]` aqui derrubaria a tela com
+    # StreamlitAPIException, que é a regra do `app.py:_navegar`.
+    if str(st.query_params.get(CHAVE_ABA, "")) != _escolhida:
+        st.query_params[CHAVE_ABA] = _escolhida
+    return _escolhida
 
 
 # ── OS CARTÕES DE INDICADOR ──────────────────────────────────────────────────

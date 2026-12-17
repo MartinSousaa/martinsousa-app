@@ -5161,7 +5161,17 @@ def _meu_desempenho(conta):
                 _md.pagina("Beatriz")
         finally:
             _pc_md.agora_br, _md._assinaturas_guardadas = _g_ag_md, _g_as_md
+            # A SUB-ABA VIVE EM DOIS LUGARES DESDE 15/12: o `session_state` e a
+            # URL. Limpar só o primeiro deixava a URL com a ÚLTIMA sub-aba do
+            # laço acima (o Holerite), e o cenário do último dia do mês passava
+            # a desenhar o Holerite em vez da Visão Geral — o quadro da trava
+            # sumia e a guarda reprovava sem defeito nenhum no código.
+            #
+            # Quem começa de novo começa pelos dois. Foi assim que este
+            # verificador pegou a mudança: ela está certa, e o cenário é que
+            # tinha de acompanhar.
             f.session_state.pop("desemp_sub", None)
+            f.query_params.pop("desemp_sub", None)
         _j = " ".join(_txt)
         # O ÚLTIMO DIA DO MÊS (dono, 30/11): o quadro com a trava, os
         # critérios reprovados e o pedido de abono na mesma tela.

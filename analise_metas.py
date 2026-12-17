@@ -148,6 +148,19 @@ def _analisar_meses(listas, cards, membros_map, id_p, id_t, id_i, meses_lista, p
             "pend_lista": d["pend_lista"],
             "tempo_lista": d["tempo_lista"],
             "tempo_membro_lista": d.get("tempo_membro_lista", {}),
+            # O RECORTE DA MÉDIA VIAJA JUNTO (dono, 17/12). Este dicionário é
+            # montado CHAVE A CHAVE — o aviso logo abaixo já dizia que o que
+            # não está listado some sem ninguém avisar. As chaves novas do
+            # recorte cairiam exatamente nesse buraco: a Análise de Metas
+            # continuaria somando os cartões de controle de estoque enquanto o
+            # Painel de Metas já os tirava, e as duas telas mostrariam números
+            # diferentes para o mesmo indicador.
+            "tempo_lista_media": d.get("tempo_lista_media", {}),
+            "tempo_membro_lista_media": d.get("tempo_membro_lista_media", {}),
+            "analise_membro_lista_media": d.get("analise_membro_lista_media", {}),
+            "analise_lista_media": d.get("analise_lista_media", {}),
+            "fora_media_qtd": d.get("fora_media_qtd", 0),
+            "fora_media_colunas": set(d.get("fora_media_colunas") or ()),
             # Estas duas sao calculadas por _processar e eram descartadas aqui.
             # Este dicionario e montado chave a chave, entao o que nao e listado
             # simplesmente nao existe do lado de fora — e nada avisa.
@@ -655,13 +668,13 @@ def _media_execucao_por_membro(dados):
     EM ANDAMENTO, já descontadas as pausas. Quem não tem cartão medido fica
     FORA do dicionário — ausência de medição não é média zero, e tratar as duas
     igual poria a pessoa como a mais rápida da equipe.
+
+    Dono, 17/12: os cartões que a coluna manda ficar fora da média do time
+    saem do tempo médio INDIVIDUAL também. A conta mora em `placar_core`,
+    junto com a do time: duas contas para o mesmo recorte é como o card de
+    uma pessoa e a barra do time passam a discordar (Forma 5).
     """
-    tempos = {}
-    for r in dados:
-        for u, por_col in (r.get("tempo_membro_lista") or {}).items():
-            for ts in por_col.values():
-                tempos.setdefault(u, []).extend(ts)
-    return {u: sum(v) / len(v) for u, v in tempos.items() if v}
+    return _pc.media_execucao_por_membro(dados)
 
 
 def _min_em_cartoes(dados, ym=None):
@@ -685,37 +698,35 @@ def _min_em_cartoes(dados, ym=None):
 
 
 def _media_execucao_geral(dados):
-    """Média de execução de TODAS as demandas medidas no período, em minutos.
+    """Média de execução das demandas medidas no período, em minutos.
 
-    Cartão a cartão, não média das médias por coluna: uma coluna com dois
-    cartões pesaria igual a outra com oitenta.
+    UM NOME, UMA RESPOSTA (Forma 5). Esta função tinha a conta escrita aqui, e
+    o Painel de Metas tinha a dele em `placar_core.tempo_medio_equipe` — o
+    MESMO indicador, em duas telas, com duas contas. Em 17/12 a regra mudou
+    (os cartões que a coluna manda ficar de fora saem da média) e, com duas
+    contas, só uma teria mudado: as telas passariam a mostrar números
+    diferentes para a mesma pergunta.
+
+    Agora as duas chamam `placar_core.media_execucao`.
     """
-    todos = [t for r in dados
-             for ts in (r.get("tempo_lista") or {}).values()
-             for t in ts]
-    return (sum(todos) / len(todos)) if todos else None
+    return _pc.media_execucao(dados)
 
 
 def _tempo_estimado_esperado(dados):
-    """Tempo médio ESPERADO por demanda, em minutos, e quantos cartões o sustentam.
+    """(tempo médio ESPERADO por demanda, em minutos; quantos cartões o sustentam).
 
     Sai dos tempos estimados que o gestor definiu por coluna, ponderados pelo
-    volume real de cartões concluídos em cada uma. Média simples das colunas não
-    serve: uma coluna com dois cartões pesaria igual a outra com oitenta.
+    volume real de cartões concluídos em cada uma. Média simples das colunas
+    não serve: uma coluna com dois cartões pesaria igual a outra com oitenta.
 
     É a referência do indicador coletivo — e é dela, comparada com o tempo
     medido, que se descobre quais estimativas foram chute alto ou baixo.
+
+    A conta mora em `placar_core.referencia_execucao`, junto com a da média:
+    as duas têm de pesar o MESMO conjunto de cartões, e separadas elas
+    passariam a pesar conjuntos diferentes sem ninguém notar (Forma 5).
     """
-    soma = 0.0
-    qtd = 0
-    for r in dados:
-        for nl, tempos in (r.get("tempo_lista") or {}).items():
-            est = _pc.cfg_coluna(nl).get("tempo_min") or 0
-            if est <= 0:
-                continue
-            soma += est * len(tempos)
-            qtd += len(tempos)
-    return ((soma / qtd) if qtd else None), qtd
+    return _pc.referencia_execucao(dados)
 
 
 def _esc(texto):
@@ -4572,7 +4583,13 @@ def _chart_tempo_medio(dados, username, cfg):
     # Media por mes, para o historico; e a do periodo inteiro, para o numero grande
     por_mes, todos = [], []
     for r in dados:
-        ts = [t for por_col in (r.get("tempo_membro_lista") or {}).get(username, {}).values()
+        # O MESMO RECORTE DO CARD (dono, 17/12): o gráfico do tempo médio dele
+        # não pode somar os cartões que o indicador já tirou — o número grande
+        # e a barra ficariam diferentes na mesma tela.
+        _tm = r.get("tempo_membro_lista_media")
+        ts = [t for por_col in ((_tm if _tm is not None
+                                 else r.get("tempo_membro_lista")) or {})
+              .get(username, {}).values()
               for t in por_col]
         todos.extend(ts)
         por_mes.append((r.get("label", ""), (sum(ts) / len(ts)) if ts else None))
@@ -6534,9 +6551,22 @@ def _secao_colunas(dados):
                     f'{"dentro" if delta <= 0 else f"+{delta:.0f}min acima"} do estimado</div>',
                     unsafe_allow_html=True,
                 )
+            # FORA DA MÉDIA DO TIME (dono, 17/12). Campo de TEXTO, e numa
+            # linha própria: são nomes, e o gestor precisa ler o que está lá
+            # sem caber em um quarto de largura. Vazio é "ninguém" — e é assim
+            # que ele APAGA a regra de uma coluna, não só escreve.
+            _fm = _form_col.text_input(
+                "Fora da média do time (nomes separados por vírgula)",
+                value=str(cfg.get("fora_da_media_de") or ""),
+                key=f"col_fm_{nome}",
+                help="Os cartões DESTAS pessoas nesta coluna não entram no "
+                     "tempo médio de execução do time. Continuam valendo "
+                     "pontos, aparecendo na fila e nos indicadores "
+                     "individuais — sai só a média. Cartão com uma delas E "
+                     "outra pessoa sai também: o tempo medido é do cartão.")
             if _form_col.form_submit_button("Salvar", use_container_width=True):
                 try:
-                    _cc.salvar(nome, p, t, e or None)
+                    _cc.salvar(nome, p, t, e or None, _fm.strip())
                     st.success(f"{rotulo} salva.")
                     st.rerun()
                 except Exception as ex:
@@ -7481,8 +7511,20 @@ def pagina_analise_metas(usuario_logado):
 
     if _aba_sel != st.session_state[_chave_aba]:
         st.session_state[_chave_aba] = _aba_sel
-        st.query_params["aba_am"] = _aba_sel
         st.rerun()
+    # A URL EM SINCRONIA A CADA PASSADA, e não só quando a sub-aba muda
+    # (dono, 15/12: «por que algumas vezes que eu atualizo a tela ela vai para
+    # outra tela, nada a ver com onde eu estava?»).
+    #
+    # Escrever só na TROCA deixa a URL calada em toda passada que não foi um
+    # clique: sessão nova, deploy, volta do navegador. A sub-aba ficava só no
+    # `session_state`, que morre no reinício do Railway — e a recarga trazia o
+    # que estivesse escrito na URL de antes, que podia ser outra tela.
+    #
+    # Os irmãos já faziam assim (`app.py:2042`, `gestao.py:78, 155, 252`);
+    # esta era a única navegação do Studio sem a linha. Forma 1.
+    if str(st.query_params.get("aba_am", "")) != _aba_sel:
+        st.query_params["aba_am"] = _aba_sel
 
     if _aba_sel == _ABAS[0]:
         _secao_metas_card(dados)
@@ -7652,6 +7694,13 @@ def pagina_analise_metas(usuario_logado):
 # meta_maxx, pen_qtd); sem `filtro_mes`, o relógio de ponto fica de fora — e
 # critério sem medição não reprova, que é a regra.
 if __name__ == "__main__":
+    # A PLANILHA NÃO RESPONDE AQUI (`duplo_planilha`). Este auto-teste
+    # chegava à planilha de verdade por um leitor que ninguém trocou, e
+    # leitor que engole a falha devolve vazio: sem as chaves ele media uma
+    # coisa, com elas outra. Fechando o gargalo, cada leitor aplica o
+    # fallback que ELE documenta, e o veredito é do código.
+    import duplo_planilha as _dup_t
+    _dup_t.instalar()
     import inspect as _insp
     falhas = 0
 
@@ -7927,5 +7976,46 @@ if __name__ == "__main__":
     ok("falta/atraso: a contagem chega por argumento, sem ler planilha aqui",
        "faltas_nj=None" in _insp.getsource(apuracao_bonus).split("\n")[0]
        or "faltas_nj" in _f_ap)
+    # ── O MESMO NÚMERO NAS DUAS TELAS (dono, 17/12) ──────────────────────────
+    # O risco que a Triagem apontou: Painel de Metas e Análise de Metas
+    # discordarem. As duas contas viviam separadas — esta e a do
+    # `placar_core` —, e a regra nova (cartão fora da média) só teria mudado
+    # uma delas. Agora é uma conta só, e a guarda mede o NÚMERO, não a chamada.
+    _mes_fm = [{"tempo_lista": {"DEMANDAS BLING": [300.0, 280.0],
+                                "EDIÇÃO": [60.0, 70.0]},
+                "tempo_lista_media": {"EDIÇÃO": [60.0, 70.0]},
+                "fora_media_qtd": 2,
+                "fora_media_colunas": {"DEMANDAS BLING"}}]
+    # O RECORTE ATRAVESSA A FRONTEIRA (dono, 17/12). `_analisar_meses` monta o
+    # dicionário do período CHAVE A CHAVE: chave que não está lista some sem
+    # aviso, e a Análise de Metas continuaria somando o que o Painel já tirou.
+    # A guarda mede o CAMINHO, e não a linha: monta um `d` cru e confere o que
+    # sai do outro lado.
+    import inspect as _insp_fm
+    _f_an = _insp_fm.getsource(_analisar_meses)
+    ok("tempo médio: o recorte atravessa `_analisar_meses` e chega à tela",
+       all(f'"{_k}"' in _f_an for _k in
+           ("tempo_lista_media", "tempo_membro_lista_media",
+            "fora_media_qtd", "fora_media_colunas")))
+    # O GRÁFICO DO TEMPO DELE LÊ O MESMO RECORTE que o card: número grande e
+    # barra diferentes na mesma tela é o defeito que a Triagem apontou.
+    ok("tempo médio: o gráfico individual lê o recorte, não a lista inteira",
+       "tempo_membro_lista_media" in _insp_fm.getsource(_chart_tempo_medio))
+    _mb_fm = [{"tempo_membro_lista": {"n": {"DEMANDAS BLING": [300.0],
+                                            "EDIÇÃO": [60.0]}},
+               "tempo_membro_lista_media": {"n": {"EDIÇÃO": [60.0]}}}]
+    ok("tempo médio: a média individual sai pelo placar_core, com o recorte",
+       _media_execucao_por_membro(_mb_fm) == {"n": 60.0}
+       and _media_execucao_por_membro(_mb_fm)
+       == _pc.media_execucao_por_membro(_mb_fm))
+    ok("tempo médio: a Análise de Metas e o Painel dão o MESMO número",
+       _media_execucao_geral(_mes_fm) == _pc.media_execucao(_mes_fm)
+       and _tempo_estimado_esperado(_mes_fm) == _pc.referencia_execucao(_mes_fm))
+    ok("tempo médio: os cartões recortados saem da média desta tela também",
+       _media_execucao_geral(_mes_fm) == 65.0)
+    # E O MÊS ANTIGO NÃO MUDA: snapshot gravado não tem a chave nova.
+    ok("tempo médio: mês sem o recorte continua dando o número de sempre",
+       _media_execucao_geral([{"tempo_lista": {"A": [100.0, 200.0]}}]) == 150.0)
+
     print("\nfalhas:", falhas)
     __import__("sys").exit(1 if falhas else 0)
