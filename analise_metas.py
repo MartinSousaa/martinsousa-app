@@ -7358,8 +7358,20 @@ def pagina_analise_metas(usuario_logado):
 
     if _aba_sel != st.session_state[_chave_aba]:
         st.session_state[_chave_aba] = _aba_sel
-        st.query_params["aba_am"] = _aba_sel
         st.rerun()
+    # A URL EM SINCRONIA A CADA PASSADA, e não só quando a sub-aba muda
+    # (dono, 15/12: «por que algumas vezes que eu atualizo a tela ela vai para
+    # outra tela, nada a ver com onde eu estava?»).
+    #
+    # Escrever só na TROCA deixa a URL calada em toda passada que não foi um
+    # clique: sessão nova, deploy, volta do navegador. A sub-aba ficava só no
+    # `session_state`, que morre no reinício do Railway — e a recarga trazia o
+    # que estivesse escrito na URL de antes, que podia ser outra tela.
+    #
+    # Os irmãos já faziam assim (`app.py:2042`, `gestao.py:78, 155, 252`);
+    # esta era a única navegação do Studio sem a linha. Forma 1.
+    if str(st.query_params.get("aba_am", "")) != _aba_sel:
+        st.query_params["aba_am"] = _aba_sel
 
     if _aba_sel == _ABAS[0]:
         _secao_metas_card(dados)

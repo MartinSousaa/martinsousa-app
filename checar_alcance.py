@@ -1222,6 +1222,80 @@ def main():
                         f"alinhamento some (medido no Chromium, 30/10).")
     print("ok    cabeçalhos de tabela alinhados de verdade")
 
+    # ── A URL GUARDA ONDE A PESSOA ESTÁ (dono, 15/12) ──────────────────────
+    #
+    # «Por que algumas vezes que eu atualizo a tela ela vai para outra tela,
+    # nada a ver com onde eu estava?» — porque a navegação LIA a URL e nem
+    # sempre escrevia nela. Duas formas do mesmo defeito, e as duas existiam:
+    #
+    #   1. escrever só na TROCA (`analise_metas`): toda passada que não foi um
+    #      clique deixava a URL calada, e a recarga trazia a tela de antes;
+    #   2. ler e NUNCA escrever (`meu_desempenho`): a sub-aba só vivia no
+    #      `session_state`, que morre quando o Railway reinicia.
+    #
+    # Os irmãos certos (`app.py:_navegar`, `gestao.py`) já comparavam o valor
+    # com a URL A CADA PASSADA. Isto é a Forma 1: a correção existia e não
+    # tinha chegado nos outros dois.
+    #
+    # NÃO são navegação, e por isso ficam de fora: o token de login (`_s`), o
+    # da TV (`tv`), os parâmetros de volta do OAuth e os sinalizadores de uma
+    # vez só, que são APAGADOS depois de lidos (`pa_abrir`, `hg_abrir`).
+    _NAO_E_NAVEGACAO = {"_s", "tv", "code", "state", "pa_abrir", "hg_abrir",
+                        "shop_id", "error", "error_description"}
+    for _nome_u in _arquivos():
+        try:
+            _arv_u = ast.parse(open(_nome_u, encoding="utf-8").read())
+        except (SyntaxError, OSError):
+            continue
+        _le, _escreve_lit, _escreve_var, _compara = set(), set(), False, set()
+        for _no_u in ast.walk(_arv_u):
+            # leitura: st.query_params.get(X)
+            if (isinstance(_no_u, ast.Call)
+                    and isinstance(_no_u.func, ast.Attribute)
+                    and _no_u.func.attr == "get"
+                    and isinstance(_no_u.func.value, ast.Attribute)
+                    and _no_u.func.value.attr == "query_params" and _no_u.args):
+                _alvo = _no_u.args[0]
+                _le.add(_alvo.value if isinstance(_alvo, ast.Constant)
+                        else "<variável>")
+            # escrita: st.query_params[X] = ...
+            if (isinstance(_no_u, ast.Subscript)
+                    and isinstance(_no_u.value, ast.Attribute)
+                    and _no_u.value.attr == "query_params"
+                    and isinstance(_no_u.ctx, ast.Store)):
+                if isinstance(_no_u.slice, ast.Constant):
+                    _escreve_lit.add(_no_u.slice.value)
+                else:
+                    _escreve_var = True
+            # sincronia: ... st.query_params.get(X) ... != ...
+            if isinstance(_no_u, ast.Compare) and _no_u.ops and isinstance(
+                    _no_u.ops[0], ast.NotEq):
+                for _sub in ast.walk(_no_u.left):
+                    if (isinstance(_sub, ast.Call)
+                            and isinstance(_sub.func, ast.Attribute)
+                            and _sub.func.attr == "get"
+                            and isinstance(_sub.func.value, ast.Attribute)
+                            and _sub.func.value.attr == "query_params"
+                            and _sub.args):
+                        _k = _sub.args[0]
+                        _compara.add(_k.value if isinstance(_k, ast.Constant)
+                                     else "<variável>")
+        _le_nav = {x for x in _le if x not in _NAO_E_NAVEGACAO}
+        _escreve_nav = {x for x in _escreve_lit if x not in _NAO_E_NAVEGACAO}
+        # (1) escreve sem sincronizar a cada passada
+        for _k in sorted(_escreve_nav):
+            if _k not in _compara and "<variável>" not in _compara:
+                reprova(f"{_nome_u} — escreve `{_k}` na URL mas nunca a compara "
+                        f"com o valor atual: a URL só muda no clique, e a "
+                        f"recarga leva a pessoa para a tela de antes. Compare "
+                        f"a cada passada, como `app.py:_navegar`.")
+        # (2) lê a navegação da URL e nunca escreve nela
+        if _le_nav and not _escreve_nav and not _escreve_var:
+            reprova(f"{_nome_u} — lê {sorted(_le_nav)} da URL e NUNCA escreve "
+                    f"nela: a escolha só vive no `session_state`, que morre no "
+                    f"reinício do Railway. Ler sem escrever é meia navegação.")
+    print("ok    toda navegação que lê a URL também a mantém em dia")
+
     for _m in _conferir_isentos():
         reprova(_m)
     for _m in _gemeas_do_placar():

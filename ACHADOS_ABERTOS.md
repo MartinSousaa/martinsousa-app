@@ -118,3 +118,16 @@ já levou 15 segundos para abrir. O caminho certo é extrair o LAÇO COMUM para
 uma função que as duas chamem, sem arrastar os extras junto; é mudança grande
 na tela que decide bônus, e ela merece ser feita com o dono sabendo.
 
+
+### Nove telas têm seletor cuja escolha nunca vai para a URL (15/12)
+ONDE: estoque_tela.py (11 seletores), meu_desempenho.py (os de dentro das
+sub-abas), visao_geral.py (3), relogio_ponto.py (2), imagem.py (2),
+admin.py (2), placar.py (1), promocoes_ml.py (1), visao_faturamento.py (1)
+POR QUE AINDA NÃO: a demanda de 15/12 era a NAVEGAÇÃO — seção, aba e
+sub-aba —, e essas três camadas estão corrigidas e travadas por
+`checar_alcance`. Os seletores de dentro das telas (o modo do Estoque, a
+face de um gráfico, o mês de um relatório) são outra decisão: alguns é bom
+que voltem ao padrão a cada visita, outros não, e isso é escolha do dono,
+tela por tela. Mexer nos 11 do `estoque_tela.py` agora também colide com a
+frente de Estoque, que subiu duas branches em 15/12. Fica mapeado para o
+dono decidir quais devem sobreviver à recarga.
