@@ -30,8 +30,12 @@ MODO_TROCA = "🔁 Troca no fornecedor"
 MODO_BAIXA = "✖ Quebra · Descarte · Devolução"
 MODO_CADASTRADO = "📊 Estoque cadastrado"
 MODO_PAINEL = "📈 Painel"
+# A CONTAGEM VIROU INVENTÁRIO (dono, 15/12): corrige o estoque NA HORA. E o
+# SKU ganhou aba própria, antes do Painel. Os dois pelo NOME, como os outros.
+MODO_INVENTARIO = "📱 Inventário"
+MODO_SKU = "🏷️ SKU"
 MODOS = ("⬇ Entrada", "⬆ Saída", MODO_TROCA, MODO_BAIXA,
-         "🧩 Kits", MODO_CADASTRADO, "📱 Contagem", MODO_PAINEL)
+         "🧩 Kits", MODO_CADASTRADO, MODO_INVENTARIO, MODO_SKU, MODO_PAINEL)
 EM_CONSTRUCAO = {}
 
 # O BIPE VAI PARA A BARRA, ESTEJA O CURSOR ONDE ESTIVER (dono, 11/11).
@@ -267,7 +271,7 @@ def _despachar(cod):
     if ss.get("est_modo") == "🧩 Kits":
         _bipe_no_kit(cod)
         return
-    if ss.get("est_modo") == "📱 Contagem":
+    if ss.get("est_modo") == MODO_INVENTARIO:
         _bipe_na_contagem(cod)
         return
     if cod == ss.get("est_lido") and not ss.get("est_cadastrar"):
@@ -284,8 +288,9 @@ def _limpar_ficha():
                                                          "est_cad_n", "est_cad_q", "est_cad_t",
                                                          "est_cad_v", "est_cad_m"))]:
         del ss[k]
+    # «Esta compra é» volta a vir SEM nada marcado a cada produto (15/12).
     for k in ("est_lido", "est_cadastrar", "est_sem_codigo", "est_nova_var",
-              "est_imprimir"):
+              "est_imprimir", "est_origem_entra"):
         ss.pop(k, None)
 
 
@@ -412,6 +417,14 @@ def _local_da_entrada():
     return next((k for k, v in E.FULLS.items() if v == nome), E.FISICO)
 
 
+FALTA_ORIGEM = "Escolha se esta compra é Varejo ou Atacado (logo abaixo da quantidade): nada foi gravado."
+
+
+def origem_escolhida():
+    """A pessoa clicou em Varejo ou Atacado no «Esta compra é»?"""
+    return st.session_state.get("est_origem_entra") in ("Varejo", "Atacado")
+
+
 def _origem_da_entrada():
     return E.ATACADO if st.session_state.get("est_origem_entra") == "Atacado" else E.VAREJO
 
@@ -474,6 +487,9 @@ def _confirmar_entrada(variacoes, quem):
         itens = [(v, int(ss.get(f"est_q_{v['id']}", 0) or 0)) for v in variacoes]
         renomes = renomeacoes(variacoes, {v["id"]: ss.get(f"est_n_{v['id']}") for v in variacoes})
         local = _local_da_entrada()
+        if any(q for _v, q in itens) and not origem_escolhida():
+            _avisar(FALTA_ORIGEM, True)
+            return
         origem = _origem_da_entrada()
         trava = entrada_sem_preco(itens, origem)
         if trava:
@@ -509,15 +525,35 @@ def _desfazer(lote, quem):
 
 # ── blocos da tela ───────────────────────────────────────────────────────────
 
-def _barra(saida=False):
+def _barra(saida=False, camera_ao_lado=False):
     # A CÂMERA EM TODA TELA QUE BIPA (dono, 11/11: "está acrescentando o
     # scanner pelo celular na aba de entrada?"). Ela morava só na Contagem —
     # a Forma 1 desta base. Mora aqui, junto da barra, e a chave é uma só:
     # ligada numa tela, continua ligada ao trocar de tela.
+    # NA SAÍDA A CÂMERA FICA PEQUENA, À DIREITA DA BARRA, na mesma linha
+    # (dono, 11/12, layout aprovado) — `_camera_da_saida`. Nas outras telas,
+    # em cima, como era.
+    if camera_ao_lado:
+        return _barra_da_saida()
     if st.toggle("📷 Usar a câmera do celular", key="est_cam"):
         import streamlit.components.v1 as _comp
         _comp.html(_CAMERA, height=330)
-    c1, c2 = st.columns([4, 1.3])
+    _campo_do_bipe(False)
+
+
+def _barra_da_saida():
+    """A barra da Saída com a câmera pequena à direita (dono, 11/12). O campo
+    e a escuta do bipe são os MESMOS da `_barra` (`_campo_do_bipe`)."""
+    c2 = _campo_do_bipe(True)
+    if c2.toggle("📷 câmera do celular", key="est_cam"):
+        import streamlit.components.v1 as _comp
+        _comp.html(_CAMERA, height=330)
+
+
+def _campo_do_bipe(saida):
+    """O campo do bipe e a escuta que devolve o cursor a ele. Um só, para a
+    barra de todas as telas. Devolve a coluna da direita."""
+    c1, c2 = st.columns([4, 1.3], vertical_alignment="center")
     with c1:
         st.text_input("Bipe ou digite o código de barras", key="est_bipe",
                       on_change=_ao_bipar,
@@ -539,6 +575,7 @@ def _barra(saida=False):
                    .replace("FOCAR", _json.dumps(_FOCAR)), height=0)
     except Exception:
         pass
+    return c2
 
 
 def _rot_col(txt):
@@ -597,7 +634,9 @@ def _ficha_principal(variacoes, saldo, codigos, por_id, quem, cod):
     # depois do «Onde está entrando», passava sem ninguém trocar — e a peça
     # entrava no tipo errado. Fica colado no número, alinhado à direita.
     _, c_or = st.columns([larg[0] + larg[1], larg[2] + larg[3]])
-    c_or.segmented_control("Esta compra é", ["Varejo", "Atacado"], default="Varejo", key="est_origem_entra",
+    # SEM NADA MARCADO (dono, 15/12): o «Varejo» que já vinha escolhido
+    # passava sem ninguém olhar. Sem escolher, a entrada não grava e avisa.
+    c_or.segmented_control("Esta compra é", ["Varejo", "Atacado"], key="est_origem_entra",
                            help="Cada uma tem o seu SKU e o seu custo. Na saída, o varejo sai primeiro.")
     # Logo abaixo da última variação (dono, 13/11), e o quadro dela abre ali
     # — com respiro: o botão encostava na foto da última linha.
@@ -767,6 +806,11 @@ def edicao_mudou(iniciais, digitados, tem_foto):
                            for k, v in iniciais.items())
 
 
+def sem_variacao(variacoes):
+    """O produto é UMA peça sem nome de variação? Pura."""
+    return len(variacoes) == 1 and not str(variacoes[0].get("variacao") or "").strip()
+
+
 def _ch_foto_ed(pf):
     return f"{pf}foto_{st.session_state.get(pf + 'k', 0)}"
 
@@ -822,10 +866,26 @@ def _editar_produto(variacoes, quem, sufixo="", aberto=False, fechar=False, sald
         e1.text_input("Código do fornecedor", key=pf + "forn")
         e2.text_input("Produto", key=pf + "nome")
         e3.text_input("Fornecedor", key=pf + "fornecedor", placeholder="nome do fornecedor")
-        # SKU e custo embaixo da linha do produto, como no cadastro.
-        _campos_sku(pf, {k: ini[k] for k in ("sku", "custo", "sku_at", "custo_at")})
+        # SKU e custo embaixo da linha do produto, como no cadastro. SEM
+        # variação, o estoque varejo/atacado vai NA LINHA DO SKU (dono, 15/12);
+        # com variação, cada uma tem a sua linha embaixo.
+        estoques = None
+        if painel and sem_variacao(variacoes):
+            v0 = variacoes[0]
+            try:
+                _so = E.saldos_por_origem(E.carregar()[1])
+            except Exception:
+                _so = {(pid, loc, E.VAREJO): q for (pid, loc), q in saldo.items()}
+            ss.setdefault(_ch_vq(pf, v0["id"]), int(_so.get((v0["id"], E.FISICO, E.VAREJO), 0)))
+            ss.setdefault(_ch_vqa(pf, v0["id"]), int(_so.get((v0["id"], E.FISICO, E.ATACADO), 0)))
+            estoques = {"sku": _ch_vq(pf, v0["id"]), "sku_at": _ch_vqa(pf, v0["id"])}
+        _campos_sku(pf, {k: ini[k] for k in ("sku", "custo", "sku_at", "custo_at")}, estoques=estoques)
         if painel:
-            st.file_uploader("Foto do produto (a que aparece na lista)", type=None, key=_ch_foto_ed(pf))
+            # SÓ O BOTÃO (dono, 15/12): sem a caixa grande de arrastar.
+            st.markdown(CSS_UPLOAD_COMPACTO.replace("{chave}", _ch_foto_ed(pf))
+                        + CSS_UPLOAD_COMPACTO.replace(".st-key-{chave}", f"[class*='st-key-{pf}vf_']"),
+                        unsafe_allow_html=True)
+            st.file_uploader("Trocar foto do produto (a que aparece na lista)", type=None, key=_ch_foto_ed(pf))
             if str(p0.get("foto_produto") or "").strip():
                 st.checkbox("🗑 Tirar a foto do produto (salvar sem ela)", key=_ch_rmcapa(pf))
             _variacoes_do_painel(variacoes, saldo, quem, pf)
@@ -1161,6 +1221,9 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
                     + (" já está cadastrada" if len(rep) == 1 else " já estão cadastradas")
                     + " neste produto. Se acabou de salvar, ela já entrou: confira a lista.", erro=True)
             return
+    if blocos and not (painel or entrada) and any(q for _n, q, _f in blocos) and not origem_escolhida():
+        _avisar("Nada foi gravado — " + FALTA_ORIGEM.split(":")[0] + ".", erro=True)
+        return
     if blocos:
         _base_t = {**p0, **(mud or {}).get(p0["id"], {})}
         trava = entrada_sem_preco([(_base_t, sum(q or 0 for _n, q, _f in blocos))],
@@ -1474,32 +1537,187 @@ def _ao_mudar_sku(chave_sku, chave_custo):
         ss[chave_custo] = custo
 
 
-def _campos_sku(prefixo, inicial=None, qtds=False):
+LADOS_SKU = ("Varejo", "Atacado")
+
+
+def css_lado_sku(prefixo, lado, qtd_chaves):
+    """O verde do lado ESCOLHIDO na consulta (dono, 15/12: «nada vem marcado;
+    a cor verde só acende quando a pessoa clica»): o botão escolhido e os
+    campos de SKU, custo e quantidade DAQUELE lado. Sem lado, um <style>
+    vazio — o elemento existe sempre, e o expander não muda de lugar. Pura."""
+    if lado not in LADOS_SKU:
+        return "<style></style>"
+    k = ("sku", "custo") if lado == "Varejo" else ("sku_at", "custo_at")
+    chaves = [prefixo + x for x in k] + [c for c in (qtd_chaves or {}).get(lado, ()) if c]
+    campos = ",".join(f".st-key-{c} [data-baseweb='input'],.st-key-{c} [data-baseweb='base-input']"
+                      for c in chaves)
+    seg = (f".st-key-{prefixo}cs_lado [data-testid='stBaseButton-segmented_controlActive'],"
+           f".st-key-{prefixo}cs_lado button[aria-checked='true']")
+    return (f"<style>{campos}{{border-color:#4CC38A!important;box-shadow:0 0 0 1px #4CC38A!important}}"
+            f"{seg}{{background:#1f5f3f!important;border-color:#4CC38A!important;color:#fff!important}}</style>")
+
+
+def _preencher_sku(prefixo, lado, sku, custo):
+    """Põe o SKU e o custo no lado escolhido. Callback (antes do desenho)."""
+    ss = st.session_state
+    k, kc = ("sku", "custo") if lado == "Varejo" else ("sku_at", "custo_at")
+    ss[prefixo + k] = sku
+    ss[prefixo + kc] = f"{float(custo):.2f}".replace(".", ",")
+
+
+def _skus_do_studio(agora=False):
+    """(linhas da aba estoque_skus, erro). Nunca levanta."""
+    try:
+        if agora:
+            try:
+                E.skus.clear()
+            except Exception:
+                pass
+        return E.skus(), ""
+    except Exception as e:
+        return [], str(e)[:140]
+
+
+def _consultar_sku(prefixo):
+    """🔎 Consultar: PELO CUSTO, por clique — nunca no desenho (Regra 8)."""
+    ss = st.session_state
+    lado = ss.get(prefixo + "cs_lado")
+    if lado not in LADOS_SKU:
+        ss[prefixo + "cs_resp"] = {"tipo": "erro", "msg": "Escolha Varejo ou Atacado antes de consultar."}
+        return
+    tab, err = _tabela_sku()
+    linhas, err2 = _skus_do_studio()
+    r = E.consulta_por_custo(tab or {}, linhas, ss.get(prefixo + "cs_custo"))
+    r["lado"] = lado
+    if r["tipo"] == "erro":
+        r["msg"] = "Digite o custo da unidade (ex.: 19,80)."
+    elif tab is None:
+        # Sem o Controle MS o código calculado pode já existir lá: criar às
+        # cegas daria dois produtos com o mesmo SKU.
+        r = {"tipo": "erro", "msg": f"Não consegui ler o Controle MS agora ({err or 'sem resposta'}): "
+                                    "consulte de novo em instantes."}
+    elif r["tipo"] == "achou":
+        _preencher_sku(prefixo, lado, r["sku"], r["custo"])
+    if err2 and r["tipo"] != "erro":
+        r["aviso"] = f"(a aba de SKUs do Studio não respondeu: {err2})"
+    ss[prefixo + "cs_resp"] = r
+
+
+def _criar_sku(prefixo, chave_nome):
+    """➕ Criar: grava na aba do Studio (nunca no Controle MS) e preenche."""
+    ss = st.session_state
+    r = dict(ss.get(prefixo + "cs_resp") or {})
+    nome = " ".join(str(ss.get(chave_nome) or "").split())
+    if not nome:
+        r["msg_nome"] = "Escreva o nome do produto antes de criar o SKU."
+        ss[prefixo + "cs_resp"] = r
+        return
+    lado = r.get("lado")
+    tab, err = _tabela_sku()
+    linhas, err2 = _skus_do_studio(agora=True)      # outro pode ter criado agora
+    if tab is None or err2:
+        ss[prefixo + "cs_resp"] = {"tipo": "erro", "msg": f"Não criei: a planilha não respondeu "
+                                                          f"({err or err2}). Tente de novo."}
+        return
+    r2 = E.consulta_por_custo(tab, linhas, r.get("custo"))
+    r2["lado"] = lado
+    if r2["tipo"] == "achou":
+        _preencher_sku(prefixo, lado, r2["sku"], r2["custo"])
+        ss[prefixo + "cs_resp"] = r2
+        return
+    try:
+        E.gravar_sku(E.linha_de_sku_nova(r2["novo"], nome, r2["custo"],
+                                         E.VAREJO if lado == "Varejo" else E.ATACADO,
+                                         ss.get("est_quem", ""), _quando()))
+    except Exception as e:
+        ss[prefixo + "cs_resp"] = {"tipo": "erro", "msg": f"Não criei — a planilha respondeu: {str(e)[:140]}"}
+        return
+    _preencher_sku(prefixo, lado, r2["novo"], r2["custo"])
+    ss[prefixo + "cs_resp"] = {"tipo": "criado", "sku": r2["novo"], "custo": r2["custo"], "lado": lado}
+
+
+def resposta_sku(r):
+    """(cor, texto, código do botão Criar ou "") da consulta. UMA resposta por vez. Pura."""
+    if not r:
+        return "", "", ""
+    t = r.get("tipo")
+    if t == "achou":
+        return "ok", f"✓ {r['sku']} já existe · {r.get('produto') or 'sem nome'} · preenchido", ""
+    if t == "criado":
+        return "ok", f"✓ {r['sku']} criado com {_rs(r['custo'])} · preenchido", ""
+    if t == "criar":
+        return "aviso", f"Não existe com {_rs(r['custo'])}", r["novo"]
+    if t == "pacote":
+        return "erro", f"{r['sku']} é de pacote ({r['pacote']} un)", r["novo"]
+    return "erro", r.get("msg", ""), ""
+
+
+def _consulta_sku(prefixo, chave_nome, qtd_chaves=None):
+    """🔎 CONSULTAR / CRIAR SKU (dono, 15/12). UM bloco, dentro de
+    `_campos_sku`: a Entrada, o editor do Estoque cadastrado e o do
+    Inventário usam o mesmo — nada de cópia por tela."""
+    ss = st.session_state
+    st.markdown(css_lado_sku(prefixo, ss.get(prefixo + "cs_lado"), qtd_chaves), unsafe_allow_html=True)
+    with st.expander("🔎 Consultar / criar SKU", expanded=False):
+        a, b, c, d = st.columns([1.3, 1, 0.9, 2.8], vertical_alignment="bottom")
+        a.segmented_control("Compra", LADOS_SKU, key=prefixo + "cs_lado", label_visibility="collapsed")
+        b.text_input("Custo da unidade", key=prefixo + "cs_custo", placeholder="19,80")
+        c.button("🔎 Consultar", key=prefixo + "cs_ir", on_click=_consultar_sku, args=(prefixo,),
+                 use_container_width=True)
+        r = ss.get(prefixo + "cs_resp")
+        cor, txt, novo = resposta_sku(r)
+        with d:
+            if txt:
+                {"ok": st.success, "aviso": st.warning, "erro": st.error}[cor](txt)
+            if novo:
+                st.button(f"➕ Criar {novo}", key=prefixo + "cs_criar", on_click=_criar_sku,
+                          args=(prefixo, chave_nome))
+            if r and r.get("msg_nome"):
+                st.error(r["msg_nome"])
+            if r and r.get("aviso"):
+                st.caption(r["aviso"])
+
+
+def _campos_sku(prefixo, inicial=None, qtds=False, chave_nome=None, estoques=None):
     """SKU varejo, custo varejo, SKU atacado e custo atacado, NUMA LINHA e
     FORA de `st.form`: dentro de um form nada acontece até salvar, e a busca
     na planilha tem de responder na hora. O mesmo bloco no cadastro e na
-    edição — a mesma capacidade nos dois irmãos. (sku, custo, sku_at, custo_at)."""
+    edição — a mesma capacidade nos dois irmãos. (sku, custo, sku_at, custo_at).
+
+    COMPACTO E SIMÉTRICO (dono, 15/12): VAREJO | ATACADO na MESMA linha,
+    separados por uma barra; cada lado SKU · Custo · Qtd (`qtds`, a Entrada
+    sem variação) ou Estoque (`estoques` = {"sku": chave, "sku_at": chave},
+    o Estoque cadastrado sem variação). Campo do tamanho da informação."""
     ss = st.session_state
     for k, v in (inicial or {}).items():
         ss.setdefault(prefixo + k, v)
     campos = (("SKU (varejo)", "sku", "Custo varejo (R$)", "custo"),
               ("SKU atacado", "sku_at", "Custo atacado (R$)", "custo_at"))
-    # Duas colunas iguais, uma linha para cada compra: simétrico ao resto do
-    # quadro (dono, 12/11).
-    # Três colunas iguais (dono, 23/11): SKU · custo · quantidade da mesma
-    # compra na mesma linha. `qtds` só no cadastro sem variações.
     qtd = {"sku": ("Qtd varejo", "est_cad_qv", "Peças desta entrada que vieram da compra de VAREJO."),
            "sku_at": ("Qtd atacado", "est_cad_qa", "Peças desta entrada que vieram da compra de ATACADO.")}
-    for rot, k, rot_c, kc in campos:
-        c1, c2, c3 = st.columns(3)
+    est = {"sku": ("Estoque varejo", "Peças de VAREJO no físico. Mude para corrigir: grava um ajuste."),
+           "sku_at": ("Estoque atacado", "Peças de ATACADO no físico. Mude para corrigir: grava um ajuste.")}
+    terceiro = {k: (qtd[k][1] if qtds else (estoques or {}).get(k, "")) for k in ("sku", "sku_at")}
+    _consulta_sku(prefixo, chave_nome or prefixo + "nome",
+                  {"Varejo": (terceiro["sku"],), "Atacado": (terceiro["sku_at"],)})
+    tem3 = bool(qtds or estoques)
+    larg = ([1.1, 1, 0.8, 0.12, 1.1, 1, 0.8] if tem3 else [1.1, 1, 0.12, 1.1, 1]) + [1.2]
+    cols = st.columns(larg, vertical_alignment="bottom")
+    n = 3 if tem3 else 2
+    cols[n].markdown('<div style="border-left:2px solid #555;height:58px;margin:0 auto;width:0"></div>',
+                     unsafe_allow_html=True)
+    for j, (rot, k, rot_c, kc) in enumerate(campos):
+        lado = cols[j * (n + 1):j * (n + 1) + n]
+        lado[0].text_input(rot, key=prefixo + k, placeholder="MS-3500" if k == "sku" else "MS-2800",
+                           on_change=_ao_mudar_sku, args=(prefixo + k, prefixo + kc),
+                           help="Digite e aperte Enter: o Studio busca o custo na aba "
+                                "PREÇO DE CUSTO do Controle MS.")
+        lado[1].text_input(rot_c, key=prefixo + kc, placeholder="R$")
         if qtds:
             rq, kq, hq = qtd[k]
-            c3.number_input(rq, min_value=0, step=1, value=None, key=kq, help=hq)
-        c1.text_input(rot, key=prefixo + k, placeholder="MS-3500" if k == "sku" else "MS-2800",
-                      on_change=_ao_mudar_sku, args=(prefixo + k, prefixo + kc),
-                      help="Digite e aperte Enter: o Studio busca o custo na aba "
-                           "PREÇO DE CUSTO do Controle MS.")
-        c2.text_input(rot_c, key=prefixo + kc, placeholder="se não estiver na planilha")
+            lado[2].number_input(rq, min_value=0, step=1, value=None, key=kq, help=hq)
+        elif estoques and estoques.get(k):
+            lado[2].number_input(est[k][0], step=1, key=estoques[k], help=est[k][1])
     vals = []
     for rot, k, rot_c, kc in campos:
         sku = ss.get(prefixo + k, "")
@@ -1757,7 +1975,8 @@ def _cadastro(quem):
             fornecedor = c3.text_input("Fornecedor", placeholder="nome do fornecedor", key="est_cad_fornecedor")
             # Com variações (dono, 13/11), cada uma tem a sua quantidade: a
             # coluna de quantidade fica vazia e as linhas das variações entram.
-            sku, custo, sku_at, custo_at = _campos_sku("est_cad_", qtds=not ss.get("est_cad_tv"))
+            sku, custo, sku_at, custo_at = _campos_sku("est_cad_", qtds=not ss.get("est_cad_tv"),
+                                                        chave_nome="est_cad_nome")
             tem_var = st.checkbox("Tem variações com este código", key="est_cad_tv",
                                   help="Marcado: uma linha por variação, cada uma com a sua "
                                        "quantidade e a sua foto. A foto ao lado é a do produto (capa).")
@@ -2050,13 +2269,24 @@ def _full_escolhido():
     return next((k for k, v in E.FULLS.items() if v == nome), "")
 
 
-def _qtd_saida():
-    """Quantas peças cada bipe tira (dono, 25/11: «campo quantidade para
-    não bipar diversas vezes»). Mínimo 1."""
-    try:
-        return max(int(st.session_state.get("est_sai_qtd") or 1), 1)
-    except (TypeError, ValueError):
-        return 1
+MARCA_CORRECAO = "correção:"
+
+
+def como_correcao(linhas, txt):
+    """As linhas do DESFEITO marcadas como CORREÇÃO (dono, 11/12: «Salvar
+    quantidade» desfaz e regrava, e não pode aparecer como excluído). A
+    marca vai no `obs`, depois do «desfaz <tipo>» de sempre. Pura."""
+    return [dict(m, obs=f'{m.get("obs") or ""} · {MARCA_CORRECAO} {txt}') for m in linhas]
+
+
+def correcao_de(linhas_desfeito):
+    """O texto da correção gravada nas linhas do DESFEITO, ou "" (foi
+    exclusão de verdade). Pura."""
+    for m in linhas_desfeito:
+        obs = str(m.get("obs") or "")
+        if MARCA_CORRECAO in obs:
+            return obs.split(MARCA_CORRECAO, 1)[1].strip()
+    return ""
 
 
 def multiplicar_itens(itens, n):
@@ -2083,14 +2313,12 @@ def _bipe_na_saida(cod):
         rotulo = (k.get("nome") if k else E.nome_completo(itens[0][0]))
         corr = ss.pop("est_corrigir", None)
         if corr:
-            desf = E.linhas_que_desfazem(corr, movs, quem, _quando())
+            desf = como_correcao(E.linhas_que_desfazem(corr, movs, quem, _quando()), "trocado pelo código certo")
             E.gravar_movimentos(desf)
-        n = _qtd_saida()
-        lote = _baixar(multiplicar_itens(itens, n), _destino(), quem,
-                       (f"{n}× " if n > 1 else "") + rotulo + (" (no lugar do bipe errado)" if corr else ""))
+        # CADA BIPE É 1 (dono, 11/12: a «Quantidade» de cima saiu). Mais peças:
+        # «Quantidade que saiu» + «Salvar quantidade», no cartão do bipe.
+        lote = _baixar(itens, _destino(), quem, rotulo + (" (no lugar do bipe errado)" if corr else ""))
         ss.pop("est_janela", None)
-        if lote:
-            ss["est_sai_qtd"] = 1          # o próximo bipe volta a ser de 1
         if lote and not k:
             _perguntar_kit(lote, itens[0][0]["id"], codigos)
     except Exception as e:
@@ -2105,13 +2333,12 @@ def _saiu_modelo(pid, quem):
         p = next(x for x in prods if x["id"] == pid)
         corr = ss.pop("est_corrigir", None)
         if corr:
-            E.gravar_movimentos(E.linhas_que_desfazem(corr, movs, quem, _quando()))
+            E.gravar_movimentos(como_correcao(E.linhas_que_desfazem(corr, movs, quem, _quando()),
+                                              "trocado pelo código certo"))
         ss.pop("est_kit_pergunta", None)
-        n = _qtd_saida()
-        lote = _baixar([(p, n)], _destino(), quem, (f"{n}× " if n > 1 else "") + E.nome_completo(p))
+        lote = _baixar([(p, 1)], _destino(), quem, E.nome_completo(p))
         ss.pop("est_janela", None)
         if lote:
-            ss["est_sai_qtd"] = 1
             _perguntar_kit(lote, pid, _c)
     except Exception as e:
         _avisar(f"Não gravei a saída — a planilha respondeu: {e}", True)
@@ -2152,7 +2379,8 @@ def _saiu_varios(ids, quem):
             return
         corr = ss.pop("est_corrigir", None)
         if corr:
-            E.gravar_movimentos(E.linhas_que_desfazem(corr, movs, quem, _quando()))
+            E.gravar_movimentos(como_correcao(E.linhas_que_desfazem(corr, movs, quem, _quando()),
+                                              "trocado pelo código certo"))
         ss.pop("est_kit_pergunta", None)
         rotulo = ", ".join(f"{n}× {E.nome_completo(p)}" for p, n in itens)
         lote = _baixar(itens, _destino(), quem, rotulo)
@@ -2183,7 +2411,8 @@ def _era_kit(codigo, quem):
         if not k or not itens:
             _avisar("Esse kit não existe mais — a unidade ficou como saiu.", True)
             return
-        E.gravar_movimentos(E.linhas_que_desfazem(perg["lote"], movs, quem, _quando()))
+        E.gravar_movimentos(como_correcao(E.linhas_que_desfazem(perg["lote"], movs, quem, _quando()),
+                                          "trocado pelo kit"))
         _baixar(itens, _destino(), quem, f'{k.get("nome")} (no lugar da unidade)')
     except Exception as e:
         _avisar(f"Não troquei pelo kit — a planilha respondeu: {e}", True)
@@ -2214,11 +2443,11 @@ def _corrigir(lote):
     _avisar("Bipe agora o código CERTO: o errado volta ao estoque e o certo sai no lugar.")
 
 
-def _mudar_qtd(lote, quem):
+def _mudar_qtd(lote, quem, campo=None):
     """Troca quantas vezes aquele bipe saiu: desfaz e grava de novo, vezes N."""
     ss = st.session_state
     try:
-        n = int(ss.get(f"est_mq_{lote}", 1) or 0)
+        n = int(ss.get(campo or f"est_mq_{lote}", 1) or 0)
         prods, movs, _c = E.carregar()
         por_id = {p["id"]: p for p in prods}
         linhas = [m for m in movs if str(m.get("lote")) == lote and m.get("local") == E.FISICO]
@@ -2227,7 +2456,9 @@ def _mudar_qtd(lote, quem):
         destino = linhas[0].get("tipo")
         full = next((m.get("local") for m in movs if str(m.get("lote")) == lote
                      and E.eh_full(m.get("local"))), None)
-        E.gravar_movimentos(E.linhas_que_desfazem(lote, movs, quem, _quando()))
+        _antes = sum(-E.inteiro(m["qtd"]) for m in linhas if m.get("tipo") != E.DESFEITO)
+        desf = E.linhas_que_desfazem(lote, movs, quem, _quando())
+        E.gravar_movimentos(como_correcao(desf, f"quantidade {_antes} → {_antes * n}") if n > 0 else desf)
         if n > 0:
             itens = [(por_id[m["produto_id"]], -E.inteiro(m["qtd"]) * n) for m in linhas
                      if m["produto_id"] in por_id]
@@ -2285,7 +2516,7 @@ def _janela(variacoes, saldo, codigos, por_id, quem):
             c1, c2 = st.columns([3, 2.4])
             c1.markdown(f'**{_esc(k.get("nome"))}**  \n{_esc(receita_txt(k, por_id))}')
             c2.markdown(E.svg_ean13(k["codigo"], modulo=2, altura=44), unsafe_allow_html=True)
-        st.caption("Um modelo só: «SAIU ESTE» (sai o que está em «Quantidade», lá em cima). "
+        st.caption("Um modelo só: «SAIU ESTE» (sai 1; mais peças, mude no cartão do bipe). "
                    "Vários modelos, ou várias peças de cada: digite a quantidade de cada um e «DAR SAÍDA».")
         st.button("Fechar", key="est_fecha_jan", on_click=_fechar_janela)
 
@@ -2317,7 +2548,8 @@ def resumo_do_lote(lt, por_id, saldo):
             "custo": (valor / q) if q and not kit else valor,
             "fica": None if kit else saldo.get((p.get("id"), E.FISICO), 0),
             "destino": (E.NOME_LOCAL.get(full, "Full") if full else "Venda"),
-            "hora": str(lt.get("quando") or "")[-5:], "desfeito": lt["desfeito"], "kit": kit}
+            "hora": str(lt.get("quando") or "")[-5:], "desfeito": lt["desfeito"], "kit": kit,
+            "quem": str(lt.get("quem") or "")}
 
 
 def _barras_html(ean):
@@ -2409,49 +2641,70 @@ def ficha_entrada_html(variacoes, saldo, codigo):
                               E.custo_de(p, E.VAREJO), E.foto_principal(p), ean)
 
 
-def linha_bipada_html(r):
-    """Uma linha da lista dos 5 anteriores. Pura."""
+def etiqueta_destino_html(destino):
+    """A etiqueta colorida do destino (dono, 11/12): 🛒 VENDA em azul,
+    🚚 FULL ML1 em laranja. Pura."""
+    venda = str(destino or "Venda") == "Venda"
+    cor, fundo = ("#7cb8ff", "#1f3a5a") if venda else ("#f0a050", "#4a3018")
+    txt = "🛒 VENDA" if venda else "🚚 " + str(destino).upper()
+    return (f'<span style="display:inline-block;padding:2px 8px;border-radius:999px;background:{fundo};'
+            f'color:{cor};font-size:11px;font-weight:800;letter-spacing:.04em">{_esc(txt)}</span>')
+
+
+def linha_bipada_html(r, extra=""):
+    """Uma linha do histórico de saída (dono, 11/12): foto, etiqueta do
+    destino, nome, «hh:mm · quem bipou» e a quantidade em vermelho. `extra`
+    troca a linha de baixo (a dos excluídos). Pura."""
     nome = f"<s>{_esc(r['nome'])}</s>" if r["desfeito"] else _esc(r["nome"])
-    sub = " · ".join(x for x in (r["hora"], r["ean"], f"SKU {r['sku']}" if r["sku"] else "",
-                                 "kit" if r["kit"] else "", "excluído" if r["desfeito"] else "") if x)
+    sub = extra or " · ".join(x for x in (r["hora"], r.get("quem", ""), "kit" if r["kit"] else "",
+                                          "excluído" if r["desfeito"] else "") if x)
     return (f'<div style="display:flex;align-items:center;gap:12px;padding:8px 0;'
-            f'opacity:{0.45 if r["desfeito"] else 1}">{foto_html(r["p"].get("foto_id"), 56)}'
-            f'<div style="flex:1"><div style="font-size:16px;font-weight:800">{nome}</div>'
+            f'opacity:{0.55 if r["desfeito"] else 1}">{foto_html(r["p"].get("foto_id"), 56)}'
+            f'<div style="flex:1;min-width:0">{etiqueta_destino_html(r["destino"])}'
+            f'<div style="font-size:16px;font-weight:800;margin-top:3px">{nome}</div>'
             f'<div style="font-size:12px;color:#9AA3AE;margin-top:2px">{_esc(sub)}</div></div>'
             f'<div style="font-size:20px;font-weight:800;color:#f08a84">−{r["q"]}</div></div>')
 
 
-def _alternar_edicao(lote):
+def _alternar_edicao(lote, chave=""):
+    """Abre o «editar» SÓ na cópia clicada: o mesmo bipe pode estar no Bipe
+    da vez e no histórico, e abrir os dois repetiria as chaves."""
     ss = st.session_state
-    ss["est_sai_ed"] = None if ss.get("est_sai_ed") == lote else lote
+    ss["est_sai_ed"] = None if ss.get("est_sai_ed") == (chave, lote) else (chave, lote)
 
 
-def _edicao_do_bipe(lote, quem):
-    """Os controles do «editar»: trocar pelo código certo, ou mudar a quantidade."""
-    st.button("🔁 Trocar pelo código certo", key=f"est_tr_{lote}", on_click=_corrigir,
+def _edicao_do_bipe(lote, quem, chave=""):
+    """Os controles do «editar»: trocar pelo código certo, ou mudar a quantidade.
+    `chave` separa as cópias: o mesmo bipe pode estar no «Bipe da vez» e no
+    histórico ao mesmo tempo (dono, 11/12)."""
+    st.button("🔁 Trocar pelo código certo", key=f"est_tr_{chave}_{lote}", on_click=_corrigir,
               args=(lote,), use_container_width=True)
     c1, c2 = st.columns([1, 1.3])
-    c1.number_input("vezes", min_value=0, step=1, value=1, key=f"est_mq_{lote}",
+    c1.number_input("vezes", min_value=0, step=1, value=1, key=f"est_mq_{lote}" if not chave
+                    else f"est_mq_{chave}_{lote}",
                     help="Quantas vezes este bipe saiu. 0 = exclui.")
-    c2.button("Salvar quantidade", key=f"est_sq_{lote}", on_click=_mudar_qtd,
-              args=(lote, quem), use_container_width=True)
+    c2.button("Salvar quantidade", key=f"est_sq_{chave}_{lote}", on_click=_mudar_qtd,
+              args=(lote, quem, f"est_mq_{chave}_{lote}" if chave else f"est_mq_{lote}"),
+              use_container_width=True)
 
 
 def _botoes_do_bipe(lote, quem, chave):
     """✎ editar e ✖ excluir, lado a lado."""
     b1, b2 = st.columns(2)
     b1.button("✎ editar", key=f"est_ed_b_{chave}_{lote}", on_click=_alternar_edicao,
-              args=(lote,), use_container_width=True)
+              args=(lote, chave), use_container_width=True)
     b2.button("✖ excluir", key=f"est_desf_s_{chave}_{lote}", on_click=_desfazer,
               args=(lote, quem), use_container_width=True)
     ss = st.session_state
-    if ss.get("est_sai_ed") == lote or ss.get("est_corrigir") == lote:
-        _edicao_do_bipe(lote, quem)
+    if ss.get("est_sai_ed") == (chave, lote) or (ss.get("est_corrigir") == lote and chave == "a"):
+        _edicao_do_bipe(lote, quem, chave)
 
 
 def _lotes_de_quem(movs, quem, n=6):
-    # SÓ OS BIPES DE QUEM ESTÁ NA TELA: com duas pessoas empacotando, uma
-    # não deve corrigir o bipe da outra sem perceber.
+    # O BIPE DA VEZ É SÓ DE QUEM ESTÁ NA TELA: com duas pessoas empacotando,
+    # o cartão grande mostra o último bipe de cada uma. O HISTÓRICO, ao lado,
+    # mostra TODOS, com ✎ editar e ✖ excluir para todos (dono, 11/12, opção
+    # B) — `historico_saida`.
     return E.ultimos_lotes([m for m in movs if m.get("quem") == quem or m.get("tipo") == E.DESFEITO],
                            (E.VENDA, E.ENVIO_FULL), n)
 
@@ -2503,13 +2756,17 @@ def _salvar_pecas(lote, quem):
         linhas = [m for m in movs if str(m.get("lote")) == lote and m.get("local") == E.FISICO]
         if not linhas or linhas[0]["produto_id"] not in por_id:
             return
-        if n == sum(-E.inteiro(m["qtd"]) for m in linhas if m.get("tipo") != E.DESFEITO):
+        _antes = sum(-E.inteiro(m["qtd"]) for m in linhas if m.get("tipo") != E.DESFEITO)
+        if n == _antes:
             _avisar("Nada mudou: a saída já é de " + str(n) + " peça(s).")
             return
         destino = linhas[0].get("tipo")
         full = next((m.get("local") for m in movs if str(m.get("lote")) == lote
                      and E.eh_full(m.get("local"))), None)
-        E.gravar_movimentos(E.linhas_que_desfazem(lote, movs, quem, _quando()))
+        # MUDAR A QUANTIDADE NÃO É EXCLUIR (dono, 11/12): o desfazer vai
+        # marcado como correção, e os Excluídos o mostram como tal.
+        desf = E.linhas_que_desfazem(lote, movs, quem, _quando())
+        E.gravar_movimentos(como_correcao(desf, f"quantidade {_antes} → {n}") if n > 0 else desf)
         ss.pop(f"est_mp_{lote}", None)
         if n > 0:
             p = por_id[linhas[0]["produto_id"]]
@@ -2520,18 +2777,71 @@ def _salvar_pecas(lote, quem):
         _avisar(f"Não gravei — a planilha respondeu: {e}", True)
 
 
-def _lateral_saida(lotes, atual, movs, por_id, saldo, quem):
-    st.markdown('<div style="font-size:12px;letter-spacing:.14em;font-weight:800;color:#9AA3AE">'
-                'ÚLTIMOS 5 BIPADOS</div>', unsafe_allow_html=True)
-    resto = [lt for lt in lotes if lt["lote"] != atual][:5]
-    if not resto:
-        st.caption("Nada saiu antes deste.")
-    for lt in resto:
-        r = resumo_do_lote(lt, por_id, saldo)
-        st.markdown(linha_bipada_html(r), unsafe_allow_html=True)
+HIST_DESTINOS = {"🛒 Venda": E.VENDA, "🚚 Full": E.ENVIO_FULL}
+HIST_PASSO, HIST_TETO = 5, 50
+
+
+def historico_saida(movs, tipo, n):
+    """O histórico de saída de TODOS os usuários (dono, 11/12): os `n`
+    últimos lotes VIVOS daquele destino, e quantos vivos existem. Pura."""
+    vivos = [lt for lt in E.ultimos_lotes(movs, tipo, None) if not lt["desfeito"]]
+    return vivos[:n], len(vivos)
+
+
+def excluidos_saida(movs, tipo):
+    """Os lotes daquele destino que foram desfeitos, do mais novo ao mais
+    velho, com QUEM excluiu e QUANDO, e o texto da correção quando não foi
+    exclusão («Salvar quantidade», troca de código, troca pelo kit). Pura.
+    [{lt, excluiu, quando, correcao}]"""
+    desf = {}
+    for m in movs:
+        if m.get("tipo") == E.DESFEITO and str(m.get("desfaz") or "").strip():
+            desf.setdefault(str(m["desfaz"]), []).append(m)
+    fora = []
+    for lt in E.ultimos_lotes(movs, tipo, None):
         if not lt["desfeito"]:
-            _botoes_do_bipe(lt["lote"], quem, "l")
-    sess = set(st.session_state.get("est_sessao", []))
+            continue
+        lin = desf.get(lt["lote"], [])
+        fora.append({"lt": lt, "excluiu": str(lin[0].get("quem") or "") if lin else "",
+                     "quando": str(lin[0].get("quando") or "")[-5:] if lin else "",
+                     "correcao": correcao_de(lin)})
+    return fora
+
+
+def texto_excluido(r, x):
+    """«bipou A 14:02 · excluiu B 14:05», ou «quantidade 1 → 4 por B 14:05». Pura."""
+    if x["correcao"]:
+        return f'{x["correcao"]} por {x["excluiu"]} {x["quando"]}'.strip()
+    return f'bipou {r.get("quem", "")} {r["hora"]} · excluiu {x["excluiu"]} {x["quando"]}'.strip()
+
+
+def _mostrar_mais():
+    ss = st.session_state
+    ss["est_hist_n"] = min(int(ss.get("est_hist_n") or HIST_PASSO) + HIST_PASSO, HIST_TETO)
+
+
+def _lateral_saida(movs, por_id, saldo, quem):
+    """O HISTÓRICO DE SAÍDA (dono, 11/12, layout aprovado): Venda ou Full, de
+    todos os usuários, com «Mostrar mais 5», as peças da sessão e, no pé, os
+    Excluídos numa caixa fechada."""
+    ss = st.session_state
+    dest = st.segmented_control("Histórico de saída", list(HIST_DESTINOS), default="🛒 Venda",
+                                key="est_hist_dest", label_visibility="collapsed") or "🛒 Venda"
+    tipo = HIST_DESTINOS[dest]
+    n = int(ss.get("est_hist_n") or HIST_PASSO)
+    lotes, total = historico_saida(movs, tipo, n)
+    st.markdown('<div style="font-size:12px;letter-spacing:.14em;font-weight:800;color:#9AA3AE">'
+                f'ÚLTIMAS {len(lotes)} · {"VENDA" if tipo == E.VENDA else "FULL"}</div>',
+                unsafe_allow_html=True)
+    if not lotes:
+        st.caption("Nenhuma saída " + ("de venda." if tipo == E.VENDA else "para o Full."))
+    for lt in lotes:
+        st.markdown(linha_bipada_html(resumo_do_lote(lt, por_id, saldo)), unsafe_allow_html=True)
+        _botoes_do_bipe(lt["lote"], quem, "l")
+    if total > len(lotes) and n < HIST_TETO:
+        st.button(f"⬇ Mostrar mais {HIST_PASSO}", key="est_hist_mais", on_click=_mostrar_mais,
+                  use_container_width=True)
+    sess = set(ss.get("est_sessao", []))
     desf = E.lotes_desfeitos(movs)
     das = [m for m in movs if str(m.get("lote")) in sess and str(m.get("lote")) not in desf
            and m.get("local") == E.FISICO]
@@ -2539,6 +2849,15 @@ def _lateral_saida(lotes, atual, movs, por_id, saldo, quem):
     custo = sum(-E.inteiro(m["qtd"]) * E.numero(m.get("custo_unit")) for m in das)
     st.markdown(f"**{pecas}** peça(s) nesta sessão · **R\\$ {custo:,.0f}** a custo"
                 .replace(",", "."))
+    exc = excluidos_saida(movs, tipo)
+    _n_exc = sum(1 for x in exc if not x["correcao"])
+    with st.expander(f"🗑 Excluídos ({_n_exc})" + (f" · {len(exc) - _n_exc} correção(ões)"
+                                                  if len(exc) > _n_exc else "")):
+        if not exc:
+            st.caption("Nada excluído " + ("na venda." if tipo == E.VENDA else "no Full."))
+        for x in exc[:HIST_TETO]:
+            r = resumo_do_lote(x["lt"], por_id, saldo)
+            st.markdown(linha_bipada_html(r, texto_excluido(r, x)), unsafe_allow_html=True)
 
 
 def rotulo_manual(p, q, obs=""):
@@ -2696,9 +3015,9 @@ def _busca_por_nome_saida(prods, saldo):
     o produto TEM código, mas a etiqueta não está na caixa. Escolher o produto
     é o mesmo que bipar o código dele — `_bipe_na_saida`, com a janela de
     modelos, o kit e o «Bipe da vez» com editar e excluir."""
-    modo = st.segmented_control("Buscar produto por", MODOS_BUSCA_SAIDA, default="Código",
-                                key="est_sai_modo") or "Código"
-    if modo != "Nome":
+    # O seletor «Buscar produto por» mora na linha do «Saída para» (dono,
+    # 11/12); aqui só o campo e os achados, logo abaixo da barra.
+    if (st.session_state.get("est_sai_modo") or "Código") != "Nome":
         return
     txt = st.text_input("Nome do produto", key="est_sai_nome", label_visibility="collapsed",
                         placeholder="🔎 nome, SKU ou código do fornecedor do produto sem etiqueta")
@@ -2717,9 +3036,25 @@ def _busca_por_nome_saida(prods, saldo):
                   use_container_width=True)
 
 
+# OS DOIS QUADROS COM A MESMA ALTURA (dono, 11/12: «simetria, sem espaço
+# vazio»). A altura é a do Bipe da vez: o histórico fica posto por cima da
+# coluna dele (absolute) e rola por dentro, então a linha cresce só com o
+# quadro da esquerda. Sem bipe nenhum, os dois têm um mínimo.
+CSS_SAIDA = ("<style>[data-testid='stHorizontalBlock']:has(.st-key-est_hist_caixa){align-items:stretch}"
+             "[data-testid='stColumn']:has(.st-key-est_hist_caixa){position:relative;min-height:420px}"
+             ".st-key-est_hist_caixa{position:absolute;inset:0;overflow-y:auto;padding:1rem;"
+             "border:1px solid rgba(128,128,128,.35);border-radius:.5rem}</style>")
+
+
 def _saida(quem):
     ss = st.session_state
-    st.segmented_control("Saída para", list(DESTINOS), default="🛒 Venda", key="est_dest")
+    # 1) AS VISTAS SOBEM PARA O TOPO (dono, 11/12, layout aprovado).
+    vista = st.segmented_control("Ver", VISTAS_SAIDA, default=VISTAS_SAIDA[0], key="est_sai_vista",
+                                 label_visibility="collapsed") or VISTAS_SAIDA[0]
+    # 2) «Saída para» e «Buscar produto por» na MESMA linha.
+    c_d, c_b = st.columns(2)
+    c_d.segmented_control("Saída para", list(DESTINOS), default="🛒 Venda", key="est_dest")
+    c_b.segmented_control("Buscar produto por", MODOS_BUSCA_SAIDA, default="Código", key="est_sai_modo")
     if _destino() == E.ENVIO_FULL:
         st.segmented_control("Para qual Full?", list(E.FULLS.values()), key="est_full_dest")
         if not _full_escolhido():
@@ -2735,22 +3070,15 @@ def _saida(quem):
     except Exception as e:
         st.error(f"Não consegui ler o estoque na planilha: {e}")
         return
-    _barra(saida=True)
-    # A QUANTIDADE ANTES DO BIPE (dono, 25/11): 5 peças iguais = digita 5 e
-    # bipa uma vez. Volta para 1 depois de cada bipe — o próximo não leva 5
-    # sem ninguém perceber.
-    ss.setdefault("est_sai_qtd", 1)
-    c_q, c_t = st.columns([1, 4], vertical_alignment="bottom")
-    c_q.number_input("Quantidade", min_value=1, step=1, key="est_sai_qtd",
-                     help="Quantas peças o PRÓXIMO bipe tira. Volta para 1 depois dele.")
-    if _qtd_saida() > 1:
-        c_t.markdown(f":orange[**o próximo bipe tira {_qtd_saida()} peças**] — depois volta para 1")
+    # 3) A barra, com a câmera pequena à direita. A «Quantidade» que ficava
+    # aqui saiu (dono, 11/12): cada bipe é 1, e mais peças se acertam em
+    # «Quantidade que saiu», no cartão do bipe. Só a Saída leva a câmera ao
+    # lado: Troca, Quebra, Kits e Contagem ficam como eram.
+    _barra(saida=True, camera_ao_lado=True)
     por_id = {p["id"]: p for p in prods}
     saldo = E.saldos(movs)
     lotes = _lotes_de_quem(movs, quem)
     _busca_por_nome_saida(prods, saldo)
-    vista = st.segmented_control("Ver", VISTAS_SAIDA, default=VISTAS_SAIDA[0], key="est_sai_vista",
-                                 label_visibility="collapsed") or VISTAS_SAIDA[0]
     # A janela de modelos e a pergunta do kit valem em qualquer vista: o
     # código escaneado na tela dos sem EAN também pode ter vários modelos.
     jan = ss.get("est_janela")
@@ -2767,18 +3095,23 @@ def _saida(quem):
             _janela(variacoes, saldo, codigos, por_id, quem)
         _saida_manual(prods, saldo, quem)
         return
-    principal, lateral = st.columns([1.15, 1])
-    atual = None
+    # 4) Os dois quadros, 1:1 e com a mesma altura.
+    principal, lateral = st.columns(2)
     with principal:
-        if variacoes:
-            _janela(variacoes, saldo, codigos, por_id, quem)
-        elif ss.get("est_kit_pergunta") and ss.get("est_kit_pergunta", {}).get("lote") not in E.lotes_desfeitos(movs):
-            _pergunta_kit(codigos, por_id, quem, movs)
-        atual = _bipe_atual(lotes, por_id, saldo, quem)
+        with st.container(border=True, key="est_bipe_caixa"):
+            if variacoes:
+                _janela(variacoes, saldo, codigos, por_id, quem)
+            elif ss.get("est_kit_pergunta") and ss.get("est_kit_pergunta", {}).get("lote") not in E.lotes_desfeitos(movs):
+                _pergunta_kit(codigos, por_id, quem, movs)
+            _bipe_atual(lotes, por_id, saldo, quem)
     with lateral:
-        with st.container(border=True):
-            _lateral_saida(lotes, atual, movs, por_id, saldo, quem)
-    st.caption("Cada bipe é 1 unidade e sai na hora. Código com mais de um modelo abre a "
+        # A borda vem do CSS: a do `border=True` fica num invólucro FORA do
+        # quadro posto por cima, e virava uma faixa solta no topo (navegador, 11/12).
+        with st.container(key="est_hist_caixa"):
+            st.markdown(CSS_SAIDA, unsafe_allow_html=True)
+            _lateral_saida(movs, por_id, saldo, quem)
+    st.caption("Cada bipe é 1 unidade e sai na hora; mais peças: mude «Quantidade que saiu» e salve. "
+               "Código com mais de um modelo abre a "
                "janela para escolher. Código de kit ou de quantidade tira todos os itens dele.")
     _saida_manual(prods, saldo, quem)
 
@@ -3842,8 +4175,9 @@ def _variacoes_do_painel(variacoes, saldo, quem, pf):
         saldo_o = {(pid, loc, E.VAREJO): q for (pid, loc), q in saldo.items()}
     h = st.columns([0.6, 2.4, 1.1, 1.1, 2.4, 0.5])
     h[1].caption("Nome")
-    h[2].caption("**Estoque VAREJO**")
-    h[3].caption("**Estoque ATACADO**")
+    if not sem_variacao(variacoes):
+        h[2].caption("**Estoque VAREJO**")
+        h[3].caption("**Estoque ATACADO**")
     h[4].caption("Foto")
     for v in variacoes:
         c0, c1, c2, c2a, c3, c4 = st.columns([0.6, 2.4, 1.1, 1.1, 2.4, 0.5], vertical_alignment="center")
@@ -3858,10 +4192,11 @@ def _variacoes_do_painel(variacoes, saldo, quem, pf):
         ss.setdefault(_ch_vqa(pf, v["id"]), int(saldo_o.get((v["id"], E.FISICO, E.ATACADO), 0)))
         _full = sum(q for (pid, loc), q in saldo.items() if pid == v["id"] and E.eh_full(loc))
         _fx = f" No Full: {_full}." if _full else ""
-        c2.number_input("Estoque varejo", step=1, key=_ch_vq(pf, v["id"]), label_visibility="collapsed",
-                        help="Peças de VAREJO no físico. Mude para corrigir: grava um ajuste." + _fx)
-        c2a.number_input("Estoque atacado", step=1, key=_ch_vqa(pf, v["id"]), label_visibility="collapsed",
-                         help="Peças de ATACADO no físico. Mude para corrigir: grava um ajuste." + _fx)
+        if not sem_variacao(variacoes):      # sem variação, eles estão na linha do SKU
+            c2.number_input("Estoque varejo", step=1, key=_ch_vq(pf, v["id"]), label_visibility="collapsed",
+                            help="Peças de VAREJO no físico. Mude para corrigir: grava um ajuste." + _fx)
+            c2a.number_input("Estoque atacado", step=1, key=_ch_vqa(pf, v["id"]), label_visibility="collapsed",
+                             help="Peças de ATACADO no físico. Mude para corrigir: grava um ajuste." + _fx)
         c3.file_uploader("Foto da variação", type=None, key=_ch_vf(pf, v["id"]),
                          label_visibility="collapsed")
         if str(v.get("foto_id") or "").strip():
@@ -3993,6 +4328,38 @@ def _painel_resumo(quem):
                    "mercadoria dá entrada.")
 
 
+def nome_do_excel(agora):
+    """estoque_studio_AAAA-MM-DD_HHMM.xlsx (dono, 15/12). Pura."""
+    return f"estoque_studio_{agora:%Y-%m-%d_%H%M}.xlsx"
+
+
+def _gerar_excel():
+    """Gera o .xlsx SÓ NO CLIQUE (Regra 8): no desenho da tela ele rodaria a
+    cada tecla da busca. O saldo é o da tela (E.carregar, o mesmo cache)."""
+    import placar_core as _pc
+    ss = st.session_state
+    try:
+        prods, movs, _c = E.carregar()
+        agora = _pc.agora_br()
+        linhas = E.linhas_do_excel(prods, movs, agora.date())
+        ss["est_xlsx"] = (nome_do_excel(agora), E.xlsx_do_estoque(linhas), len(linhas))
+    except Exception as e:
+        ss.pop("est_xlsx", None)
+        _avisar(f"Não gerei a planilha — {e}", True)
+
+
+def _baixar_estoque():
+    """⬇ Baixar estoque (Excel), no topo do Estoque cadastrado, discreto."""
+    pronto = st.session_state.get("est_xlsx")
+    _, a, b = st.columns([4, 1.6, 2.2], vertical_alignment="center")
+    a.button("⬇ Baixar estoque (Excel)", key="est_xlsx_gerar", on_click=_gerar_excel,
+             use_container_width=True, help="Uma linha por produto/variação, com estoque zero inclusive.")
+    if pronto:
+        b.download_button(f"💾 {pronto[0]} ({pronto[2]} linhas)", data=pronto[1], file_name=pronto[0],
+                          mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                          key="est_xlsx_baixar", use_container_width=True)
+
+
 def _painel(quem):
     import gdrive
     import pandas as pd
@@ -4008,6 +4375,7 @@ def _painel(quem):
         st.error(f"Não consegui ler o estoque na planilha: {e}")
         return
     pn = E.painel(prods, movs, _pc.agora_br().date())
+    _baixar_estoque()
     _alerta_sem_sku(prods)
     pendentes = E.sem_preco_no_estoque(prods, movs)
     _alerta_sem_preco(pendentes)
@@ -4143,7 +4511,7 @@ def _bipe_na_contagem(cod):
     var = E.do_codigo(prods, cod)
     if not var:
         if E.codigo_gerado(codigos, cod):
-            _avisar("Esse é um código de kit/quantidade: na contagem, bipe cada PRODUTO.", True)
+            _avisar("Esse é um código de kit/quantidade: no inventário, bipe cada PRODUTO.", True)
         else:
             ss["est_desconhecido"] = cod
         return
@@ -4153,43 +4521,87 @@ def _bipe_na_contagem(cod):
     _contar(var[0]["id"])
 
 
+def lado_do_bipe(p):
+    """Para onde vai o bipe do inventário: o produto SÓ de atacado conta no
+    atacado; o resto, no varejo (o de sempre). Pura."""
+    return E.ATACADO if E.so_atacado(p) else E.VAREJO
+
+
 def _contar(pid):
+    """O bipe soma 1 no lado do produto. O OUTRO lado nasce com o que o
+    sistema tem dele: sem ninguém mexer, ele não muda (o atacado que ninguém
+    contou não pode virar zero)."""
     ss = st.session_state
     ss.pop("est_ct_escolha", None)
     atual = ss.get("est_ct")
     if atual and atual["pid"] == pid:
+        if atual.get("lado") == E.ATACADO:
+            ss["est_ct_qa"] = int(ss.get("est_ct_qa", 0) or 0) + 1
+            return
         ss["est_ct_q"] = int(ss.get("est_ct_q", 0) or 0) + 1
         return
     if atual:
         _gravar_contado()
-    ss["est_ct"] = {"pid": pid}
-    ss["est_ct_q"] = 1
+    try:
+        prods, movs, _c = E.carregar()
+    except Exception as e:
+        _avisar(f"Não consegui ler o estoque: {e}", True)
+        return
+    p = next((x for x in prods if x["id"] == pid), {"id": pid})
+    so = E.saldos_por_origem(movs)
+    lado = lado_do_bipe(p)
+    ss["est_ct"] = {"pid": pid, "lado": lado}
+    ss["est_ct_q"] = 1 if lado == E.VAREJO else int(so.get((pid, E.FISICO, E.VAREJO), 0))
+    ss["est_ct_qa"] = 1 if lado == E.ATACADO else int(so.get((pid, E.FISICO, E.ATACADO), 0))
+
+
+def contado_invalido(qv, qa, sis_v, sis_a):
+    """A frase que barra o CONFIRMAR, ou "". Pura.
+
+    Contagem negativa não existe. Mas o lado que ninguém mexeu chega com o
+    saldo do sistema, e ele PODE ser negativo (vendeu sem peça): esse passa,
+    e fica como está — só o negativo que alguém DIGITOU é barrado."""
+    for nome, q, sis in (("varejo", qv, sis_v), ("atacado", qa, sis_a)):
+        if q is not None and int(q) < 0 and int(q) != int(sis):
+            return f"Contado {nome} não pode ser negativo ({int(q)}): nada foi gravado."
+    return ""
 
 
 def _gravar_contado():
-    """Grava o produto que estava sendo contado. Callback."""
+    """CONFIRMAR E PRÓXIMO (dono, 15/12): o confirmado VIRA o físico de varejo
+    e de atacado do produto, NA HORA — o mesmo ajuste do Estoque cadastrado,
+    com quem e quando. E fica o registro do que foi contado, onde, para o
+    aviso de «já inventariado em outro lugar». Callback."""
     ss = st.session_state
     atual = ss.get("est_ct")
-    q = int(ss.get("est_ct_q", 0) or 0)
-    cid = ss.get("est_ct_id")
-    if not atual or not cid:
+    if not atual:
         return
+    qv, qa = ss.get("est_ct_q"), ss.get("est_ct_qa")
     try:
-        if q > 0:
-            E.gravar_contado(cid, atual["pid"], q, str(ss.get("est_ct_onde") or "").strip(),
-                             ss.get("est_quem", ""), _quando())
-        ss.pop("est_ct", None)
-        ss.pop("est_ct_q", None)
+        prods, movs, _c = E.carregar_agora()      # o saldo de AGORA: a diferença é contra ele
+        p = next((x for x in prods if x["id"] == atual["pid"]), None)
+        if p is None:
+            _avisar("Não achei o produto no estoque — bipe de novo.", True)
+            return
+        onde = " ".join(str(ss.get("est_ct_onde") or "").split())
+        quem, quando = ss.get("est_quem", ""), _quando()
+        so = E.saldos_por_origem(movs)
+        erro = contado_invalido(qv, qa, so.get((p["id"], E.FISICO, E.VAREJO), 0),
+                                so.get((p["id"], E.FISICO, E.ATACADO), 0))
+        if erro:
+            _avisar(erro, True)
+            return
+        linhas = E.linhas_de_inventario(p, qv, qa, so, quem, quando, onde)
+        E.gravar_movimentos(linhas)
+        E.gravar_contado(E.INVENTARIO, p["id"], int(qv or 0) + int(qa or 0), onde, quem, quando)
+        antes = (int(so.get((p["id"], E.FISICO, E.VAREJO), 0)), int(so.get((p["id"], E.FISICO, E.ATACADO), 0)))
+        _avisar(f"✓ Inventário de «{E.nome_completo(p)}»: varejo {antes[0]} → {int(qv or 0)} · "
+                f"atacado {antes[1]} → {int(qa or 0)}"
+                + ("" if linhas else " (bateu, nada a ajustar)") + f" · por {quem or '—'}.")
+        for k in ("est_ct", "est_ct_q", "est_ct_qa"):
+            ss.pop(k, None)
     except Exception as e:
-        _avisar(f"Não gravei a contagem — a planilha respondeu: {e}", True)
-
-
-def _abrir_contagem(quem):
-    try:
-        E.abrir_contagem(quem, _quando())
-        _avisar("✓ Contagem aberta. Cada pessoa escolhe onde vai contar e começa a bipar.")
-    except Exception as e:
-        _avisar(f"Não abri — a planilha respondeu: {e}", True)
+        _avisar(f"Não gravei o inventário — a planilha respondeu: {e}", True)
 
 
 def _ajustar(cid, quem):
@@ -4199,13 +4611,20 @@ def _ajustar(cid, quem):
         fech = E.fechamento(prods, movs, contados, cid)
         E.gravar_movimentos(E.linhas_de_ajuste(fech, quem, _quando(), cid, movs=movs))
         E.fechar_contagem(cid, quem, _quando())
-        _avisar(f"✓ Contagem fechada: {fech['diferenca']} produto(s) ajustado(s), "
+        _avisar(f"✓ Contagem antiga fechada: {fech['diferenca']} produto(s) ajustado(s), "
                 f"{fech['bateu']} bateram.")
     except Exception as e:
         _avisar(f"Não fechei — a planilha respondeu: {e}", True)
 
 
 def _contagem(quem):
+    """O INVENTÁRIO (dono, 15/12). Não abre nem fecha nada: cada produto
+    confirmado já corrige o estoque.
+
+    A CONTAGEM ANTIGA QUE FICOU ABERTA: o que foi contado nela ainda não
+    mexeu no estoque. Ela some da frente, mas o gestor a fecha por aqui, do
+    jeito de antes — o histórico não se perde e nada é aplicado duas vezes (o
+    Inventário grava com a contagem `INVENTARIO`, que o fechamento não lê)."""
     import auth
     ss = st.session_state
     aviso = ss.pop("est_aviso", None)
@@ -4218,30 +4637,55 @@ def _contagem(quem):
     except Exception as e:
         st.error(f"Não consegui ler o estoque na planilha: {e}")
         return
-    gestor = auth.eh_gestor(quem)
-    aberta = E.contagem_aberta(contagens)
-    if not aberta:
-        st.info("Nenhuma contagem aberta.")
-        if gestor:
-            st.button("ABRIR CONTAGEM", type="primary", key="est_ct_abrir",
-                      on_click=_abrir_contagem, args=(quem,))
-        else:
-            st.caption("Quem abre a contagem é o gestor.")
-        return
-    cid = aberta["id"]
-    ss["est_ct_id"] = cid
     por_id = {p["id"]: p for p in prods}
-    st.caption(f'Contagem de {str(aberta.get("aberta_em"))[:10]} · aberta por {aberta.get("aberta_por")}')
-    abas = ["Contar"] + (["Fechar (gestor)"] if gestor else [])
-    aba = st.segmented_control("Contagem", abas, default="Contar", key="est_ct_aba",
-                               label_visibility="collapsed") or "Contar"
-    if aba == "Contar":
-        _tela_contar(por_id, contados, cid, prods)
-    else:
-        _tela_fechar(prods, movs, contados, cid, quem)
+    _tela_contar(por_id, contados, prods, movs, quem)
+    aberta = E.contagem_aberta(contagens)
+    if aberta and auth.eh_gestor(quem):
+        with st.expander(f'📋 Contagem antiga aberta em {str(aberta.get("aberta_em"))[:10]} '
+                         f'por {aberta.get("aberta_por")} — fechar (gestor)'):
+            st.caption("O que foi contado nela ainda NÃO mexeu no estoque. Feche para aplicar, "
+                       "como antes; o Inventário de agora já corrige na hora e não entra aqui.")
+            _tela_fechar(prods, movs, contados, aberta["id"], quem)
 
 
-def _tela_contar(por_id, contados, cid, prods):
+def inventario_html(p, so):
+    """O produto bipado no Inventário (layout de 15/12): a foto grande e
+    quadrada na altura do quadro, e à direita nome, códigos e os quadrinhos
+    de varejo e atacado. Pura. Sem linha em branco (markdown do Streamlit)."""
+    import gdrive
+    fid = E.foto_principal(p)
+    url = gdrive.url_thumbnail(fid, 600) if fid else None
+    foto = (f'<img src="{_esc(url)}" style="width:230px;height:230px;object-fit:cover;border-radius:14px;'
+            'flex:none">' if url else
+            '<div style="width:230px;height:230px;border-radius:14px;background:#444;flex:none;display:flex;'
+            'align-items:center;justify-content:center;color:#9AA3AE;font-size:13px">Sem foto</div>')
+    pid = str(p.get("id"))
+
+    def _qd(rot, val):
+        return (f'<div style="flex:1;min-width:90px;padding:6px 10px;border-radius:10px;background:#263b30">'
+                f'<div style="font-size:11px;color:#9AA3AE">{rot}</div>'
+                f'<div style="font-weight:700">{_esc(val)}</div></div>')
+
+    def _linha(nome, sku, custo, origem):
+        return ('<div style="display:flex;gap:6px;margin-top:6px">'
+                + _qd(f"SKU {nome}", E.normalizar_sku(sku) or "—")
+                + _qd(f"Custo {nome}", _rs(E.numero(custo)) if E.numero(custo) > 0 else "—")
+                + _qd(f"No sistema {nome}", int(so.get((pid, E.FISICO, origem), 0)))
+                + '</div>')
+    custo_v = "" if E.so_atacado(p) else p.get("custo")
+    return ('<div style="display:flex;gap:16px;padding:12px;border-radius:16px;background:#1f3a2c;'
+            'color:#E8EAED;margin:8px 0;align-items:stretch">' + foto
+            + '<div style="flex:1;min-width:0;overflow-wrap:anywhere">'
+            f'<div style="font-size:22px;font-weight:800">{_esc(E.nome_completo(p))}</div>'
+            f'<div style="font-size:13px;color:#9AA3AE;margin-top:4px">Código de barras '
+            f'{_esc(E.limpar_codigo(p.get("ean")) or "—")} · Cód. fornecedor '
+            f'{_esc(p.get("codigo_fornecedor") or "—")}</div>'
+            + _linha("varejo", p.get("sku"), custo_v, E.VAREJO)
+            + _linha("atacado", p.get("sku_atacado"), p.get("custo_atacado"), E.ATACADO)
+            + '</div></div>')
+
+
+def _tela_contar(por_id, contados, prods, movs, quem=""):
     ss = st.session_state
     st.text_input("Onde você vai contar", key="est_ct_onde", placeholder="Prateleira B")
     _barra(saida=True)
@@ -4255,21 +4699,46 @@ def _tela_contar(por_id, contados, cid, prods):
     atual = ss.get("est_ct")
     if atual and atual["pid"] in por_id:
         p = por_id[atual["pid"]]
-        st.markdown(f'<div style="display:flex;gap:10px;align-items:center;padding:10px;border-radius:12px;'
-                    f'background:#1f3a2c;margin:8px 0">{foto_html(p.get("foto_id"), 56)}<div>'
-                    f'<b>{_esc(E.nome_completo(p))}</b><div style="font-size:12px;color:#9AA3AE">'
-                    f'{_esc(p.get("codigo_fornecedor") or p.get("ean"))} · bipe lido ✓</div></div></div>',
-                    unsafe_allow_html=True)
-        st.number_input("Quantidade (cada bipe soma 1 · ou digite o da caixa)", min_value=0, step=1,
-                        key="est_ct_q")
-        st.button("CONFIRMAR E PRÓXIMO", type="primary", key="est_ct_ok", on_click=_gravar_contado,
-                  use_container_width=True)
+        so = E.saldos_por_origem(movs)
+        st.markdown(inventario_html(p, so), unsafe_allow_html=True)
+        # O RISCO (dono, 15/12): contar só uma prateleira e apagar a outra.
+        # Avisa, NÃO bloqueia.
+        outros = E.inventariado_hoje_em_outro_lugar(contados, p["id"], ss.get("est_ct_onde"),
+                                                    _quando()[:10])
+        if outros:
+            st.warning("⚠️ Já inventariado hoje em outro lugar — "
+                       + "; ".join(f'na {o["onde"] or "sem lugar"}: {o["qtd"]} (por {o["quem"]})' for o in outros)
+                       + ". Confirmar aqui põe o físico no que você contar AQUI: some os lugares antes.")
+        sv = int(so.get((p["id"], E.FISICO, E.VAREJO), 0))
+        sa = int(so.get((p["id"], E.FISICO, E.ATACADO), 0))
+        # ENTER CONFIRMA (dono, 15/12): dentro de um form, o Enter num número envia.
+        with st.form("est_ct_form", border=False):
+            c1, c2, c3, c4 = st.columns([1.2, 1.2, 0.9, 1.6], vertical_alignment="bottom")
+            # SEM min_value (Subida, 15/12: «The value -2 is less than the
+            # min_value 0» derrubou o Inventário). O lado não contado nasce
+            # com o saldo do sistema, que pode ser NEGATIVO (venda sem peça);
+            # quem barra o negativo DIGITADO é o `_gravar_contado`.
+            c1.number_input(f"Contado varejo · no sistema {sv}", step=1, key="est_ct_q")
+            c2.number_input(f"Contado atacado · no sistema {sa}", step=1, key="est_ct_qa")
+            dif = int(ss.get("est_ct_q") or 0) + int(ss.get("est_ct_qa") or 0) - sv - sa
+            c3.markdown(f'<div style="padding-bottom:8px">Diferença<br><b style="font-size:18px;color:'
+                        f'{"#4CC38A" if not dif else "#E5534B"}">{dif:+d}</b></div>', unsafe_allow_html=True)
+            c4.form_submit_button("CONFIRMAR E PRÓXIMO", type="primary", on_click=_gravar_contado,
+                                  use_container_width=True)
+        # O MESMO EDITOR DO ESTOQUE CADASTRADO (dono, 15/12): foto, código,
+        # SKU, custo, estoque e variação nova. Sufixo próprio nas chaves.
+        variacoes = [v for v in E.ativos(prods)
+                     if E.limpar_codigo(v.get("ean")) == E.limpar_codigo(p.get("ean"))] or [p]
+        if st.toggle("✎ Editar este produto", key="est_ct_editar"):
+            _editar_produto(variacoes, quem, sufixo="_inv", saldo=E.saldos(movs))
     elif not var:
-        st.caption("Bipe o produto. Cada bipe do mesmo produto soma 1; bipou outro, o anterior é gravado.")
-    st.markdown("**Quem está contando agora**")
-    qc = E.quem_contou(contados, cid)
+        st.caption("Bipe o produto. Cada bipe do mesmo produto soma 1; bipou outro, o anterior é "
+                   "confirmado e o estoque é corrigido na hora.")
+    st.markdown("**Quem está inventariando hoje**")
+    qc = E.quem_contou([c for c in contados if str(c.get("quando") or "").startswith(_quando()[:10])],
+                       E.INVENTARIO)
     if not qc:
-        st.caption("Ninguém contou nada ainda.")
+        st.caption("Ninguém inventariou nada hoje ainda.")
     for (q, onde), n in sorted(qc.items(), key=lambda kv: -kv[1]):
         st.markdown(f"{_esc(q)} · {_esc(onde or 'sem lugar')} · **{n} peças**")
 
@@ -4301,6 +4770,49 @@ def _tela_fechar(prods, movs, contados, cid, quem):
     st.button("AJUSTAR O ESTOQUE PELA CONTAGEM E FECHAR", type="primary", key="est_ct_fechar",
               on_click=_ajustar, args=(cid, quem), use_container_width=True)
     st.caption("O ajuste fica no histórico de cada produto como «contagem», com quem fechou.")
+
+
+# ── 🏷️ SKU (dono, 15/12) ────────────────────────────────────────────────────
+
+COLUNAS_SKU = ("SKU", "Produto", "Quantidade", "Preço de custo da planilha", "Preço de custo varejo",
+               "Preço de custo atacado", "Criado por", "Criado em")
+
+
+def filtrar_skus(linhas, busca=""):
+    """As linhas da aba `estoque_skus` que batem com a busca, da mais nova
+    para a mais velha. A busca é TEXTO, nunca padrão (Regra 13: «Porta 2
+    Relógio + Jóias»); sem acento, sem caixa, sem espaço duplo. Pura."""
+    b = E._sem_acento_ord(" ".join(str(busca or "").split()))
+    fora = []
+    for r in reversed(list(linhas or [])):
+        alvo = E._sem_acento_ord(" ".join(f'{r.get("sku", "")} {r.get("produto", "")}'.split()))
+        if not b or b in alvo:
+            fora.append(dict(zip(COLUNAS_SKU, (E.normalizar_sku(r.get("sku")), r.get("produto", ""),
+                                               r.get("qtd", ""), r.get("custo_planilha", ""),
+                                               r.get("custo_varejo", ""), r.get("custo_atacado", ""),
+                                               r.get("criado_por", ""), r.get("criado_em", "")))))
+    return fora
+
+
+def _aba_sku(quem):
+    """Os SKUs que o Studio criou (a aba `estoque_skus` da planilha do
+    Studio — o Controle MS NÃO é tocado). Criar é no «🔎 Consultar / criar
+    SKU» de cada cadastro: um bloco só."""
+    import pandas as pd
+    st.caption("Os SKUs criados pelo Studio. Para criar: «🔎 Consultar / criar SKU», acima dos campos de "
+               "SKU na Entrada, no Estoque cadastrado e no Inventário.")
+    linhas, err = _skus_do_studio()
+    if err:
+        st.error(f"Não consegui ler a aba de SKUs: {err}")
+        return
+    busca = st.text_input("Buscar SKU", key="est_sku_busca", placeholder="🔎 SKU ou nome do produto",
+                          label_visibility="collapsed")
+    achados = filtrar_skus(linhas, busca)
+    if not achados:
+        st.info("Nenhum SKU encontrado." if busca else "Nenhum SKU criado pelo Studio ainda.")
+        return
+    st.dataframe(pd.DataFrame(achados, columns=list(COLUNAS_SKU)), hide_index=True, use_container_width=True)
+    st.caption(f"{len(achados)} SKU(s)" + (f" com «{busca.strip()}»" if busca else ""))
 
 
 # ── a página ─────────────────────────────────────────────────────────────────
@@ -4366,8 +4878,11 @@ def pagina(usuario_logado=None):
     if modo == MODO_CADASTRADO:  # «Estoque cadastrado», antes «Painel» (dono, 17/11)
         _painel(quem)
         return
-    if modo == "📱 Contagem":
+    if modo == MODO_INVENTARIO:
         _contagem(quem)
+        return
+    if modo == MODO_SKU:
+        _aba_sku(quem)
         return
     if modo == MODO_PAINEL:
         _painel_resumo(quem)
@@ -4629,7 +5144,9 @@ if __name__ == "__main__":
        "_CAMERA" in _insp.getsource(_barra)
        and all("_barra(" in _insp.getsource(f) for f in (_entrada, _saida, _baixas, _kits, _tela_contar)))
     ok("modos: as partes aprovadas e prontas, a Troca entre a Saída e a Quebra (25/11)",
-       len(MODOS) == 8 and EM_CONSTRUCAO == {}
+       len(MODOS) == 9 and EM_CONSTRUCAO == {}
+       and MODOS.index(MODO_SKU) == MODOS.index(MODO_PAINEL) - 1 == MODOS.index(MODO_INVENTARIO) + 1
+       and not any("Contagem" in m for m in MODOS)
        and MODOS.index(MODO_TROCA) == MODOS.index("⬆ Saída") + 1 == MODOS.index(MODO_BAIXA) - 1
        and "MODOS[" not in _insp.getsource(pagina).replace("MODOS[0]", ""))
     # O PAINEL À PARTE (dono, 17/11): quadros, tempo parado e lista do Renan
@@ -4990,8 +5507,8 @@ if __name__ == "__main__":
        and "_alerta_sem_preco(pendentes)" in _insp.getsource(_painel))
     _lin_f = [{"produto": v} for v in _pat_t]
     _pend_f = E.sem_preco_no_estoque(_pat_t, E.linhas_de_entrada([(_pat_t[1], 3)], "l", "x", origem=E.VAREJO))
-    # QUANTIDADE NA SAÍDA (dono, 25/11), pela cadeia: produto e entrada de
-    # verdade; digita 5 e bipa uma vez — saem 5, e o campo volta para 1.
+    # CADA BIPE É 1 (dono, 11/12: a «Quantidade» de cima saiu), pela cadeia:
+    # mesmo com o campo antigo na sessão, dois bipes tiram 2.
     _sq_p = E.linhas_de_produto("2000000001456", "P07P1", "Carimbeiras (P) + Tinta?", 3.9, [("", "")], "l", "x",
                                 sku="MS-390")
     _sq_db = {"m": E.linhas_de_entrada([(_sq_p[0], 120)], "l", "x")}
@@ -5003,15 +5520,15 @@ if __name__ == "__main__":
         globals()["_avisar"] = lambda msg, erro=False: _sq_av.append((msg, erro))
         st.session_state = {"est_sai_qtd": 5, "est_dest": "🛒 Venda", "est_quem": "leo"}
         _bipe_na_saida("2000000001456")
-        _q_depois = st.session_state.get("est_sai_qtd")
         _bipe_na_saida("2000000001456")
     finally:
         E.carregar, E.gravar_movimentos = _o_sq[:2]
         globals()["_avisar"] = _o_sq[2]
         st.session_state = _o_sq[3]
-    ok("saída: «Quantidade» 5 e um bipe tiram 5; o campo volta para 1 e o bipe seguinte tira 1",
-       E.saldos(_sq_db["m"]).get((_sq_p[0]["id"], E.FISICO)) == 114 and _q_depois == 1
-       and _sq_av and "5× Carimbeiras" in _sq_av[0][0] and not _sq_av[0][1]
+    ok("saída: sem a «Quantidade» de cima, cada bipe tira 1 (dois bipes = 2) e o campo não existe mais",
+       E.saldos(_sq_db["m"]).get((_sq_p[0]["id"], E.FISICO)) == 118
+       and _sq_av and "Carimbeiras" in _sq_av[0][0] and "5×" not in _sq_av[0][0] and not _sq_av[0][1]
+       and "est_sai_qtd" not in _insp.getsource(_saida) and "est_sai_qtd" not in _insp.getsource(_bipe_na_saida)
        and multiplicar_itens([(_sq_p[0], 2)], 3) == [(_sq_p[0], 6)])
     # VÁRIOS MODELOS DE UMA VEZ NA JANELA (dono, 26/11), pela cadeia: o
     # xadrez com 4 modelos no mesmo código; 2 cavalos, 1 torre, 1 rei e a
@@ -5026,7 +5543,7 @@ if __name__ == "__main__":
         E.carregar = lambda: (list(_jv_p), list(_jv_db["m"]), [])
         E.gravar_movimentos = lambda l: _jv_db["m"].extend(l)
         globals()["_avisar"] = lambda msg, erro=False: _jv_av.append((msg, erro))
-        st.session_state = {"est_sai_qtd": 1, "est_dest": "🛒 Venda", "est_quem": "leo",
+        st.session_state = {"est_dest": "🛒 Venda", "est_quem": "leo",
                             "est_janela": "x", _ch_jq(_jv_p[0]["id"]): 2, _ch_jq(_jv_p[1]["id"]): 1,
                             _ch_jq(_jv_p[2]["id"]): None, _ch_jq(_jv_p[3]["id"]): 1}
         _saiu_varios([v["id"] for v in _jv_p], "leo")
@@ -5056,19 +5573,76 @@ if __name__ == "__main__":
         E.carregar = lambda: (list(_sq_p), list(_sp_db["m"]), [])
         E.gravar_movimentos = lambda l: _sp_db["m"].extend(l)
         globals()["_avisar"] = lambda msg, erro=False: _sp_av.append((msg, erro))
-        st.session_state = {"est_sai_qtd": 1, "est_dest": "🛒 Venda", "est_quem": "leo"}
+        st.session_state = {"est_dest": "🛒 Venda", "est_quem": "leo"}
         _bipe_na_saida("2000000001456")
         _lt_sp = E.ultimos_lotes(_sp_db["m"], (E.VENDA, E.ENVIO_FULL), 1)[0]
         _pp_sp = pecas_do_lote(_lt_sp)
         st.session_state[f"est_mp_{_lt_sp['lote']}"] = 4
         _salvar_pecas(_lt_sp["lote"], "leo")
+        _sp_av4 = list(_sp_av)
+        # O HISTÓRICO PARA TODOS E OS EXCLUÍDOS (dono, 11/12), pela mesma
+        # cadeia: a Myrella bipa «Porta 2 Relógio + Jóias» para o Full ML1, o
+        # Léo exclui; o «Salvar quantidade» de antes é CORREÇÃO, não exclusão.
+        _hp = E.linhas_de_produto("7908045100099", "PR2", "Porta 2 Relógio + Jóias", 12.5, [("", "")], "l", "x",
+                                  sku="MS-1250")
+        _sq_p.extend(_hp)
+        _sp_db["m"].extend(E.linhas_de_entrada([(_hp[0], 10)], "l", "x"))
+        st.session_state.update({"est_dest": "🚚 Envio para o Full", "est_full_dest": "Full ML1",
+                                 "est_quem": "myrella"})
+        _bipe_na_saida("7908045100099")
+        _lt_full = E.ultimos_lotes(_sp_db["m"], E.ENVIO_FULL, 1)[0]
+        _desfazer(_lt_full["lote"], "leo")
     finally:
         E.carregar, E.gravar_movimentos = _o_sp[:2]
         globals()["_avisar"] = _o_sp[2]
         st.session_state = _o_sp[3]
+    _hv, _hv_n = historico_saida(_sp_db["m"], E.VENDA, 5)
+    _hf, _hf_n = historico_saida(_sp_db["m"], E.ENVIO_FULL, 5)
+    _ev = excluidos_saida(_sp_db["m"], E.VENDA)
+    _ef = excluidos_saida(_sp_db["m"], E.ENVIO_FULL)
+    _por_sp = {p["id"]: p for p in _sq_p}
+    _rf = resumo_do_lote(_ef[0]["lt"], _por_sp, E.saldos(_sp_db["m"])) if _ef else {}
+    ok("histórico: Venda e Full separados, de TODOS; o «Salvar quantidade» é correção «1 → 4», e a exclusão "
+       "diz quem bipou e quem excluiu",
+       _hv_n == 1 and resumo_do_lote(_hv[0], _por_sp, {})["q"] == 4 and _hf_n == 0
+       and len(_ev) == 1 and _ev[0]["correcao"] == "quantidade 1 → 4" and _ev[0]["excluiu"] == "leo"
+       and len(_ef) == 1 and _ef[0]["correcao"] == "" and _ef[0]["excluiu"] == "leo"
+       and _rf.get("quem") == "myrella" and _rf.get("destino") == "Full ML1"
+       and texto_excluido(_rf, _ef[0]).startswith("bipou myrella ") and " · excluiu leo " in texto_excluido(_rf, _ef[0])
+       and "Porta 2 Relógio + Jóias" in linha_bipada_html(_rf, texto_excluido(_rf, _ef[0]))
+       and "🚚 FULL ML1" in linha_bipada_html(_rf) and "🛒 VENDA" in etiqueta_destino_html("Venda")
+       and "myrella" in linha_bipada_html(dict(_rf, desfeito=False)))
+    # MOSTRAR MAIS 5 (dono, 11/12): 5 → 10 → 15, com teto; e o histórico
+    # corta no n pedido, contando só os vivos.
+    _o_mm = st.session_state
+    try:
+        st.session_state = {}
+        _mostrar_mais(); _mm1 = st.session_state["est_hist_n"]
+        _mostrar_mais(); _mm2 = st.session_state["est_hist_n"]
+        st.session_state["est_hist_n"] = 48
+        _mostrar_mais(); _mm3 = st.session_state["est_hist_n"]
+    finally:
+        st.session_state = _o_mm
+    _src_lat = _insp.getsource(_lateral_saida)
+    ok("mostrar mais: soma 5 a cada clique (on_click, sem rerun), para em 50, e o botão some quando acaba",
+       (_mm1, _mm2, _mm3) == (10, 15, 50) and "on_click=_mostrar_mais" in _src_lat
+       and "st.rerun" not in _src_lat and "total > len(lotes)" in _src_lat
+       and historico_saida(_sp_db["m"], E.VENDA, 0) == ([], 1)
+       and "_botoes_do_bipe(lt[\"lote\"], quem, \"l\")" in _src_lat)
+    ok("saída: o mesmo bipe no Bipe da vez e no histórico não repete chave do «editar»",
+       "est_tr_{chave}_{lote}" in _insp.getsource(_edicao_do_bipe)
+       and "est_sq_{chave}_{lote}" in _insp.getsource(_edicao_do_bipe)
+       and "(chave, lote)" in _insp.getsource(_alternar_edicao))
+    _src_sai = _insp.getsource(_saida)
+    ok("saída: vistas no topo, «Saída para» e «Buscar por» na mesma linha, colunas 1:1 com o CSS de altura",
+       _src_sai.index("VISTAS_SAIDA") < _src_sai.index("est_dest") < _src_sai.index("est_sai_modo")
+       < _src_sai.index("_barra(saida=True, camera_ao_lado=True)") and "st.columns(2)" in _src_sai
+       and all("camera_ao_lado" not in _insp.getsource(f) for f in (_baixas, _kits, _tela_contar))
+       and "est_hist_caixa" in CSS_SAIDA and "position:absolute" in CSS_SAIDA
+       and "\n" not in CSS_SAIDA)
     ok("saída: o cartão do bipe mostra as PEÇAS e «Salvar quantidade» acerta para 4 (não 1+4)",
        _pp_sp == (_sq_p[0]["id"], 1) and E.saldos(_sp_db["m"]).get((_sq_p[0]["id"], E.FISICO)) == 116
-       and "4× Carimbeiras" in _sp_av[-1][0] and not _sp_av[-1][1]
+       and "4× Carimbeiras" in _sp_av4[-1][0] and not _sp_av4[-1][1]
        and "_quantidade_do_bipe(vivo, quem)" in _insp.getsource(_bipe_atual))
     # VARIAÇÃO NOVA NO «✎ editar» DA ENTRADA (dono, 25/11), pela cadeia: o
     # produto sem variação que acabou de entrar; o quadro aberto AQUI é
@@ -5232,16 +5806,17 @@ if __name__ == "__main__":
        '_vs_pn = E.do_codigo(prods, p.get("ean")) or [p]' in _insp.getsource(_painel)
        and '_editar_produto(_vs_pn, quem, sufixo="_pn", saldo=E.saldos(movs))' in _insp.getsource(_painel))
 
-    # BUSCAR POR NOME NA SAÍDA (dono, 17/11). Por AST: o seletor vem logo
-    # depois da barra e antes do «Ver»; o botão chama o MESMO _bipe_na_saida.
+    # BUSCAR POR NOME NA SAÍDA (dono, 17/11; layout de 11/12). Por AST: o
+    # «Ver» vem no topo, e o campo do nome logo depois da barra; o botão
+    # chama o MESMO _bipe_na_saida.
     import ast as _ast_sn
     _ch_sn = sorted((n.lineno, _ast_sn.unparse(n.func)) for n in
                     _ast_sn.walk(_ast_sn.parse(_insp.getsource(_saida).lstrip()))
                     if isinstance(n, _ast_sn.Call))
     _ln = lambda f: [l for l, x in _ch_sn if x == f]
-    ok("saída: «Buscar produto por» logo depois da barra e antes do «Ver»",
-       _ln("_busca_por_nome_saida") and _ln("_barra")[0] < _ln("_busca_por_nome_saida")[0]
-       < _ln("st.segmented_control")[-1])
+    ok("saída: «Ver» no topo e o campo do nome logo depois da barra (layout de 11/12)",
+       _ln("_busca_por_nome_saida") and _ln("st.segmented_control")[0] < _ln("_barra")[0]
+       < _ln("_busca_por_nome_saida")[0])
     _src_sn = _insp.getsource(_busca_por_nome_saida)
     ok("saída por nome: o botão dá saída pelo MESMO caminho do bipe",
        "on_click=_bipe_na_saida" in _src_sn and "args=(ean,)" in _src_sn
@@ -5358,11 +5933,11 @@ if __name__ == "__main__":
         E.gravar_movimentos = lambda l: _db_s["m"].extend(l)
         globals()["_avisar"] = lambda msg, erro=False: _av2.append((msg, erro))
         for _clique in range(2):
-            st.session_state = {"est_nova_var": True, "est_var_n": 2, "est_var_k": 0,
+            st.session_state = {"est_nova_var": True, "est_var_n": 2, "est_var_k": 0, "est_origem_entra": "Varejo",
                                 "est_var_nome_0_0": "Porta 2  Relógio + Jóias (G)", "est_var_qtd_0_0": 4,
                                 "est_var_nome_0_1": "Azul", "est_var_qtd_0_1": 1}
             _salvar_produto(_vxs, "leo", "_pn")
-        st.session_state = {"est_nova_var": True, "est_var_n": 1, "est_var_k": 0,
+        st.session_state = {"est_nova_var": True, "est_var_n": 1, "est_var_k": 0, "est_origem_entra": "Varejo",
                             "est_var_nome_0_0": "PRETO", "est_var_qtd_0_0": 2}
         _salvar_produto(_vxs, "leo", "_pn")
     finally:
@@ -5729,5 +6304,136 @@ if __name__ == "__main__":
     ok("kit: o recém-criado tem ✎ editar ao lado da etiqueta, e abre o editor dele (dono, 23/11)",
        "on_click=_abrir_ed_kit, args=(nova[0],)" in _insp.getsource(_criar_kit))
 
+    # ── 15/12: SKU pelo custo, Inventário corrigindo na hora, aba SKU ──────
+    # PELA CADEIA: a tabela sai do leitor real (E.tabela_de_sku) com os tipos
+    # do .xlsx, e os callbacks são os que os botões chamam.
+    _tb_ch = E.tabela_de_sku(["DATA", "SKU", "PRODUTO", "QUANTIDADE", "CUSTO"], [
+        {"SKU": "MS-1980", "PRODUTO": "ABACAXI COM STRASS UNIDADE", "QUANTIDADE": 1.0, "CUSTO": 19.8},
+        {"SKU": "MS-3960", "PRODUTO": "ABACAXI PAR", "QUANTIDADE": 2.0, "CUSTO": 39.6}])
+    _sk_db, _orig_ck = [], (E.tabela_de_sku_da_planilha, getattr(E, "skus"), E.gravar_sku, st.session_state)
+    try:
+        E.tabela_de_sku_da_planilha = lambda: (_tb_ch, "")
+        E.skus = lambda: list(_sk_db)
+        E.gravar_sku = lambda l: _sk_db.append(l) or 1
+        st.session_state = {"est_quem": "myrella", "est_cad_cs_custo": "19,80"}
+        _consultar_sku("est_cad_")
+        _ck_sem_lado = st.session_state["est_cad_cs_resp"]["tipo"] == "erro" and not st.session_state.get("est_cad_sku")
+        st.session_state["est_cad_cs_lado"] = "Varejo"
+        _consultar_sku("est_cad_")
+        _ck_achou = (st.session_state.get("est_cad_sku"), st.session_state.get("est_cad_custo"))
+        st.session_state.update({"est_cad_cs_lado": "Atacado", "est_cad_cs_custo": "39,60"})
+        _consultar_sku("est_cad_")
+        _ck_pac = resposta_sku(st.session_state["est_cad_cs_resp"])
+        _criar_sku("est_cad_", "est_cad_nome")
+        _ck_sem_nome = (not _sk_db and "nome do produto" in st.session_state["est_cad_cs_resp"].get("msg_nome", ""))
+        st.session_state["est_cad_nome"] = "Porta 2 Relógio + Jóias"
+        _criar_sku("est_cad_", "est_cad_nome")
+        _ck_criou = (len(_sk_db) == 1 and _sk_db[0]["sku"] == "MS-03960" and _sk_db[0]["custo_atacado"] == "39,60"
+                     and _sk_db[0]["produto"] == "Porta 2 Relógio + Jóias" and _sk_db[0]["criado_por"] == "myrella"
+                     and st.session_state.get("est_cad_sku_at") == "MS-03960")
+        _consultar_sku("est_cad_")          # o criado é achado na consulta seguinte
+        _ck_depois = st.session_state["est_cad_cs_resp"]["tipo"] == "achou"
+    finally:
+        E.tabela_de_sku_da_planilha, E.skus, E.gravar_sku, st.session_state = _orig_ck
+    ok("consulta SKU: sem lado não consulta; R$ 19,80 preenche MS-1980 no varejo",
+       _ck_sem_lado and _ck_achou == ("MS-1980", "19,80"))
+    ok("consulta SKU: R$ 39,60 é pacote (vermelho) e oferece MS-03960",
+       _ck_pac == ("erro", "MS-3960 é de pacote (2 un)", "MS-03960"))
+    ok("criar SKU: sem nome pede o nome e não grava; com nome grava na aba do Studio e preenche o atacado",
+       _ck_sem_nome and _ck_criou and _ck_depois)
+    ok("o bloco de consulta mora em _campos_sku (um bloco só, nada de cópia por tela)",
+       "_consulta_sku(" in _insp.getsource(_campos_sku)
+       and all("_consulta_sku(" not in _insp.getsource(f) for f in (_cadastro, _editar_produto, _tela_contar)))
+    _css_v = css_lado_sku("est_cad_", "Varejo", {"Varejo": ("est_cad_qv",), "Atacado": ("est_cad_qa",)})
+    ok("verde só no lado clicado: nada antes; Varejo pinta SKU, custo e qtd do varejo, e não o atacado",
+       css_lado_sku("est_cad_", None, {}) == "<style></style>"
+       and all(f".st-key-{k} " in _css_v for k in ("est_cad_sku", "est_cad_custo", "est_cad_qv"))
+       and not any(f".st-key-{k} " in _css_v for k in ("est_cad_sku_at", "est_cad_custo_at", "est_cad_qa")))
+    _lin_sk = [{"sku": "MS-1980", "produto": "Abacaxi"},
+               {"sku": "ms-000076", "produto": "Porta 2 Relógio + Jóias", "qtd": "1"}]
+    ok("aba SKU: a busca acha o nome REAL com + (texto, não padrão), sem caixa/acento/espaço duplo",
+       [r["SKU"] for r in filtrar_skus(_lin_sk, "porta 2  relogio + JOIAS")] == ["MS-000076"]
+       and len(filtrar_skus(_lin_sk, "")) == 2 and filtrar_skus(_lin_sk, "(")== [])
+    # INVENTÁRIO pela cadeia: bipe → CONFIRMAR grava o ajuste e o registro.
+    _pinv = E.linhas_de_produto("5901234123457", "PR2", "Porta 2 Relógio + Jóias", 42, [("", "")], "t", "x",
+                                sku="MS-4200")
+    _patac = E.linhas_de_produto("2000000001616", "", "Calcinha Unitária", 3.75, [("", "")], "t", "x",
+                                 sku_atacado="MS-375", custo_atacado=3.75)
+    _minv = (E.linhas_de_entrada([(_pinv[0], 10)], "t", "x")
+             + E.linhas_de_entrada([(_pinv[0], 4)], "t", "x", origem=E.ATACADO)
+             + E.linhas_de_entrada([(_patac[0], 6)], "t", "x", origem=E.ATACADO))
+    _gm, _gc, _avi = [], [], []
+    _orig_inv = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _avisar, st.session_state)
+    try:
+        E.carregar = E.carregar_agora = lambda: (_pinv + _patac, _minv + _gm, [])
+        E.gravar_movimentos = lambda l: _gm.extend(l)
+        E.gravar_contado = lambda c, pid, q, onde, quem, w: _gc.append((c, pid, q, onde, quem))
+        globals()["_avisar"] = lambda m, e=False: _avi.append((m, e))
+        st.session_state = {"est_quem": "myrella", "est_ct_onde": "Prateleira  B"}
+        for _ in range(3):
+            _contar(_pinv[0]["id"])
+        _iv_q = (st.session_state["est_ct_q"], st.session_state["est_ct_qa"])
+        _contar(_patac[0]["id"])            # bipou outro: o anterior é confirmado
+        _iv_at = (st.session_state["est_ct_q"], st.session_state["est_ct_qa"])
+    finally:
+        (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _, st.session_state) = _orig_inv
+        globals()["_avisar"] = _orig_inv[4]
+    _so_iv = E.saldos_por_origem(_minv + _gm)
+    ok("inventário: 3 bipes contam 3 no varejo; o atacado nasce com o do sistema (4) e não muda",
+       _iv_q == (3, 4))
+    ok("inventário: o confirmado VIRA o físico na hora (varejo 10 → 3, atacado 4), com quem e onde",
+       _so_iv[(_pinv[0]["id"], E.FISICO, E.VAREJO)] == 3 and _so_iv[(_pinv[0]["id"], E.FISICO, E.ATACADO)] == 4
+       and all(m["quem"] == "myrella" and m["obs"] == "inventário · Prateleira B" for m in _gm)
+       and _gc == [(E.INVENTARIO, _pinv[0]["id"], 7, "Prateleira B", "myrella")]
+       and not _avi[0][1] and "varejo 10 → 3" in _avi[0][0])
+    ok("inventário: produto SÓ de atacado conta o bipe no atacado (o varejo sem preço não ganha peça)",
+       _iv_at == (0, 1))
+    ok("inventário: Enter confirma (form) e o editor do Estoque cadastrado vem com sufixo próprio",
+       'st.form("est_ct_form"' in _insp.getsource(_tela_contar)
+       and 'sufixo="_inv"' in _insp.getsource(_tela_contar) and "saldo=" in _insp.getsource(_tela_contar))
+    ok("entrada: «Esta compra é» sem nada marcado, e o confirmar sem escolher não grava",
+       'default="Varejo", key="est_origem_entra"' not in _insp.getsource(_ficha_principal)
+       and "origem_escolhida()" in _insp.getsource(_confirmar_entrada)
+       and "est_origem_entra" in _insp.getsource(_limpar_ficha))
+    # FÍSICO NEGATIVO NO INVENTÁRIO (Subida, 15/12, log do Railway 13:42:
+    # «The value -2 is less than the min_value 0»). Pela cadeia, com o dado
+    # real: produto SÓ de atacado, vendido sem peça no varejo (-2).
+    _png = E.linhas_de_produto("5901234123457", "PR2", "Porta 2 Relógio + Jóias", 30, [("", "")], "t", "x",
+                               sku_atacado="MS-3000", custo_atacado=30)
+    _mng = E.linhas_de_entrada([(_png[0], 5)], "t", "x", origem=E.ATACADO)
+    _mng += E.linhas_de_saida([(_png[0], 7)], E.VENDA, "t", "x", movs=_mng)
+    _gmn, _avn = [], []
+    _orig_ng = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _avisar, st.session_state)
+    try:
+        E.carregar = E.carregar_agora = lambda: (_png, _mng + _gmn, [])
+        E.gravar_movimentos = lambda l: _gmn.extend(l)
+        E.gravar_contado = lambda *a: None
+        globals()["_avisar"] = lambda m, e=False: _avn.append((m, e))
+        st.session_state = {"est_quem": "myrella", "est_ct_onde": "Prateleira B"}
+        _contar(_png[0]["id"])
+        _ng_ini = (st.session_state["est_ct_q"], st.session_state["est_ct_qa"])
+        _gravar_contado()
+        _so_ng = E.saldos_por_origem(_mng + _gmn)
+        _ng_ok = (_so_ng[(_png[0]["id"], E.FISICO, E.VAREJO)], _so_ng[(_png[0]["id"], E.FISICO, E.ATACADO)])
+        st.session_state.update({"est_ct": {"pid": _png[0]["id"], "lado": E.ATACADO},
+                                 "est_ct_q": -1, "est_ct_qa": 3})
+        _n_antes = len(_gmn)
+        _gravar_contado()
+        _ng_barrou = len(_gmn) == _n_antes and _avn[-1][1] and "não pode ser negativo" in _avn[-1][0]
+    finally:
+        (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _, st.session_state) = _orig_ng
+        globals()["_avisar"] = _orig_ng[4]
+    _src_ng = _insp.getsource(_tela_contar)
+    ok("inventário com físico NEGATIVO: o lado não contado nasce -2, os campos aceitam, e ele fica -2",
+       _ng_ini == (-2, 1) and _ng_ok == (-2, 1)
+       and all("min_value" not in l for l in _src_ng.splitlines() if 'key="est_ct_q' in l))
+    ok("inventário: negativo DIGITADO (diferente do sistema) é barrado e não grava", _ng_barrou)
+    import datetime as _dtn
+    ok("exportar: nome estoque_studio_AAAA-MM-DD_HHMM.xlsx",
+       nome_do_excel(_dtn.datetime(2026, 12, 15, 9, 5)) == "estoque_studio_2026-12-15_0905.xlsx")
+    ok("exportar: o .xlsx nasce SÓ no clique (on_click), nunca no desenho do Estoque cadastrado",
+       "xlsx_do_estoque" not in _insp.getsource(_painel) + _insp.getsource(_baixar_estoque)
+       and "on_click=_gerar_excel" in _insp.getsource(_baixar_estoque)
+       and "_baixar_estoque()" in _insp.getsource(_painel))
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

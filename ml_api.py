@@ -358,7 +358,29 @@ def motivo_do_ml(r):
     return " ".join(str(j.get("message") or j.get("error") or "").split())[:120]
 
 
-def requisitar(metodo, conta, tok, caminho, params=None, corpo=None, cabecalhos=None):
+# O LIMITE DE REQUISIÇÕES (15/12): a exclusão de 1.356 deixou 107 com «limite
+# de requisições, mesmo após esperar» — uma espera de 1,5 s e desistia. Tarefa
+# em SEGUNDO PLANO (exclusão, pausa) espera de verdade: o Retry-After do ML,
+# ou 2, 4, 8, 16, 30 s. Leitura que roda no desenho da tela continua com a
+# espera curta: lá cada segundo é a tela parada na frente de alguém.
+ESPERAS_LONGAS = (2, 4, 8, 16, 30)
+
+
+def esperas_429(retry_after, longa):
+    """Quanto esperar antes de cada nova tentativa. Pura."""
+    if not longa:
+        return [1.5]
+    try:
+        ra = float(retry_after)
+    except (TypeError, ValueError):
+        ra = None
+    if ra is not None and ra > 0:
+        return [min(ra, 60.0)] + [float(x) for x in ESPERAS_LONGAS[1:]]
+    return [float(x) for x in ESPERAS_LONGAS]
+
+
+def requisitar(metodo, conta, tok, caminho, params=None, corpo=None, cabecalhos=None,
+               espera_longa=False, ao_esperar=None):
     """A ÚNICA ida à API, com o token já em mãos. (json, erro), nunca levanta.
 
     Separada de `get` para a leitura das quatro contas em paralelo
@@ -367,9 +389,13 @@ def requisitar(metodo, conta, tok, caminho, params=None, corpo=None, cabecalhos=
     caminhos para a API passariam a tratar erro de jeitos diferentes.
     `cabecalhos` existe para a API de publicidade (`ml_ads`), que exige o
     `Api-Version`. O Authorization é sempre este — ninguém o sobrescreve.
+    `espera_longa`: só para tarefa em segundo plano (ver ESPERAS_LONGAS);
+    `ao_esperar(segundos)` avisa a tela de que está esperando o ML.
     """
     url = BASE + ("" if caminho.startswith("/") else "/") + caminho
-    for tentativa in range(2):
+    esperas = None
+    tentativa = 0
+    while True:
         try:
             r = requests.request(metodo, url, params=params or {}, json=corpo,
                                  timeout=TIMEOUT,
@@ -377,10 +403,19 @@ def requisitar(metodo, conta, tok, caminho, params=None, corpo=None, cabecalhos=
                                           "Authorization": f"Bearer {tok}"})
         except Exception as e:
             return (None, f"Mercado Livre não respondeu: {type(e).__name__}")
-        if r.status_code == 429 and tentativa == 0:
-            _t.sleep(1.5)
-            continue
-        break
+        if r.status_code != 429:
+            break
+        if esperas is None:
+            esperas = esperas_429((getattr(r, "headers", None) or {}).get("Retry-After"),
+                                  espera_longa)
+        if tentativa >= len(esperas):
+            break
+        if ao_esperar:
+            ao_esperar(esperas[tentativa])
+        _t.sleep(esperas[tentativa])
+        if ao_esperar:
+            ao_esperar(0)
+        tentativa += 1
     if r.status_code == 401:
         return (None, f"Mercado Livre recusou o token da {conta.upper()} (401)")
     if r.status_code == 403:
@@ -782,6 +817,41 @@ if __name__ == "__main__":
         ok("requisitar: ninguém sobrescreve o Authorization", _cab[-1]["Authorization"] == "Bearer T")
         ok("escrever: só grava com método de escrita",
            escrever("ml1", "GET", "/x")[1].startswith("método de escrita"))
+
+        # O LIMITE DE REQUISIÇÕES (15/12): 429 em tarefa de fundo espera de
+        # verdade; na tela, uma espera curta só.
+        ok("esperas_429: curta na tela, 2/4/8/16/30 no fundo, Retry-After na frente (teto 60)",
+           esperas_429(None, False) == [1.5]
+           and esperas_429(None, True) == [2.0, 4.0, 8.0, 16.0, 30.0]
+           and esperas_429("7", True) == [7.0, 4.0, 8.0, 16.0, 30.0]
+           and esperas_429("999", True)[0] == 60.0
+           and esperas_429("xx", True) == [2.0, 4.0, 8.0, 16.0, 30.0])
+        _sl, _dormiu, _avisos = _t.sleep, [], []
+        _t.sleep = _dormiu.append
+        _seq = []
+
+        def _rq429(m, url, **kw):
+            _seq.append(1)
+            return _Resp(429 if len(_seq) <= 4 else 200, '{"ok": 1}')
+        requests.request = _rq429
+        _r4, _e4 = requisitar("PUT", "ml1", "T", "/items/MLB1", corpo={"status": "closed"},
+                              espera_longa=True, ao_esperar=_avisos.append)
+        ok("requisitar longa: 4 recusas 429 e a 5ª passa — o item NÃO fica para trás",
+           _r4 == {"ok": 1} and _e4 == "" and _dormiu == [2.0, 4.0, 8.0, 16.0]
+           and _avisos == [2.0, 0, 4.0, 0, 8.0, 0, 16.0, 0])
+        _seq.clear()
+        _dormiu.clear()
+        _r5, _e5 = requisitar("PUT", "ml1", "T", "/items/MLB1", corpo={"status": "closed"})
+        ok("requisitar curta: uma espera só, e o 429 volta como erro",
+           _r5 is None and ("429" in _e5 or "limite" in _e5.lower()))
+        ok("requisitar curta: dormiu 1,5 s uma vez", _dormiu == [1.5])
+        _seq.clear()
+        _dormiu.clear()
+        requests.request = lambda m, url, **kw: _Resp(429, "")
+        _r6, _e6 = requisitar("PUT", "ml1", "T", "/items/MLB1", espera_longa=True)
+        ok("requisitar longa: desiste depois de 5 esperas, com erro",
+           _r6 is None and _e6 and len(_dormiu) == 5)
+        _t.sleep = _sl
     finally:
         requests.request = _rq
 

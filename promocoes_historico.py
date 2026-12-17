@@ -12,7 +12,7 @@ A API lista o que está ativo (`promocoes_auto.py:5-6`). Então a planilha se
 monta de TRÊS fontes, e cada linha diz de qual veio:
 
   1. VENDAS — `/orders/search` dos 90 dias: item vendido abaixo do preço cheio
-     (`unit_price` < `full_unit_price`) foi vendido com desconto. Cobre os 90
+     (`unit_price` < `gross_price`) foi vendido com desconto. Cobre os 90
      dias inteiros, mas só o anúncio que VENDEU.
   2. ESTUDIO — a aba `promo_vistos`, que a rotina diária grava desde 28/10:
      pega o anúncio que esteve em promoção e não vendeu. O % (maior visto)
@@ -75,7 +75,17 @@ def itens_com_desconto(conta, pedidos):
     linhas, sem = [], 0
     for p in pedidos or []:
         for it in p.get("order_items") or []:
-            cheio, pago = _f(it.get("full_unit_price")), _f(it.get("unit_price"))
+            # O PREÇO CHEIO É `gross_price` (medido em 15/12). O ML não manda
+            # mais `full_unit_price` — nem no /orders/search nem no /orders/{id}
+            # —, e os 3.890 itens de 10/12 saíram TODOS "sem preço cheio". Em
+            # venda feita durante a promoção, `gross_price` é o `original_price`
+            # da própria promoção (MLB7937756828: 104,99; MLB2963412405: 210,31).
+            # E ele é o TOTAL DA LINHA: com 21 unidades veio 3.464,79 (= 21 ×
+            # 164,99), e lido como unitário dava 95% de desconto e R$ 419 mil
+            # "dados" contra R$ 228 mil faturados. Por unidade, divide.
+            qtd_l = _f(it.get("quantity")) or 1
+            bruto, pago = _f(it.get("gross_price")), _f(it.get("unit_price"))
+            cheio = round(bruto / qtd_l, 2) if bruto is not None else None
             if cheio is None or pago is None:
                 sem += 1
                 continue
@@ -85,7 +95,7 @@ def itens_com_desconto(conta, pedidos):
             if pct < DESCONTO_MINIMO:
                 continue
             item = it.get("item") or {}
-            qtd = _f(it.get("quantity")) or 0
+            qtd = qtd_l
             linhas.append({
                 "conta": conta, "item": str(item.get("id") or ""),
                 "titulo": item.get("title") or "", "data": _dia_br(p.get("date_created")),
@@ -165,9 +175,11 @@ def consolidar(vendas, estudio, ml):
         r = _pega(v["conta"], v["item"], v["titulo"])
         r["Fontes"].add("vendas")
         _datas(r, v["data"])
+        # O % OFERECIDO vale mesmo na venda cancelada: o anúncio estava com
+        # aquele preço. Só o R$ (faturado, desconto dado) deixa ela de fora.
+        _pct(r, "vendas", v["desconto_pct"])
         if cancelada(v.get("situacao")):
             continue
-        _pct(r, "vendas", v["desconto_pct"])
         r["Vendas na promoção"] += 1
         r["Unidades vendidas"] += _f(v.get("quantidade")) or 0
         r["Faturado na promoção R$"] += v.get("faturado") or 0
@@ -388,27 +400,34 @@ if __name__ == "__main__":
             "date_created": "2026-11-04T23:30:00.000-04:00",
             "order_items": [
                 {"item": {"id": "MLB1", "title": "Porta 2 Relógio + Jóias (Kit)"},
-                 "quantity": 1, "unit_price": 89.9, "full_unit_price": 99.9},
+                 "quantity": 1, "unit_price": 89.9, "gross_price": 99.9},
                 {"item": {"id": "MLB2", "title": "Sem desconto"},
-                 "quantity": 1, "unit_price": 50.0, "full_unit_price": 50.0},
+                 "quantity": 1, "unit_price": 50.0, "gross_price": 50.0},
                 {"item": {"id": "MLB3", "title": "Centavo"},
-                 "quantity": 1, "unit_price": 99.5, "full_unit_price": 99.9},
+                 "quantity": 1, "unit_price": 99.5, "gross_price": 99.9},
                 {"item": {"id": "MLB4", "title": "Sem campo"},
                  "quantity": 1, "unit_price": 10.0}]}
     _ped2 = {"id": 2, "pack_id": None, "status": "paid",
              "date_created": "2026-11-06T10:00:00.000-03:00",
              "order_items": [{"item": {"id": "MLB1", "title": "Porta 2 Relógio + Jóias (Kit)"},
-                              "quantity": 3, "unit_price": 79.9, "full_unit_price": 99.9}]}
+                              "quantity": 3, "unit_price": 79.9, "gross_price": 299.7}]}
     _ped3 = {"id": 3, "pack_id": None, "status": "cancelled",
              "date_created": "2026-11-06T11:00:00.000-03:00",
              "order_items": [{"item": {"id": "MLB1", "title": "Porta 2 Relógio + Jóias (Kit)"},
-                              "quantity": 5, "unit_price": 79.9, "full_unit_price": 99.9}]}
+                              "quantity": 5, "unit_price": 79.9, "gross_price": 499.5}]}
     _l, _s = itens_com_desconto("ml1", [_ped])
     ok("desconto: só o item vendido abaixo do cheio", [x["item"] for x in _l] == ["MLB1"])
     ok("desconto: % certo (89,90 de 99,90 = 10%)", _l[0]["desconto_pct"] == 10.0)
     ok("desconto: abaixo de 1% é arredondamento, fica fora",
        all(x["item"] != "MLB3" for x in _l))
     ok("item sem preço cheio é contado como NÃO MEDIDO, não como sem desconto", _s == 1)
+    # A LINHA DE VÁRIAS UNIDADES (15/12), com os números de um pedido real da
+    # ML4: 21 unidades a 164,99, `gross_price` 3.464,79 — o total da linha.
+    _ped21 = {"id": 9, "status": "paid", "date_created": "2026-12-01T10:00:00.000-03:00",
+              "order_items": [{"item": {"id": "MLB21", "title": "21 unidades"},
+                               "quantity": 21, "unit_price": 164.99, "gross_price": 3464.79}]}
+    ok("gross_price é o total da linha: 21 × 164,99 sem desconto não vira 95%",
+       itens_com_desconto("ml4", [_ped21]) == ([], 0))
     ok("23h30 de Manaus é o dia seguinte em Brasília", _l[0]["data"] == "2026-11-05")
 
     _j = janelas(date(2026, 12, 2))
@@ -482,6 +501,11 @@ if __name__ == "__main__":
            for l in _r["leitura"]))
     # R$: 1×89,90 + 3×79,90 = 329,60 faturado; 1×10 + 3×20 = 70 de desconto.
     # O cancelado (5 unidades) fica fora das somas.
+    _so_cancel = consolidar([dict(x, situacao="cancelled")
+                             for x in itens_com_desconto("ml1", [_ped])[0]], [], [])[0]
+    ok("venda cancelada: o % oferecido aparece, o R$ não soma",
+       _so_cancel["% de desconto oferecido"] == 10.0 and _so_cancel["Desconto dado R$"] == 0
+       and _so_cancel["Vendas na promoção"] == 0)
     ok("R$ da promoção: faturado e desconto somam só o que não foi cancelado",
        _m1["Vendas na promoção"] == 2 and _m1["Unidades vendidas"] == 4
        and _m1["Faturado na promoção R$"] == 329.6 and _m1["Desconto dado R$"] == 70.0)

@@ -5322,8 +5322,10 @@ def _mp_a_liberar(conta):
         if tok == "t-ml3":
             return (None, "Mercado Pago recusou o token (401)")
         n = 1 if tok != "t-ml2" else 5
+        # collector_id: a venda real vem com a conta como recebedora (15/12).
         res = [{"status": "approved", "money_release_date": "2026-11-14T10:00:00.000-04:00",
                 "money_release_status": "pending", "transaction_amount_refunded": 0,
+                "collector_id": 233026091,
                 "transaction_details": {"net_received_amount": 100.0}}]
         # Um pagamento de verdade e, depois, página vazia: na ML2 o MP diz
         # que são 5 e entrega 1 — é o caso em que a tela não pode calar.

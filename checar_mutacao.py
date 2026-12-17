@@ -5484,6 +5484,22 @@ MUTACOES = [
         ["python3", "estoque.py"],
     ),
     (
+        'o inventario volta a zerar o atacado que ninguem contou (15/12)',
+        "estoque_tela.py",
+        [('    ss["est_ct_qa"] = 1 if lado == E.ATACADO else int(so.get((pid, E.FISICO, E.ATACADO), 0))',
+          '    ss["est_ct_qa"] = 0')],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'a consulta de SKU volta a decodificar o codigo em vez de procurar pelo custo (15/12)',
+        "estoque.py",
+        [('        if l["qtd"] == 1 and abs(l["custo"] - c) < 0.005:',
+          '        if l["sku"] == codigo_do_custo(c):')],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
         'o bipe repetido na contagem volta a nao somar (11/11)',
         "estoque_tela.py",
         [('        ss["est_ct_q"] = int(ss.get("est_ct_q", 0) or 0) + 1\n', '        pass\n')],
@@ -5596,6 +5612,29 @@ MUTACOES = [
         [("    if v.get(\"incompleto\"):\n        return f\"⚠️ INCOMPLETO", "    if False:\n        return f\"⚠️ INCOMPLETO")],
         None,
         ["python3", "mp_tela.py"],
+    ),
+    (
+        'a planilha dos 90 dias volta a procurar o preço cheio em full_unit_price, que o ML não manda (15/12)',
+        "promocoes_historico.py",
+        [('bruto, pago = _f(it.get("gross_price")), _f(it.get("unit_price"))',
+          'bruto, pago = _f(it.get("full_unit_price")), _f(it.get("unit_price"))')],
+        None,
+        ["python3", "promocoes_historico.py"],
+    ),
+    (
+        'o gross_price volta a ser lido como preço unitário, e 21 unidades viram 95% de desconto (15/12)',
+        "promocoes_historico.py",
+        [("            cheio = round(bruto / qtd_l, 2) if bruto is not None else None",
+          "            cheio = bruto")],
+        None,
+        ["python3", "promocoes_historico.py"],
+    ),
+    (
+        'a rotina de promoções volta a calar a conta que não leu (14/12)',
+        "promocoes_auto.py",
+        [('    for c, txt in leitura:\n        log(f"Promoções: {c.upper()}: {txt}")\n', '')],
+        None,
+        ["python3", "promocoes_auto.py"],
     ),
     (
         'a promoção encerrada volta a jogar fora o preço que o ML mandou (10/12)',
@@ -5905,6 +5944,20 @@ MUTACOES = [
         "        os.makedirs(tmp, exist_ok=True)\n        return _roda(cmd, limite, dict(os.environ, TMPDIR=tmp))\n",
         "        os.makedirs(tmp, exist_ok=True)\n        return _roda(cmd, limite)\n",
         ["python3", "conferir.py", "--autoteste"],
+    ),
+    (
+        "as compras da conta voltam a contar como retido do Mercado Pago (15/12)",
+        "mp_api.py",
+        '        if recebedor is None or (eu is not None and str(recebedor) != str(eu)):\n            r["pagos_pela_conta"] += 1\n',
+        '        if False:\n            r["pagos_pela_conta"] += 1\n',
+        ["python3", "mp_api.py"],
+    ),
+    (
+        "o pagamento que libera hoje volta a ser contado como retido (15/12)",
+        "mp_api.py",
+        "        if quando > agora or dia_lib >= hoje:\n",
+        "        if quando > agora:\n",
+        ["python3", "mp_api.py"],
     ),
 ]
 

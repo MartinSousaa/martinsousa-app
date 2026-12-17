@@ -183,6 +183,13 @@ def _aplicar(card_id, label_id):
         return False, str(e)[:140]
 
 
+def na_janela_de_antes(agora):
+    """Seg a sex, 9h00–20h59 de Brasília: a janela do cron até 17/12. Pura.
+    Pelo dia da SEMANA, não pelo dia útil: feriado em dia de semana rodava
+    (e fecha tudo, regra de 23/10)."""
+    return agora.weekday() < 5 and 9 <= agora.hour <= 20
+
+
 def main(simular=False, agora=None):
     """`agora` existe para a conferência poder fixar a hora.
 
@@ -204,6 +211,32 @@ def main(simular=False, agora=None):
     # 17h. Toda a decisao depende desta linha.
     agora = agora or datetime.now(_pc.FUSO)
     hoje = agora.date()
+
+    # OS ANÚNCIOS PROGRAMADOS (dono, 17/12): desativa e reativa o que a tela
+    # «Anúncios» programou e venceu. Rodam ANTES da trava abaixo: é por eles
+    # que o cron passou a rodar 24 h, todos os dias.
+    try:
+        import pausar_anuncios as _pan
+        _pan.rodar_agendado(agora, _log, simular=simular)
+    except Exception as e:
+        _log(f"Anúncios programados: não rodaram ({type(e).__name__}: {str(e)[:120]}).")
+
+    # O ÍNDICE DOS ANÚNCIOS (dono, 17/12): a releitura completa das seis
+    # contas, uma vez por dia às 3h — fora do expediente, por isso antes da
+    # trava abaixo. A tela faz a rápida sozinha a cada abertura.
+    try:
+        import indice_anuncios as _ixa
+        _ixa.rodar_agendado(agora, _log, simular=simular)
+    except Exception as e:
+        _log(f"Índice de anúncios: não rodou ({type(e).__name__}: {str(e)[:120]}).")
+
+    # A JANELA DE ANTES (17/12): até hoje era o CRON («*/15 12-23 * * 1-5»
+    # UTC) quem impedia o resto desta rotina de rodar de madrugada e no fim
+    # de semana. Com o cron 24 h, a trava passa a ser esta linha — e o resto
+    # (avisos, promoções, fechamento) roda exatamente onde rodava.
+    if not na_janela_de_antes(agora):
+        _log(f"{agora:%d/%m %H:%M}: fora da janela seg–sex 9h–20h59 — só os anúncios programados.")
+        return 0
 
     # OS AVISOS DO INSTANTE (dono, 23/10): duas demandas e ociosidade, no
     # Trello. Rodam aqui porque esta é a rotina que já roda o dia inteiro, com
