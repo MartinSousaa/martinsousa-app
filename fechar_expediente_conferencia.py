@@ -97,6 +97,9 @@ def montar(ambiente="producao", saida_my="17:45", tem_label=True,
     pan = types.ModuleType("pausar_anuncios")
     pan.rodar_agendado = lambda agora, log, simular=False: AGENDA.append((agora, simular))
     sys.modules["pausar_anuncios"] = pan
+    ixa = types.ModuleType("indice_anuncios")
+    ixa.rodar_agendado = lambda agora, log, simular=False: AGENDA.append(("indice", agora))
+    sys.modules["indice_anuncios"] = ixa
     for m in ("fim_expediente", "fechar_expediente", "meu_desempenho", "alertas_trello"):
         sys.modules.pop(m, None)
     import fechar_expediente as fx
@@ -152,8 +155,10 @@ f += not rodar("22h de dia de semana: não fecha (era o cron que travava)", 0, a
 f += not rodar("sábado 10h: não fecha (era o cron que travava)", 0,
                agora=dt.datetime.combine(_sab, dt.time(10, 0)), dia_util=False)
 f += not rodar("3h da manhã: não fecha", 0, agora=_as(3, 0))
-_ok_ag = len(AGENDA) == 3 and AGENDA[0][0].hour == 22 and AGENDA[1][0].weekday() == 5
-print(("ok    " if _ok_ag else "FALHA ") + "anúncios programados rodaram nas três, fora da janela")
+_ag_an = [x for x in AGENDA if x[0] != "indice"]
+_ok_ag = (len(_ag_an) == 3 and _ag_an[0][0].hour == 22 and _ag_an[1][0].weekday() == 5
+          and sum(1 for x in AGENDA if x[0] == "indice") == 3)
+print(("ok    " if _ok_ag else "FALHA ") + "anúncios programados e o índice rodaram nas três, fora da janela")
 f += not _ok_ag
 print("\nfalhas:", f)
 if POSTS:
