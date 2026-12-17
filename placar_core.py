@@ -3816,6 +3816,13 @@ def _processar(listas, cards, membros_map, id_p, id_t, id_i, filtro_mes=None):
 # o Histórico carimbava 17h no que o colaborador gerou às 14h, e às 21h do dia
 # 30 o chat respondia a pontuação do mês seguinte.
 if __name__ == "__main__":
+    # A PLANILHA NÃO RESPONDE AQUI (`duplo_planilha`). Este auto-teste
+    # chegava à planilha de verdade por um leitor que ninguém trocou, e
+    # leitor que engole a falha devolve vazio: sem as chaves ele media uma
+    # coisa, com elas outra. Fechando o gargalo, cada leitor aplica o
+    # fallback que ELE documenta, e o veredito é do código.
+    import duplo_planilha as _dup_t
+    _dup_t.instalar()
     falhas = 0
 
     def ok(nome, cond):
