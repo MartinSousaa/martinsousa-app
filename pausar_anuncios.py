@@ -210,23 +210,31 @@ ANTES_NO_AR = ("active", "NORMAL")     # ML e Shopee: o que estava no ar
 LOTE_SHOPEE = 50
 
 
-def conferir_shopee(loja, cred, itens, chamar):
-    """Mesmo formato de `conferir_ml`. `chamar` = shopee_api.chamar. Só lê."""
-    fora = {"pausar": [], "ja": [], "erros": []}
-    por_id = {str(i["item"]): i for i in itens}
-    ids = list(por_id)
-    lidos = {}
+def ler_shopee(cred, ids, chamar):
+    """({item_id: anúncio}, {item_id: erro}) por get_item_base_info, 50 por
+    vez. A ÚNICA leitura de status da Shopee (pausa e exclusão)."""
+    lidos, erros = {}, {}
+    ids = [str(i) for i in ids]
     for k in range(0, len(ids), LOTE_SHOPEE):
         lote = ids[k:k + LOTE_SHOPEE]
         corpo, erro = chamar(cred, "/api/v2/product/get_item_base_info",
                              {"item_id_list": ",".join(lote)})
         if erro:
-            fora["erros"].extend((i, f"não consegui ler: {erro}") for i in lote)
+            erros.update({i: f"não consegui ler: {erro}" for i in lote})
             continue
         for b in ((corpo or {}).get("response") or {}).get("item_list") or []:
             lidos[str(b.get("item_id"))] = b
+    return lidos, erros
+
+
+def conferir_shopee(loja, cred, itens, chamar):
+    """Mesmo formato de `conferir_ml`. `chamar` = shopee_api.chamar. Só lê."""
+    fora = {"pausar": [], "ja": [], "erros": []}
+    por_id = {str(i["item"]): i for i in itens}
+    lidos, erros = ler_shopee(cred, list(por_id), chamar)
+    fora["erros"].extend(erros.items())
     for i, it in por_id.items():
-        if any(e[0] == i for e in fora["erros"]):
+        if i in erros:
             continue
         b = lidos.get(i)
         if b is None:
