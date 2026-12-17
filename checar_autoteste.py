@@ -193,6 +193,14 @@ if __name__ == "__main__":
                bool(tocam) and "vai.py:" in tocam[0][1][0])
             ok("ninguém ficou sem medição", mudos == [])
 
+            # NENHUM RÓTULO DE ASSERÇÃO CONTÉM A PALAVRA "FALHA" (nem
+            # "Traceback"). O `conferir.py` e o `checar_mutacao` decidem
+            # reprovação por `_reprovou` (`conferir.py:128`), que procura
+            # essas palavras na SAÍDA INTEIRA — então um teste que PASSA
+            # dizendo "vira FALHA" é lido como teste que falhou. Foi o que
+            # aconteceu aqui: a pré-checagem da mutação acusou este comando
+            # de "já reprovar sem mutação nenhuma", com `falhas: 0` na tela.
+
             # NÃO MEDIDO REPROVA. Um módulo que trava não pode sair verde:
             # era assim que o `checar_navegador` saía "ok" sem Chromium.
             with open(os.path.join(d, "trava.py"), "w", encoding="utf-8") as f:
@@ -204,7 +212,7 @@ if __name__ == "__main__":
                 TETO_POR_MODULO = 2
                 _t, _m = conferir(raiz=d, modulos=["trava.py"],
                                   pede_flag=lambda n: False, trabalhos=1)
-                ok("módulo que não pôde ser medido vira FALHA, não 'ok'",
+                ok("módulo que não pôde ser medido reprova, em vez de sair 'ok'",
                    [n for n, _ in _m] == ["trava.py"])
             finally:
                 TETO_POR_MODULO = _teto
@@ -220,9 +228,9 @@ if __name__ == "__main__":
                         "exercitei o erro de propósito')\n")
             _t2, _m2 = conferir(raiz=d, modulos=["estoura.py", "fala_de_erro.py"],
                                 pede_flag=lambda n: False, trabalhos=2)
-            ok("auto-teste que aborta com exceção vira FALHA",
+            ok("auto-teste que aborta com exceção também reprova",
                [n for n, _ in _m2] == ["estoura.py"])
-            ok("e quem só IMPRIME traceback, saindo com zero, passa",
+            ok("e quem só imprime a palavra do erro, saindo com zero, passa",
                "fala_de_erro.py" not in [n for n, _ in _m2])
 
         # A lista de módulos vem do conferir.py, e não daqui.
