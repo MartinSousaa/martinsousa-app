@@ -24,7 +24,7 @@ import planilha as _plan
 # Nome vindo do ambiente: producao usa o padrao, homologacao usa a copia.
 PLANILHA_NOME = _plan.nome()
 ABA_NOME = "colunas_config"
-COLUNAS = ["coluna", "prioridade", "tempo_min", "espera_h"]
+COLUNAS = ["coluna", "prioridade", "tempo_min", "espera_h", "fora_da_media_de"]
 
 
 def _crono(rotulo, seg, detalhe=""):
@@ -83,16 +83,36 @@ def carregar() -> dict:
                 continue
             if num > 0 or chave == "prioridade":
                 cfg[chave] = num
+        # FORA DA MÉDIA DE (dono, 17/12): TEXTO, e não número — são nomes de
+        # pessoas separados por vírgula. Passava pelo laço acima, que só
+        # aceita `int`, e sumia sem erro: campo que some em silêncio é a pior
+        # forma de sumir. Vazio na planilha é "ninguém", e por isso ele entra
+        # mesmo vazio: assim o gestor consegue APAGAR a regra de uma coluna,
+        # e não só escrevê-la.
+        _fm = linha.get("fora_da_media_de")
+        if _fm is not None and str(_fm).strip() != "":
+            cfg["fora_da_media_de"] = str(_fm).strip()
+        elif "fora_da_media_de" in linha:
+            cfg["fora_da_media_de"] = ""
         if cfg:
             saida[nome] = cfg
     return saida
 
 
-def salvar(nome_coluna, prioridade, tempo_min, espera_h=None):
-    """Grava (ou atualiza) a configuração de uma coluna."""
+def salvar(nome_coluna, prioridade, tempo_min, espera_h=None,
+           fora_da_media_de=None):
+    """Grava (ou atualiza) a configuração de uma coluna.
+
+    `fora_da_media_de=None` NÃO apaga o que está gravado: quem chama sem o
+    campo (telas antigas) continua salvando prioridade e tempo sem zerar a
+    regra da média. Para apagar, manda "" de propósito.
+    """
     aba = _aba()
+    if fora_da_media_de is None:
+        fora_da_media_de = (carregar().get(str(nome_coluna), {})
+                            .get("fora_da_media_de", ""))
     linha = [str(nome_coluna), int(prioridade), int(tempo_min),
-             int(espera_h) if espera_h else ""]
+             int(espera_h) if espera_h else "", str(fora_da_media_de or "")]
     try:
         celula = aba.find(str(nome_coluna), in_column=1)
     except Exception:

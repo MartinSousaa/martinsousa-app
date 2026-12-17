@@ -199,7 +199,31 @@ COLUNAS_CONFIG = {
     "ANÚNCIAR DE CATÁLOGO (10)":                      {"prioridade":6, "tempo_min":60},
     "ESPELHAMENTO DE ANÚNCIO (30)":                   {"prioridade":5, "tempo_min":120},
     "CHAT (PROBLEMAS-30)":                            {"prioridade":5, "tempo_min":120},
-    "DEMANDAS BLING":                                 {"prioridade":5, "tempo_min":150},
+    # FORA DA MÉDIA DO TIME (dono, 17/12): o Nicollas faz controle de estoque
+    # aqui, e os cartões dele são longos de propósito. Eles subiam o tempo médio
+    # de execução do TIME, que perdia a meta por um trabalho que não é demanda
+    # de anúncio. Saem só da MÉDIA: pontos, fila, gráficos por coluna e os
+    # indicadores individuais dele continuam contando tudo.
+    #
+    # A regra é configuração de COLUNA, e não nome escrito no meio do código
+    # (CLAUDE.md, «Uma regra é uma regra, e não uma cópia»): o gestor edita em
+    # Análise de Metas › Colunas do Trello, e o valor abaixo é só o de origem.
+    "DEMANDAS BLING":                                 {"prioridade":5, "tempo_min":150,
+                                                       # AS DUAS GRAFIAS: o @ do
+                                                       # Trello do Nicollas não
+                                                       # dá para conferir daqui
+                                                       # (o board precisa de
+                                                       # chave), e no repositório
+                                                       # ele aparece como
+                                                       # "nicollas" e como
+                                                       # "nicollas1". Valem as
+                                                       # duas: nome que não
+                                                       # existe não tira cartão
+                                                       # nenhum, e a barra diz
+                                                       # quantos saíram — zero
+                                                       # inesperado denuncia o
+                                                       # nome errado na hora.
+                                                       "fora_da_media_de": "nicollas, nicollas1"},
     "VARIAÇÃO DE ANÚNCIO (20)":                       {"prioridade":4, "tempo_min":120},
     # "espera_h" e tempo de terceiro, nao de execucao: o cartao fica fora da
     # fila enquanto se aguarda a resposta da plataforma e so aparece quando o
@@ -2394,7 +2418,7 @@ def tempo_execucao_min(card_id, acoes_board=None):
 # por que continua aparecendo na area de atencao da TV??"). Agora a pergunta
 # e feita na hora, a cada desenho: `colunas_sem_config`.
 
-CFG_PADRAO_COLUNA = {"prioridade": 5, "tempo_min": 60}
+CFG_PADRAO_COLUNA = {"prioridade": 5, "tempo_min": 60, "fora_da_media_de": ""}
 
 
 # Quantas horas antes de a espera vencer o cartao aparece na fila, para alguem
@@ -2527,6 +2551,40 @@ def coluna_em(nome, conjunto):
     """
     alvo = chave_coluna(nome)
     return any(alvo == chave_coluna(x) for x in (conjunto or ()))
+
+
+def fora_da_media(nome_lista, usuarios, cfg=None):
+    """Este cartão sai da MÉDIA de execução do time? Puro.
+
+    Dono, 17/12. `usuarios` são os membros do cartão; basta UM deles estar na
+    lista da coluna. Cartão com o Nicollas E outra pessoa sai também: o tempo
+    medido é do cartão, não de cada membro, e metade dele não dá para separar.
+
+    Casa sem diferenciar maiúscula, acento ou espaço — o gestor digita o nome
+    na planilha, e "Nicollas", "nicollas" e " nicollas " são a mesma pessoa
+    (o mesmo cuidado de `username_do_login`). Compara com o @ do Trello E com
+    o nome cadastrado, porque o gestor pode digitar qualquer um dos dois.
+    """
+    _bruto = (cfg if cfg is not None else cfg_coluna(nome_lista)).get(
+        "fora_da_media_de") or ""
+    _quem = {_so_letras(x) for x in str(_bruto).replace(";", ",").split(",")}
+    _quem.discard("")
+    if not _quem:
+        return False
+    for u in usuarios or []:
+        if _so_letras(u) in _quem:
+            return True
+        if _so_letras(MEMBROS_ATIVOS.get(u, "")) in _quem:
+            return True
+    return False
+
+
+def _so_letras(txt):
+    """Minúsculas, sem acento e sem espaço das pontas. Puro."""
+    import unicodedata as _ud
+    s = str(txt or "").strip().lower()
+    return "".join(c for c in _ud.normalize("NFD", s)
+                   if _ud.category(c) != "Mn")
 
 
 def cfg_coluna(nome_lista):
@@ -3114,6 +3172,78 @@ def _hm(minutos):
     return f"{m // 60}h{m % 60:02d}"
 
 
+def tempos_da_media(meses):
+    """{coluna: [minutos]} que entram na MÉDIA do time. Puro.
+
+    Dono, 17/12. Cai em `tempo_lista` quando o recorte não existe: o
+    `placar_snapshot` já gravado não tem a chave nova, e um mês antigo lido
+    hoje tem de continuar dando o número que ele sempre deu — não é o
+    passado que mudou, é a regra que passou a valer daqui para frente.
+    """
+    fora = {}
+    for r in (meses or []):
+        _m = r.get("tempo_lista_media")
+        for nl, ts in ((_m if _m is not None else r.get("tempo_lista")) or {}).items():
+            fora.setdefault(nl, []).extend(ts)
+    return fora
+
+
+def media_execucao(meses):
+    """A média REAL de execução do time, em minutos, ou None. Puro.
+
+    Cartão a cartão, não média das médias por coluna: uma coluna com dois
+    cartões pesaria igual a outra com oitenta.
+
+    UM NOME, UMA RESPOSTA: `analise_metas` tinha a própria cópia desta conta
+    (`_media_execucao_geral`), e o Painel de Metas tinha esta. As duas telas
+    mostram o MESMO indicador, e duas contas para a mesma pergunta passam a
+    discordar — a questão é só quando (Forma 5).
+    """
+    todos = [t for ts in tempos_da_media(meses).values() for t in ts]
+    return (sum(todos) / len(todos)) if todos else None
+
+
+def referencia_execucao(meses, cfg=None):
+    """(tempo esperado por demanda, quantos cartões o sustentam). Puro.
+
+    O estimado de cada coluna, ponderado pelo volume REAL — e pelo mesmo
+    volume que a média usa, senão o alvo mede um conjunto de cartões e o
+    realizado mede outro.
+    """
+    soma = qtd = 0
+    for nl, ts in tempos_da_media(meses).items():
+        est = cfg_coluna(nl).get("tempo_min") or 0
+        if est > 0:
+            soma += est * len(ts)
+            qtd += len(ts)
+    return ((soma / qtd) if qtd else None), qtd
+
+
+def cartoes_fora_da_media(meses):
+    """(quantos cartões saíram da média, [colunas]). Puro."""
+    qtd = sum(int(r.get("fora_media_qtd", 0) or 0) for r in (meses or []))
+    cols = sorted({c for r in (meses or [])
+                   for c in (r.get("fora_media_colunas") or [])})
+    return qtd, cols
+
+
+def frase_fora_da_media(meses):
+    """"N cartões da DEMANDAS BLING (nicollas) fora da média", ou "". Puro.
+
+    Dono, 17/12: a barra tem de DIZER o que ficou de fora. Indicador que muda
+    de número sem explicar por quê é o que faz a equipe desconfiar dele.
+    """
+    qtd, cols = cartoes_fora_da_media(meses)
+    if not qtd:
+        return ""
+    _quem = sorted({str(cfg_coluna(c).get("fora_da_media_de") or "").strip()
+                    for c in cols} - {""})
+    _c = ", ".join(cols)
+    _q = f" ({'; '.join(_quem)})" if _quem else ""
+    return (f"{qtd} cartão da {_c}{_q} fora da média" if qtd == 1
+            else f"{qtd} cartões da {_c}{_q} fora da média")
+
+
 def tempo_medio_equipe(meses, cfg, maxx=False):
     """A barra "Tempo médio de execução", pronta: números E texto.
 
@@ -3137,22 +3267,11 @@ def tempo_medio_equipe(meses, cfg, maxx=False):
     digitado, continua sendo a mesma barra, como sempre foi.
     """
     cfg = cfg or {}
-    todos = [t for r in (meses or [])
-             for ts in (r.get("tempo_lista") or {}).values()
-             for t in ts]
-    real = (sum(todos) / len(todos)) if todos else None
-
-    # Referencia: o tempo estimado de cada coluna, ponderado pelo volume real.
-    # Media simples das colunas nao serve — uma coluna com dois cartoes pesaria
-    # igual a outra com oitenta.
-    soma = qtd = 0
-    for r in (meses or []):
-        for nl, tempos in (r.get("tempo_lista") or {}).items():
-            est = cfg_coluna(nl).get("tempo_min") or 0
-            if est > 0:
-                soma += est * len(tempos)
-                qtd += len(tempos)
-    calculada = (soma / qtd) if qtd else None
+    # A MÉDIA E A REFERÊNCIA LEEM O MESMO CONJUNTO (dono, 17/12): o recorte sem
+    # os cartões que a coluna manda ficar de fora. Se só uma das duas usasse o
+    # recorte, o alvo mediria um conjunto e o realizado mediria outro.
+    real = media_execucao(meses)
+    calculada, qtd = referencia_execucao(meses, cfg)
     try:
         digitada = float(cfg.get("exec_ref_equipe", 0) or 0)
     except (TypeError, ValueError):
@@ -3166,16 +3285,23 @@ def tempo_medio_equipe(meses, cfg, maxx=False):
         meta = {"alvo": 0, "red": 0, "definida": False}
     alvo = meta.get("alvo") or 0
 
+    # A FRASE DO QUE FICOU DE FORA (dono, 17/12) VIAJA NA BARRA, e não é
+    # montada por cada tela: o Painel de Metas e a Análise de Metas mostram a
+    # MESMA barra, e o jeito de duas telas passarem a discordar é cada uma
+    # escrever a própria frase a partir dos mesmos números.
+    _fora_txt = frase_fora_da_media(meses)
     fora = {"definida": bool(meta.get("definida") and alvo), "alvo": alvo,
             "real": real, "ref": ref, "n_est": qtd,
-            "digitada": digitada > 0, "red": meta.get("red", 0)}
+            "digitada": digitada > 0, "red": meta.get("red", 0),
+            "fora_media": _fora_txt}
 
     if not fora["definida"]:
         fora.update(pct=0, ok=None, rotulo="Tempo médio de execução",
                     desc=((f"{_hm(real)} de média real hoje · " if real is not None
                            else "")
                           + "sem alvo definido para o mês — defina em "
-                            "Configuração de Metas"))
+                            "Configuração de Metas"
+                          + (f" · {_fora_txt}" if _fora_txt else "")))
         return fora
 
     fora["rotulo"] = f"Tempo médio de execução até {_hm(alvo)}"
@@ -3193,7 +3319,8 @@ def tempo_medio_equipe(meses, cfg, maxx=False):
             ("no mesmo patamar de" if _r > -0.5 else f"{-_r:.0f}% acima de"))
     _base = "digitadas" if fora["digitada"] else f"estimadas · {qtd} cartões"
     _ref_txt = (f" ({_rel} {_hm(ref)} {_base})" if ref else "")
-    fora["desc"] = (f"{_hm(real)} de média real · alvo {_hm(alvo)}{_ref_txt}")
+    fora["desc"] = (f"{_hm(real)} de média real · alvo {_hm(alvo)}{_ref_txt}"
+                    + (f" · {_fora_txt}" if _fora_txt else ""))
     return fora
 
 
@@ -3341,6 +3468,11 @@ def contar_cartoes(listas, cards, membros_map, id_p, id_t, id_i, filtro_mes=None
         "pts_pendentes": 0.0, "pend_sem_pts": 0, "pen_cards": [], "andamento_lista": [],
         "pausados_lista": [],
         "tempo_lista": {}, "desativar": 0, "reativar": 0, "pend_lista": {},
+        # O que entra na MÉDIA do time (dono, 17/12): `tempo_lista` menos os
+        # cartões que a coluna manda ficar de fora. Chave separada, e não um
+        # filtro na hora de ler: quem lê a média não precisa saber da regra,
+        # e quem lê o trabalho feito não a herda sem querer.
+        "tempo_lista_media": {}, "fora_media_qtd": 0, "fora_media_colunas": set(),
         "qtd_membro": {u: 0 for u in MEMBROS_ATIVOS},  # cartões concluídos por membro
         "pts_lista": {},   # pontos por coluna (cartões concluídos com pontuação)
         "qtd_lista": {},   # quantidade de cartões concluídos por coluna
@@ -3468,10 +3600,22 @@ def contar_cartoes(listas, cards, membros_map, id_p, id_t, id_i, filtro_mes=None
             # O MEDIDO primeiro (ele já desconta as pausas); o campo manual é
             # reserva, para o cartão sem trecho medido.
             _medido = _t.get("total", 0.0)
+            _min_col = None
             if _medido and _medido > 0:
-                d["tempo_lista"].setdefault(nl, []).append(_medido)
+                _min_col = _medido
             elif tempo and tempo > 0:
-                d["tempo_lista"].setdefault(nl, []).append(max(tempo - interr, 0))
+                _min_col = max(tempo - interr, 0)
+            if _min_col is not None:
+                d["tempo_lista"].setdefault(nl, []).append(_min_col)
+                # O RECORTE DA MÉDIA (dono, 17/12). `tempo_lista` continua
+                # INTEIRA: a fila, os gráficos por coluna e o `placar.py` leem
+                # dela, e tirar o cartão dali seria apagar trabalho que
+                # aconteceu. O que sai é só a MÉDIA do time.
+                if fora_da_media(nl, _users(card, membros_map)):
+                    d["fora_media_qtd"] = d.get("fora_media_qtd", 0) + 1
+                    d["fora_media_colunas"].add(nl)
+                else:
+                    d["tempo_lista_media"].setdefault(nl, []).append(_min_col)
         else:
             if tempo and tempo > 0:
                 # Quem preencheu TEMPO ACUMULADO à mão manda.
@@ -4371,6 +4515,101 @@ if __name__ == "__main__":
     ok("termômetro: pontuação batida e um critério de fora segura em 99",
        termometro_da_meta([{"pct": 120, "ok": True, "base": True},
                            {"pct": 99.9, "ok": False}])[0] == 99.0)
+    # ── O QUE SAI DA MÉDIA DO TIME (dono, 17/12) ─────────────────────────────
+    # O Nicollas faz controle de estoque na DEMANDAS BLING; os cartões dele são
+    # longos de propósito e subiam o tempo médio do TIME. Saem SÓ da média.
+    _cfg_fm = {"fora_da_media_de": "nicollas, nicollas1"}
+    ok("fora da média: casa sem diferenciar maiúscula, acento nem espaço",
+       fora_da_media("X", ["nicollas1"], _cfg_fm)
+       and fora_da_media("X", ["NICOLLAS"], _cfg_fm)
+       and fora_da_media("X", ["nicollas"], {"fora_da_media_de": " Nicollas "}))
+    ok("fora da média: quem não está na lista continua contando",
+       not fora_da_media("X", ["beatriz", "luiz"], _cfg_fm)
+       and not fora_da_media("X", ["nicollas"], {})
+       and not fora_da_media("X", [], _cfg_fm))
+    # CARTÃO COMPARTILHADO SAI TAMBÉM: o tempo medido é do CARTÃO, e metade
+    # dele não dá para separar. Dito aqui para ninguém descobrir na planilha.
+    ok("fora da média: cartão com a pessoa E outra sai da média do mesmo jeito",
+       fora_da_media("X", ["beatriz", "nicollas"], _cfg_fm))
+    _mes_fm = [{"tempo_lista": {"DEMANDAS BLING": [300.0, 280.0],
+                                "EDIÇÃO": [60.0, 70.0]},
+                "tempo_lista_media": {"EDIÇÃO": [60.0, 70.0]},
+                "fora_media_qtd": 2,
+                "fora_media_colunas": {"DEMANDAS BLING"}}]
+    ok("fora da média: a média do time ignora os cartões recortados",
+       media_execucao(_mes_fm) == 65.0)
+    # E `tempo_lista` CONTINUA INTEIRA: a fila, os gráficos por coluna e o
+    # `placar.py` leem dela. Tirar o cartão dali seria apagar trabalho feito.
+    ok("fora da média: o trabalho continua em `tempo_lista`, inteiro",
+       sum(len(v) for v in _mes_fm[0]["tempo_lista"].values()) == 4)
+    # MÊS ANTIGO NÃO MUDA SOZINHO: o `placar_snapshot` já gravado não tem a
+    # chave nova, e o número que ele sempre deu tem de continuar o mesmo.
+    ok("fora da média: mês sem o recorte cai em `tempo_lista` e não muda",
+       media_execucao([{"tempo_lista": {"A": [100.0, 200.0]}}]) == 150.0)
+    # A REFERÊNCIA PESA O MESMO CONJUNTO QUE A MÉDIA. Se só uma usasse o
+    # recorte, o alvo mediria um conjunto e o realizado mediria outro.
+    _ref_fm, _n_fm = referencia_execucao(_mes_fm)
+    ok("fora da média: a referência pesa o MESMO conjunto que a média",
+       _n_fm == 2 and _ref_fm == (cfg_coluna("EDIÇÃO").get("tempo_min") or 0))
+    ok("fora da média: a barra DIZ quantos cartões saíram, e de onde",
+       "2 cartões da DEMANDAS BLING" in frase_fora_da_media(_mes_fm)
+       and "fora da média" in frase_fora_da_media(_mes_fm)
+       and frase_fora_da_media([{"tempo_lista": {"A": [1.0]}}]) == "")
+    ok("fora da média: um cartão só sai no singular",
+       frase_fora_da_media([dict(_mes_fm[0], fora_media_qtd=1)]).startswith(
+           "1 cartão da "))
+    # A REGRA É CONFIGURAÇÃO DE COLUNA, e não nome escrito no meio do código.
+    ok("fora da média: a regra sai da configuração da coluna, não do código",
+       "fora_da_media_de" in cfg_coluna("DEMANDAS BLING")
+       and cfg_coluna("COLUNA QUE NAO EXISTE").get("fora_da_media_de") == "")
+    # A GUARDA DAS DUAS TELAS MORA NA `analise_metas`, e não aqui: este
+    # auto-teste troca o `st` por um duplo, e importar a tela de metas dentro
+    # dele estoura no `@st.fragment` — o duplo não é chamável. Guarda que
+    # derruba o próprio verificador não mede nada.
+    # PELA CADEIA REAL (Forma 7), e não por um `tempo_lista_media` que eu
+    # escrevi à mão: tirar o filtro de `contar_cartoes` deixava TODAS as
+    # guardas acima verdes, porque nenhuma rodava o produtor. Esta roda.
+    def _card_fm(cid, lista, membros, minutos):
+        return {"id": cid, "idList": lista, "idMembers": list(membros),
+                "dueComplete": True, "name": cid,
+                "dateLastActivity": "2026-12-10T10:00:00.000Z",
+                "labels": [], "idLabels": [], "customFieldItems": []}
+
+    _g_mb_fm = dict(MEMBROS_ATIVOS)
+    MEMBROS_ATIVOS.clear()
+    MEMBROS_ATIVOS.update({"nicollas1": "Nicollas", "beatriz51": "Beatriz"})
+    try:
+        _listas_fm = {"LB": "DEMANDAS BLING", "LE": "EDIÇÃO"}
+        _cards_fm = [_card_fm("c1", "LB", ["nicollas1"], 300),
+                     _card_fm("c2", "LE", ["beatriz51"], 60)]
+        _d_fm = contar_cartoes(
+            _listas_fm, _cards_fm, {"nicollas1": "Nicollas",
+                                    "beatriz51": "Beatriz"},
+            "idp", "idt", "idi", None,
+            tempos={"c1": {"total": 300.0}, "c2": {"total": 60.0}},
+            conclusoes={}, janela_ini=None, entradas={},
+            prioridade_de=lambda nl: 5, regra_placar=True)
+        ok("fora da média (cadeia real): o cartão da BLING entra em "
+           "`tempo_lista` e NÃO no recorte",
+           _d_fm["tempo_lista"].get("DEMANDAS BLING") == [300.0]
+           and "DEMANDAS BLING" not in _d_fm["tempo_lista_media"]
+           and _d_fm["tempo_lista_media"].get("EDIÇÃO") == [60.0])
+        ok("fora da média (cadeia real): conta quantos saíram e de qual coluna",
+           _d_fm["fora_media_qtd"] == 1
+           and _d_fm["fora_media_colunas"] == {"DEMANDAS BLING"})
+        ok("fora da média (cadeia real): a média sai de 180 para 60",
+           media_execucao([_d_fm]) == 60.0)
+    finally:
+        MEMBROS_ATIVOS.clear()
+        MEMBROS_ATIVOS.update(_g_mb_fm)
+
+    ok("hm: minutos viram a unidade em que a equipe pensa o mês",
+       _hm(0) == "0h00" and _hm(90) == "1h30" and _hm(924) == "15h24"
+       and _hm(-90) == "1h30")
+    ok("tempo médio: a barra carrega a frase do recorte, e não cada tela a sua",
+       tempo_medio_equipe(_mes_fm, {}).get("fora_media")
+       == frase_fora_da_media(_mes_fm))
+
     ok("termômetro: critério sem alvo (ok=None) fica fora da média e da contagem",
        termometro_da_meta([{"pct": 100, "ok": True}, {"pct": 0, "ok": None}])
        == (100.0, 1, 1)

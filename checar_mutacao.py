@@ -5344,6 +5344,30 @@ MUTACOES = [
         ["python3", "meu_desempenho.py"],
     ),
     (
+        "o cartao da DEMANDAS BLING volta para a media do time (17/12)",
+        "placar_core.py",
+        "                if fora_da_media(nl, _users(card, membros_map)):\n",
+        "                if False:\n",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o cartao fora da media some de tempo_lista, apagando trabalho (17/12)",
+        "placar_core.py",
+        '                d["tempo_lista"].setdefault(nl, []).append(_min_col)\n',
+        "                if not fora_da_media(nl, _users(card, membros_map)):\n"
+        '                    d["tempo_lista"].setdefault(nl, []).append(_min_col)\n',
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "a Analise de Metas volta a ter a propria conta da media (17/12)",
+        "analise_metas.py",
+        "    return _pc.media_execucao(dados)\n",
+        '    _t = [x for r in dados for ts in (r.get("tempo_lista") or {}).values()\n'
+        "          for x in ts]\n"
+        "    return (sum(_t) / len(_t)) if _t else None\n",
+        ["python3", "analise_metas.py"],
+    ),
+    (
         'a busca da triagem volta a ler o nome como padrao: "+" nao acha (30/10)',
         "triagem.py",
         [('        trecho_l, na=False, regex=False)]', '        trecho_l, na=False)]')],
