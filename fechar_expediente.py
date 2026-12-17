@@ -221,6 +221,15 @@ def main(simular=False, agora=None):
     except Exception as e:
         _log(f"Anúncios programados: não rodaram ({type(e).__name__}: {str(e)[:120]}).")
 
+    # O ÍNDICE DOS ANÚNCIOS (dono, 17/12): a releitura completa das seis
+    # contas, uma vez por dia às 3h — fora do expediente, por isso antes da
+    # trava abaixo. A tela faz a rápida sozinha a cada abertura.
+    try:
+        import indice_anuncios as _ixa
+        _ixa.rodar_agendado(agora, _log, simular=simular)
+    except Exception as e:
+        _log(f"Índice de anúncios: não rodou ({type(e).__name__}: {str(e)[:120]}).")
+
     # A JANELA DE ANTES (17/12): até hoje era o CRON («*/15 12-23 * * 1-5»
     # UTC) quem impedia o resto desta rotina de rodar de madrugada e no fim
     # de semana. Com o cron 24 h, a trava passa a ser esta linha — e o resto

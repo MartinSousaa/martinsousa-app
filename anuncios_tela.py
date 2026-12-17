@@ -11,10 +11,13 @@ Um lugar só para os anúncios das seis contas (ML1–ML4, Shopee 1 e 2):
   programa. Só o que o Studio desativou e estava no ar antes.
 - EXCLUSÃO: a tela de `excluir_anuncios_ml` (sempre na hora).
 
-A BASE DA BUSCA é a planilha consolidada do Controle MS (o mesmo arquivo do
-`controle_ms`). A aba se acha pelo CABEÇALHO, não pelo nome. Lida no clique
-de «Buscar» e guardada 15 min: digitar não custa rede (Regra 8). A busca é
-TEXTO, nunca padrão (Regra 13): sem acento, sem maiúscula, e `in` puro.
+A BASE DA BUSCA (17/12) é o índice próprio montado pela API
+(`indice_anuncios`), guardado na planilha do Studio. Ao abrir a tela, uma
+atualização rápida roda em segundo plano (anúncio novo aparece); de
+madrugada, a completa. A busca filtra na memória: digitar não custa rede
+(Regra 8). É TEXTO, nunca padrão (Regra 13): sem acento, sem maiúscula,
+todas as palavras em qualquer ordem. A consolidada fica só como opção no
+«Ou subir planilha».
 
 QUEM EXECUTA: agora → threads de `pausar_anuncios` (conferem o status real
 antes); programado → linha na memória `anuncios_pausados`, e o Fim de
@@ -281,25 +284,36 @@ def separar(linhas, agora):
     return ja, prog, erros
 
 
-# ── A base (Controle MS) ──────────────────────────────────────────────────────
-@st.cache_data(ttl=900, show_spinner=False)
+# ── A base: o índice próprio (17/12) ─────────────────────────────────────────
+# A consolidada não está no Controle MS, e o dono não quer manter planilha:
+# a busca lê o índice montado pela API (`indice_anuncios`). A planilha
+# consolidada continua aceita no «Ou subir planilha», como opção.
+@st.cache_data(max_entries=2, show_spinner=False)
+def _base_da_versao(_ver):
+    import indice_anuncios as _ix
+    return anuncios_da_base(list(_ix.COLUNAS), _ix.linhas())
+
+
 def _base():
-    """(anúncios, nome da aba, erro). Abre o arquivo UMA vez."""
-    import controle_ms as _cm
-    dados, erro = _cm._bytes_do_arquivo()
-    if erro or not dados:
-        return [], "", erro or "o Controle MS não devolveu o arquivo"
-    wb = _cm._workbook(dados)
+    """(anúncios, origem, erro). Só no CLIQUE: a primeira vez depois de um
+    deploy lê a aba do índice (alguns segundos)."""
+    import indice_anuncios as _ix
     try:
-        for ws in wb.worksheets:
-            topo = next(ws.iter_rows(max_row=1, values_only=True), ())
-            if eh_base(topo):
-                cab, linhas = _cm.linhas_da_aba(ws)
-                return anuncios_da_base(cab, linhas), ws.title, ""
-        return [], "", ("não achei a aba consolidada no Controle MS (cabeçalho com Plataforma, "
-                        "Conta, ID do anúncio, Título). Abas: " + ", ".join(wb.sheetnames))
-    finally:
-        wb.close()
+        _ix.linhas()
+    except Exception as e:
+        return [], "índice", f"não li o índice de anúncios: {type(e).__name__}"
+    anuncios = _base_da_versao(_ix.versao())
+    if not anuncios:
+        _ix.em_fundo()
+        return [], "índice", ("o índice de anúncios ainda está vazio — a primeira carga começou "
+                              "(acompanhe no topo) e a busca funciona assim que ela terminar")
+    return anuncios, "índice", ""
+
+
+def _ao_atualizar():
+    import indice_anuncios as _ix
+    if not _ix.em_fundo(completa=True, intervalo_min=0):
+        st.session_state["anu_aviso"] = "o índice já está sendo atualizado"
 
 
 # ── Cliques ───────────────────────────────────────────────────────────────────
@@ -312,7 +326,7 @@ def _ao_buscar():
     st.session_state["anu_aviso"] = erro
     achados = buscar(anuncios, st.session_state.get("anu_busca", ""))
     if not achados and not erro:
-        st.session_state["anu_aviso"] = (f"nada achado na aba «{aba}» para "
+        st.session_state["anu_aviso"] = (f"nada achado no {aba} para "
                                          f"«{st.session_state.get('anu_busca', '')}»")
     st.session_state["anu_linhas"] = somar(st.session_state.get("anu_linhas") or [],
                                            [linha_da_tela(a) for a in achados])
@@ -475,7 +489,7 @@ def _ao_buscar_exc():
     anuncios, aba, erro = _base()
     achados = buscar(anuncios, st.session_state.get("anx_busca", ""))
     st.session_state["anx_aviso"] = erro or ("" if achados else
-                                             f"nada achado na aba «{aba}» para "
+                                             f"nada achado no {aba} para "
                                              f"«{st.session_state.get('anx_busca', '')}»")
     st.session_state["anx_linhas"] = somar(st.session_state.get("anx_linhas") or [],
                                            [linha_da_tela(a) for a in achados])
@@ -531,6 +545,21 @@ def _desarmar_exc():
 def _andamento():
     """UM fragmento, chamado sempre no mesmo lugar, sem st.rerun (a tela
     branca de 15/12, `excluir_anuncios_ml._painel`)."""
+    import indice_anuncios as _ix
+    t, e = _ix.topo(), _ix.estado()
+    txt = (f"Base atualizada em **{t[1] or '—'}** · **{t[0]}** anúncios" if t
+           else "Carregando o índice de anúncios…")
+    if e["rodando"]:
+        fases = [f"{NOMES_CONTA.get(c, c)} {v.get('fase', '')}"
+                 + (f" {v.get('feitos', 0)}/{v.get('total', 0)}" if v.get("total") else "")
+                 for c, v in e["contas"].items() if v.get("fase") != "pronta"]
+        txt += f" · atualizando ({e['modo']}): " + (", ".join(fases[-1:]) or "começando")
+    elif e["novos"]:
+        txt += f" · **+{e['novos']} anúncios novos** — clique 🔎 Buscar de novo para incluí-los"
+    st.caption(txt)
+    for c, v in e["contas"].items():
+        if v.get("erro"):
+            st.caption(f"⚠️ índice {NOMES_CONTA.get(c, c)}: {v['erro']}")
     a = _pa.andamento()
     for c in sorted(a):
         v = a[c]
@@ -754,6 +783,10 @@ def pagina(usuario_logado=None):
         st.error("Acesso restrito ao dono do Studio: esta tela desativa e exclui anúncios.")
         return
     st.markdown("### 📣 Anúncios — Mercado Livre e Shopee")
+    import indice_anuncios as _ix
+    _ix.em_fundo()          # a rápida: só uma thread, e no máximo a cada 2 min
+    st.button("🔄 Atualizar agora", key="anu_atualizar", on_click=_ao_atualizar,
+              help="Relê todos os anúncios das seis contas (demora alguns minutos)")
     _andamento()
     sub = st.radio("Sub-aba", SUBABAS, key="anu_sub", horizontal=True,
                    label_visibility="collapsed")
