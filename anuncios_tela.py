@@ -333,7 +333,7 @@ def _base():
 
 def _ao_atualizar():
     import indice_anuncios as _ix
-    if not _ix.em_fundo(completa=True, intervalo_min=0):
+    if not _ix.em_fundo(completa=True, intervalo_min=0, origem="botão Atualizar agora"):
         st.session_state["anu_aviso"] = "o índice já está sendo atualizado"
 
 
@@ -851,7 +851,7 @@ def pagina(usuario_logado=None):
         return
     st.markdown("### 📣 Anúncios — Mercado Livre e Shopee")
     import indice_anuncios as _ix
-    _ix.em_fundo()          # a rápida: só uma thread, e no máximo a cada 2 min
+    _ix.em_fundo(origem="tela aberta")          # a rápida: só uma thread, e no máximo a cada 2 min
     st.button("🔄 Atualizar agora", key="anu_atualizar", on_click=_ao_atualizar,
               help="Relê todos os anúncios das seis contas (demora alguns minutos)")
     _andamento()

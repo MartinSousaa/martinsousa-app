@@ -25,6 +25,7 @@ fechado (por padrão o Studio pede todos os status); se o SKU de variação do
 ML vem em `seller_custom_field` ou no atributo SELLER_SKU — lê os dois.
 """
 import threading
+import time
 from datetime import datetime
 
 ABA = "anuncios_indice"
@@ -44,7 +45,11 @@ FORMATO = "%d/%m/%Y %H:%M"
 HORA_COMPLETA = 3            # a rotina 24 h faz a completa às 3h (uma vez)
 
 _TRAVA = threading.Lock()
-_ESTADO = {"rodando": False, "modo": "", "contas": {}, "novos": 0, "fim": ""}
+_ESTADO = {"rodando": False, "modo": "", "contas": {}, "novos": 0, "fim": "",
+           "geracao": 0, "inicio": 0.0}
+LIMITE_SKU_S = 180           # a tabela de SKU (Controle MS) não pode segurar o índice
+TRAVADA_MIN = 60             # rodando há mais que isto = parada; a próxima começa por cima
+LOTE_ML = 100                # leitura do ML em pedaços: o andamento anda na tela
 _INDICE = {"linhas": None, "lido": ""}     # a cópia em memória (a aba é a fonte)
 
 
@@ -321,14 +326,36 @@ def _codigo_de(fonte=None, log=None):
         if log:
             log(f"Índice: sem a tabela de SKU ({type(e).__name__}); código do produto fica vazio.")
         return lambda sku: ""
+    if log and not erro:
+        log(f"Índice: tabela de SKU com {len(tab)} SKU(s).")
     norm = _es.normalizar_sku
     return lambda sku: str((tab.get(norm(sku)) or {}).get("produto") or "") if sku else ""
 
 
+def _codigo_com_limite(log, limite=None, fonte=None):
+    """`_codigo_de` com prazo. 17/12: em produção o índice não escreveu UMA
+    linha no log em 3 h — a tabela de SKU vem do Controle MS pelo Drive, e era
+    a única coisa lenta antes do primeiro log. Sem resposta no prazo, o código
+    do produto fica vazio NESTA passada, e o índice segue."""
+    caixa = {}
+    t = threading.Thread(target=lambda: caixa.update(f=_codigo_de(fonte=fonte, log=log)), daemon=True)
+    t.start()
+    t.join(LIMITE_SKU_S if limite is None else limite)
+    if "f" not in caixa:
+        log(f"Índice: a tabela de SKU (Controle MS) não respondeu em "
+            f"{LIMITE_SKU_S if limite is None else limite} s — código do produto vazio nesta passada.")
+        return lambda sku: ""
+    return caixa["f"]
+
+
 def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, chamar=None,
-              ler=None, gravar=None, agora=None, uid=None, codigo_de=None):
+              ler=None, gravar=None, agora=None, uid=None, codigo_de=None, origem="tela"):
     """Atualiza o índice, uma conta por vez. Síncrona (a tela a chama numa
-    thread; a rotina 24 h, direto). Devolve o estado final."""
+    thread; a rotina 24 h, direto). Devolve o estado final.
+
+    O LOG (Triagem, 17/12): a primeira linha sai ANTES de qualquer leitura, e
+    cada etapa diz quanto levou — em produção ele ficou mudo 3 h e não havia
+    como saber, por fora, se tinha rodado."""
     import pausar_anuncios as _pa
     import placar_core as _pc
     log = log or _pa.log_railway
@@ -337,20 +364,25 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
     gravar = gravar or gravar_aba
     uid = uid or _pa._uid
     modo = "completa" if completa else "rápida"
+    t0 = time.monotonic()
     with _TRAVA:
-        _ESTADO.update(rodando=True, modo=modo, contas={}, novos=0, fim="")
+        _ESTADO["geracao"] += 1
+        gen = _ESTADO["geracao"]
+        _ESTADO.update(rodando=True, modo=modo, contas={}, novos=0, fim="", inicio=t0)
+    log(f"Índice ({modo}, {origem}): começou")
     try:
         atual = ler()
     except Exception as e:
-        log(f"Índice: não li a aba ({type(e).__name__}).")
+        log(f"Índice: ERRO — não li a aba ({type(e).__name__}: {str(e)[:120]}).")
         with _TRAVA:
             _ESTADO.update(rodando=False, fim=f"não li o índice: {type(e).__name__}")
         return estado()
-    codigo_de = codigo_de or _codigo_de(log=log)
-    log(f"Índice ({modo}): começou, {len(atual)} linha(s) no índice")
-    novos_total = 0
+    log(f"Índice: aba lida, {len(atual)} linha(s) em {time.monotonic() - t0:.0f} s")
+    codigo_de = codigo_de or _codigo_com_limite(log)
+    novos_total, com_erro = 0, 0
     for conta in contas:
         agora_txt = (agora or _pc.agora_br()).strftime(FORMATO)
+        tc = time.monotonic()
         _por_conta(conta, fase="lendo a lista", feitos=0, total=0, erro="", novos=0)
         try:
             cred, erro = acesso(conta)
@@ -370,7 +402,12 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
                 saiu = [] if completa else [i for i in ja if i not in set(ids)]
                 _por_conta(conta, fase="lendo os anúncios", total=len(ler_ids))
                 import ml_api as _ml
-                lidos, falhas = _ml.ler_anuncios(conta, cred, ler_ids, ATRIB_ML, r_)
+                lidos, falhas = {}, {}
+                for k in range(0, len(ler_ids), LOTE_ML):   # o andamento anda na tela
+                    lo, fa = _ml.ler_anuncios(conta, cred, ler_ids[k:k + LOTE_ML], ATRIB_ML, r_)
+                    lidos.update(lo)
+                    falhas.update(fa)
+                    _por_conta(conta, feitos=min(k + LOTE_ML, len(ler_ids)))
                 novas = [l for i in ler_ids if i in lidos
                          for l in linhas_ml(conta, lidos[i], codigo_de, agora_txt)]
                 if falhas:
@@ -401,32 +438,69 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
             if completa and not novas and ja:
                 raise RuntimeError("a leitura voltou vazia — mantive o índice anterior")
             n_novos = len({l[2] for l in novas} - ja)
+            relidos = len(set(ler_ids) & ja)
+            fotos = len({l[2] for l in novas if str(l[13]).startswith("https://")})
+            with _TRAVA:
+                outra = _ESTADO["geracao"] != gen
+            if outra:
+                log(f"Índice {nome}: outra atualização começou por cima — esta para sem gravar.")
+                return estado()
             atual = trocar_conta(atual, conta, novas, None if completa else ler_ids, saiu)
             gravar(atual)
             with _TRAVA:
                 _INDICE["linhas"] = list(atual)
             novos_total += n_novos
             _por_conta(conta, fase="pronta", feitos=len(ler_ids), novos=n_novos)
-            log(f"Índice {nome}: {len(ler_ids)} lido(s), {n_novos} novo(s), {len(saiu)} saíram")
+            log(f"Índice {nome}: {len(ler_ids)} lido(s) — {n_novos} novo(s), {relidos} relido(s), "
+                f"{fotos} com foto, {len(saiu)} saíram, {len(falhas)} falha(s) — "
+                f"{time.monotonic() - tc:.0f} s")
         except Exception as e:
             msg = str(e) if isinstance(e, RuntimeError) else f"caiu: {type(e).__name__}"
+            com_erro += 1
             _por_conta(conta, fase="erro", erro=msg)
-            log(f"Índice {NOME[conta]}: ERRO — {msg}")
+            log(f"Índice {NOME[conta]}: ERRO — {msg} — {time.monotonic() - tc:.0f} s")
+    # `estado()` pega a trava: chamá-la DE DENTRO da trava travava o processo
+    # inteiro (o topo da tela também a pega) — a mutação achou, 17/12.
     with _TRAVA:
-        _ESTADO.update(rodando=False, novos=novos_total,
-                       fim=(agora or _pc.agora_br()).strftime(FORMATO))
-    log(f"Índice ({modo}): TERMINOU, {novos_total} novo(s)")
+        velha = _ESTADO["geracao"] != gen
+        if not velha:
+            _ESTADO.update(rodando=False, novos=novos_total,
+                           fim=(agora or _pc.agora_br()).strftime(FORMATO))
+    if velha:
+        return estado()
+    log(f"Índice ({modo}): TERMINOU em {(time.monotonic() - t0) / 60:.1f} min — "
+        f"{novos_total} novo(s), {com_erro} conta(s) com erro")
     return estado()
 
 
-def em_fundo(completa=False, intervalo_min=2):
+def _em_thread(completa, origem):
+    """O alvo da thread: nada escapa sem deixar linha no log."""
+    import pausar_anuncios as _pa
+    try:
+        atualizar(completa=completa, origem=origem)
+    except Exception as e:
+        _pa.log_railway(f"Índice: ERRO — a atualização caiu ({type(e).__name__}: {str(e)[:160]})")
+        with _TRAVA:
+            _ESTADO.update(rodando=False, fim="")
+
+
+def em_fundo(completa=False, intervalo_min=2, origem="tela", log=None):
     """Dispara a atualização numa thread, se nenhuma estiver rodando e a
-    última rápida tiver mais de `intervalo_min`. Sem rede aqui: só a thread."""
+    última rápida tiver mais de `intervalo_min`. Sem rede aqui: só a thread.
+
+    Uma que está «rodando» há mais de TRAVADA_MIN é dada como PARADA: a nova
+    começa, e a velha, se acordar, não grava (`geracao`). Antes, uma thread
+    presa travava o índice até o próximo deploy — inclusive o «Atualizar agora»."""
     import placar_core as _pc
+    import pausar_anuncios as _pa
+    log = log or _pa.log_railway
     with _TRAVA:
         if _ESTADO["rodando"]:
-            return False
-        if not completa and _ESTADO["fim"]:
+            parada = (time.monotonic() - _ESTADO["inicio"]) / 60 if _ESTADO["inicio"] else 0
+            if parada < TRAVADA_MIN:
+                return False
+            log(f"Índice: a atualização anterior está parada há {parada:.0f} min — começo outra.")
+        elif not completa and _ESTADO["fim"]:
             try:
                 ult = datetime.strptime(_ESTADO["fim"], FORMATO)   # agora_br é sem fuso
                 if (_pc.agora_br() - ult).total_seconds() < intervalo_min * 60:
@@ -434,7 +508,8 @@ def em_fundo(completa=False, intervalo_min=2):
             except ValueError:
                 pass
         _ESTADO["rodando"] = True
-    threading.Thread(target=atualizar, kwargs={"completa": completa}, daemon=True).start()
+        _ESTADO["inicio"] = time.monotonic()
+    threading.Thread(target=_em_thread, args=(completa, origem), daemon=True).start()
     return True
 
 
@@ -460,7 +535,7 @@ def rodar_agendado(agora, log, simular=False):
     except Exception as e:
         log(f"Índice: não anotei o dia da completa ({type(e).__name__}) — não rodei, para não repetir.")
         return None
-    return atualizar(completa=True, log=log, agora=agora)
+    return atualizar(completa=True, log=log, agora=agora, origem="rotina das 3h")
 
 
 # ── Conferência ──────────────────────────────────────────────────────────────
@@ -587,8 +662,51 @@ if __name__ == "__main__":
     ok("token que cai: erro DA CONTA, e as linhas dela ficam no índice",
        e["contas"]["ml3"]["fase"] == "erro" and "401" in e["contas"]["ml3"]["erro"]
        and any("ML3: ERRO" in l for l in logs))
-    ok("log: começo e TERMINOU", logs[0].startswith("Índice (rápida): começou")
-       and logs[-1] == "Índice (rápida): TERMINOU, 1 novo(s)")
+    ok("log: começo (com a origem) e TERMINOU com duração, novos e contas com erro",
+       logs[0] == "Índice (rápida, tela): começou"
+       and logs[-1].startswith("Índice (rápida): TERMINOU em ")
+       and logs[-1].endswith("1 novo(s), 1 conta(s) com erro"))
+    _l2 = next((l for l in logs if l.startswith("Índice ML2:")), "")
+    ok("log por conta: lidos, novos, relidos, fotos, saíram, falhas e tempo",
+       all(x in _l2 for x in ("1 lido(s)", "1 novo(s)", "0 relido(s)", "com foto", "0 saíram",
+                               "0 falha(s)", " s")))
+    # O 1º log sai ANTES de qualquer leitura (17/12: 3 h mudo em produção).
+    _lg = []
+    atualizar(contas=(), log=_lg.append, ler=lambda: (_ for _ in ()).throw(RuntimeError("cota")),
+              codigo_de=lambda s: "")
+    ok("aba que não abre: o log já disse que começou, e diz o erro",
+       _lg[0] == "Índice (rápida, tela): começou" and "ERRO" in _lg[1] and "cota" in _lg[1]
+       and not _ESTADO["rodando"])
+    # A tabela de SKU que não responde não segura o índice.
+    _lg = []
+    _t0 = time.monotonic()
+    _cl = _codigo_com_limite(_lg.append, limite=0.3, fonte=lambda: (time.sleep(3), ({}, ""))[1])
+    ok("tabela de SKU sem resposta: segue em segundos, código vazio, e avisa no log",
+       time.monotonic() - _t0 < 2 and _cl("X") == "" and "não respondeu" in _lg[0])
+    # Outra atualização começou por cima: a velha não grava.
+    _gv = []
+
+    def _ler_e_alguem_comeca():
+        with _TRAVA:
+            _ESTADO["geracao"] += 1
+        return list(idx)
+    _lg = []
+    atualizar(contas=("ml1",), log=_lg.append, acesso=lambda c: ("T", ""), req=_req, chamar=_chamar,
+              ler=_ler_e_alguem_comeca, gravar=_gv.append, uid=lambda c: "7", codigo_de=lambda s: "")
+    # A velha que termina com contas sem erro chega ao fim com outra rodando:
+    # não pode travar (estado() dentro da trava = processo parado).
+    def _ler_e_outra():
+        with _TRAVA:
+            _ESTADO["geracao"] += 1
+        return list(idx)
+    _fim = threading.Event()
+    threading.Thread(target=lambda: (atualizar(contas=("ml3",), log=lambda m: None,
+                                               acesso=lambda c: (None, "x"), ler=_ler_e_outra,
+                                               codigo_de=lambda s: ""), _fim.set()), daemon=True).start()
+    ok("a velha chega ao fim sem travar o processo", _fim.wait(5) and _TRAVA.acquire(timeout=1)
+       and (_TRAVA.release() or True))
+    ok("a atualização velha que acorda depois da nova NÃO grava, e diz no log",
+       not _gv and any("por cima" in l for l in _lg))
     ok("a memória do processo passa a ter o índice novo", any(r[2] == "MLB9" for r in _INDICE["linhas"]))
     # Índice de ANTES da foto (13 colunas): a rápida relê esses uma vez.
     _velho = [r[:13] for r in idx]
@@ -682,7 +800,7 @@ if __name__ == "__main__":
     import placar_core as _pc2
     import time
     _at_real, _rodou = atualizar, []
-    atualizar = lambda completa=False: _rodou.append(completa)
+    atualizar = lambda completa=False, origem="": _rodou.append(completa)
     try:
         with _TRAVA:
             _ESTADO.update(rodando=False, fim="")
@@ -695,6 +813,17 @@ if __name__ == "__main__":
         time.sleep(0.2)
         ok("em_fundo: 1ª dispara, 2ª em menos de 2 min não (e não cai), «Atualizar agora» dispara",
            a1 and not a2 and a3 and _rodou == [False, True])
+        # Rodando há mais de TRAVADA_MIN: dada como parada, a nova começa.
+        _lg = []
+        with _TRAVA:
+            _ESTADO.update(rodando=True, inicio=time.monotonic() - 5 * 60)
+        b1 = em_fundo(log=_lg.append)
+        with _TRAVA:
+            _ESTADO.update(rodando=True, inicio=time.monotonic() - (TRAVADA_MIN + 1) * 60)
+        b2 = em_fundo(log=_lg.append)
+        time.sleep(0.2)
+        ok("thread presa há mais de 1 h não trava o índice: a próxima começa, e o log diz",
+           not b1 and b2 and any("parada há" in l for l in _lg))
     finally:
         atualizar = _at_real
         with _TRAVA:
