@@ -123,8 +123,11 @@ def anuncios_da_base(cabecalho, linhas):
 
 def buscar(anuncios, texto):
     """Os anúncios que têm TODAS as palavras — título, SKU, nº, código, variação.
-    Texto, nunca padrão: «Porta 2 Relógio + Jóias» acha a si mesmo."""
-    palavras = norm(texto).split()
+    Texto, nunca padrão: «Porta 2 Relógio + Jóias» acha a si mesmo. Palavra
+    só de símbolo («+», «/», «-») não conta: 17/12, no índice real, «+» virava
+    palavra obrigatória e o nome que a equipe digita achava ZERO dos anúncios
+    «Porta Relógio Joias» das seis contas."""
+    palavras = [p for p in norm(texto).split() if any(c.isalnum() for c in p)]
     if not palavras:
         return []
     fora = []
@@ -832,6 +835,11 @@ if __name__ == "__main__":
     ok("TikTok aparece sem ação", base[2]["conta"] == "")
     ok("Regra 13: o nome real acha a si mesmo (+ e acento)",
        [a["item"] for a in buscar(base, "Porta 2 Relógio + Jóias")] == ["MLB111"])
+    _real = [{"titulo": "Porta Relógio Estojo 2 Jóias Couro", "item": "MLB9", "skus": [], "codigos": [],
+              "variacoes": []}]
+    ok("Regra 13 com o título REAL do índice (sem o «+»): o nome digitado acha",
+       [a["item"] for a in buscar(_real, "Porta 2 Relógio + Jóias")] == ["MLB9"]
+       and buscar(_real, " + / ") == [])
     ok("símbolos ( ) ? * passam, e sem acento/maiúscula",
        [a["item"] for a in buscar(base, "ALBUM (azul) ? 200 FOTOS*")] == ["22912345678"])
     ok("busca por SKU, nº, código e palavra",

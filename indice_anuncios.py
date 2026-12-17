@@ -221,7 +221,8 @@ def _aba():
     try:
         return pl.worksheet(ABA)
     except gspread.exceptions.WorksheetNotFound:
-        a = pl.add_worksheet(title=ABA, rows=10, cols=len(COLUNAS))
+        # +1 coluna: N1 guarda o dia da última completa (rodar_agendado).
+        a = pl.add_worksheet(title=ABA, rows=10, cols=len(COLUNAS) + 1)
         a.update("A1", [list(COLUNAS)], value_input_option="RAW")
         return a
 
@@ -236,7 +237,7 @@ def gravar_aba(linhas):
     a = _aba()
     corpo = [list(COLUNAS)] + [[("" if v is None else v) for v in r] for r in linhas]
     if a.row_count < len(corpo) or a.col_count < len(COLUNAS):
-        a.resize(rows=max(len(corpo), a.row_count), cols=len(COLUNAS))
+        a.resize(rows=max(len(corpo), a.row_count), cols=max(len(COLUNAS) + 1, a.col_count))
     a.batch_clear([f"A{len(corpo) + 1}:M{a.row_count}"]) if a.row_count > len(corpo) else None
     a.update("A1", corpo, value_input_option="RAW")
 
@@ -283,14 +284,23 @@ def _por_conta(conta, **kw):
 
 
 # ── A atualização (thread; nada do estado da sessão) ────────────────────────────
-def _codigo_de():
-    """SKU → produto do Studio (cadastro do estoque). Sem vínculo = ''."""
+def _codigo_de(fonte=None, log=None):
+    """SKU → produto do Studio (aba PREÇO DE CUSTO, a mesma do cadastro do
+    estoque). Sem vínculo = ''. `fonte` devolve (tabela, erro) — é o que
+    `estoque.tabela_de_sku_da_planilha` devolve (17/12: tratei como dicionário
+    e as três contas do ML caíram com AttributeError na primeira carga real)."""
     try:
         import estoque as _es
-        t = _es.tabela_de_sku_da_planilha() or {}
-        return lambda sku: str((t.get(_es.normalizar_sku(sku)) or {}).get("produto") or "") if sku else ""
-    except Exception:
+        tab, erro = (fonte or _es.tabela_de_sku_da_planilha)()
+        if erro and log:
+            log(f"Índice: sem a tabela de SKU ({str(erro)[:120]}); código do produto fica vazio.")
+        tab = tab if isinstance(tab, dict) else {}
+    except Exception as e:
+        if log:
+            log(f"Índice: sem a tabela de SKU ({type(e).__name__}); código do produto fica vazio.")
         return lambda sku: ""
+    norm = _es.normalizar_sku
+    return lambda sku: str((tab.get(norm(sku)) or {}).get("produto") or "") if sku else ""
 
 
 def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, chamar=None,
@@ -314,7 +324,7 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
         with _TRAVA:
             _ESTADO.update(rodando=False, fim=f"não li o índice: {type(e).__name__}")
         return estado()
-    codigo_de = codigo_de or _codigo_de()
+    codigo_de = codigo_de or _codigo_de(log=log)
     log(f"Índice ({modo}): começou, {len(atual)} linha(s) no índice")
     novos_total = 0
     for conta in contas:
@@ -391,7 +401,7 @@ def em_fundo(completa=False, intervalo_min=2):
             return False
         if not completa and _ESTADO["fim"]:
             try:
-                ult = datetime.strptime(_ESTADO["fim"], FORMATO).replace(tzinfo=_pc.FUSO)
+                ult = datetime.strptime(_ESTADO["fim"], FORMATO)   # agora_br é sem fuso
                 if (_pc.agora_br() - ult).total_seconds() < intervalo_min * 60:
                     return False
             except ValueError:
@@ -413,12 +423,17 @@ def rodar_agendado(agora, log, simular=False):
     if simular:
         log("  [simulado] atualizaria o índice de anúncios (completa)")
         return None
-    r = atualizar(completa=True, log=log, agora=agora)
+    # Anota o dia ANTES de rodar: a completa leva minutos, e a passada das
+    # 3h15 (outro processo) não pode começar uma segunda por cima.
     try:
-        _aba().update("N1", [[agora.strftime("%Y-%m-%d")]], value_input_option="RAW")
+        a = _aba()
+        if a.col_count < len(COLUNAS) + 1:
+            a.resize(cols=len(COLUNAS) + 1)
+        a.update("N1", [[agora.strftime("%Y-%m-%d")]], value_input_option="RAW")
     except Exception as e:
-        log(f"Índice: não anotei o dia da completa ({type(e).__name__}).")
-    return r
+        log(f"Índice: não anotei o dia da completa ({type(e).__name__}) — não rodei, para não repetir.")
+        return None
+    return atualizar(completa=True, log=log, agora=agora)
 
 
 # ── Conferência ──────────────────────────────────────────────────────────────
@@ -536,6 +551,87 @@ if __name__ == "__main__":
                    agora=datetime(2026, 12, 17, 11, 0, tzinfo=fz), codigo_de=lambda s: "")
     ok("completa vazia não apaga a conta (mantém o índice anterior, com erro)",
        not gravados and e2["contas"]["shp2"]["fase"] == "erro")
+    # O código do produto pela CADEIA real (Forma 7): o leitor de verdade do
+    # estoque, com só a planilha trocada. Ele devolve (tabela, erro).
+    import types as _ty
+    import pandas as _pd
+    import estoque as _es
+    _cms_fake = _ty.ModuleType("controle_ms")
+    _cms_fake.abas = lambda: (["PREÇO DE CUSTO."], "")
+    _cms_fake.ler = lambda aba: (_pd.DataFrame({"DATA": ["1"], "SKU": [" prj-01 "], "PRODUTO": ["Porta 2 Relógio + Jóias"],
+                                                "QUANTIDADE": [1], "CUSTO": ["R$ 12,50"]}), "")
+    _cms_real = sys.modules.get("controle_ms")
+    sys.modules["controle_ms"] = _cms_fake
+    try:
+        _cd = _codigo_de(fonte=_es._tabela_de_sku_sem_cache)
+        ok("código do produto pela cadeia real: SKU da plataforma acha o produto",
+           _cd("PRJ-01") == "Porta 2 Relógio + Jóias" and _cd("XX") == "" and _cd("") == "")
+        _l = linhas_ml("ml1", {"id": "MLB1", "title": "T", "status": "active",
+                               "seller_custom_field": "prj-01", "variations": []}, _cd, ag)
+        ok("e chega à linha do índice", _l and _l[0][10] == "Porta 2 Relógio + Jóias")
+        _cms_fake.abas = lambda: ([], "sem rede")
+        _lg = []
+        ok("sem a tabela: código vazio, avisado, e não derruba",
+           _codigo_de(fonte=_es._tabela_de_sku_sem_cache, log=_lg.append)("PRJ-01") == "" and _lg)
+    finally:
+        if _cms_real is not None:
+            sys.modules["controle_ms"] = _cms_real
+        else:
+            sys.modules.pop("controle_ms", None)
+    # A completa das 3h: uma por dia, o dia anotado ANTES, e a aba criada
+    # com 13 colunas ganha a 14ª (N1 fora da grade = erro do Sheets).
+    class _Ws:
+        col_count = len(COLUNAS)
+        n1 = ""
+        def acell(self, c): return _ty.SimpleNamespace(value=self.n1)
+        def resize(self, rows=None, cols=None): self.col_count = cols or self.col_count
+        def update(self, rng, v, value_input_option=None):
+            if rng == "N1":
+                if self.col_count < 14:
+                    raise RuntimeError("exceeds grid limits")
+                self.n1 = v[0][0]
+    _ws = _Ws()
+    _sh_real, _aba_real, _at_real = sys.modules.get("sheets"), _aba, atualizar
+    sys.modules["sheets"] = _ty.SimpleNamespace(planilha=lambda: _ty.SimpleNamespace(worksheet=lambda n: _ws))
+    _aba = lambda: _ws
+    _visto = []
+    atualizar = lambda **k: _visto.append(_ws.n1) or "rodou"
+    try:
+        _d = datetime(2026, 12, 18, 3, 0, tzinfo=fz)
+        r1 = rodar_agendado(_d, lambda m: None)
+        r2 = rodar_agendado(_d.replace(minute=15), lambda m: None)
+        r3 = rodar_agendado(datetime(2026, 12, 19, 4, 0, tzinfo=fz), lambda m: None)
+        ok("3h: roda uma vez, com o dia já anotado; 3h15 e 4h não rodam",
+           r1 == "rodou" and _visto == ["2026-12-18"] and r2 is None and r3 is None)
+    finally:
+        _aba, atualizar = _aba_real, _at_real
+        if _sh_real is not None:
+            sys.modules["sheets"] = _sh_real
+        else:
+            sys.modules.pop("sheets", None)
+    # em_fundo pela CADEIA: a 2ª abertura da tela compara com a hora de
+    # verdade (`agora_br`, sem fuso). 17/12: com fuso colado, a 2ª abertura
+    # da tela caía com TypeError — quem viu foi o navegador.
+    import placar_core as _pc2
+    import time
+    _at_real, _rodou = atualizar, []
+    atualizar = lambda completa=False: _rodou.append(completa)
+    try:
+        with _TRAVA:
+            _ESTADO.update(rodando=False, fim="")
+        a1 = em_fundo()
+        time.sleep(0.2)
+        with _TRAVA:
+            _ESTADO.update(rodando=False, fim=_pc2.agora_br().strftime(FORMATO))
+        a2 = em_fundo()
+        a3 = em_fundo(completa=True, intervalo_min=0)
+        time.sleep(0.2)
+        ok("em_fundo: 1ª dispara, 2ª em menos de 2 min não (e não cai), «Atualizar agora» dispara",
+           a1 and not a2 and a3 and _rodou == [False, True])
+    finally:
+        atualizar = _at_real
+        with _TRAVA:
+            _ESTADO.update(rodando=False, fim="")
     # A thread não lê session_state.
     import inspect
     fonte = inspect.getsource(sys.modules[__name__]).split("# ── Conferência")[0]
