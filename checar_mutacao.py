@@ -5347,6 +5347,13 @@ MUTACOES = [
         ["python3", "meu_desempenho.py"],
     ),
     (
+        "o duplo da tela deixa de cobrir a explicacao oficial das metas (17/12)",
+        "checar_tela.py",
+        "        _expl_md.st = f\n",
+        "",
+        ["python3", "checar_tela.py"],
+    ),
+    (
         'a busca da triagem volta a ler o nome como padrao: "+" nao acha (30/10)',
         "triagem.py",
         [('        trecho_l, na=False, regex=False)]', '        trecho_l, na=False)]')],
