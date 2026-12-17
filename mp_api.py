@@ -28,6 +28,18 @@ liberou (`money_release_status` diferente de "released"), como numa
 reclamação. Quando a resposta não traz esse campo, a data decide sozinha, e o
 retido sai zero: a tela diz quantos pagamentos vieram sem ele.
 
+SÓ ENTRA O QUE A CONTA RECEBE (15/12). A busca devolve também os pagamentos
+em que a conta é quem PAGA — compras feitas com ela. Eles vêm com
+`collector_id` vazio, sem pagador e com o líquido igual ao valor cheio (sem
+tarifa), e muitos ficam "pending" para sempre. Somados, eram R$ 8.760 do
+"retido" da ML1 (Studio R$ 9.034, painel do MP R$ 26). Agora só conta
+pagamento cujo `collector_id` é a própria conta — o número dela sai do token
+(`dono_do_token`), conferido contra `/users/me` nas quatro contas.
+
+RETIDO É DO DIA ANTERIOR PARA TRÁS. Pagamento com liberação HOJE que ainda
+não liberou está em processamento, e não preso: fica em "a liberar", no dia
+de hoje.
+
 QUAL TOKEN
 ----------
 1. `MP_TOKEN_ML1` … `MP_TOKEN_ML4`, nas Variáveis do Railway (o Access Token
@@ -50,6 +62,7 @@ As quatro contas são lidas em paralelo, e os tokens são buscados ANTES, fora
 da thread: `st.session_state` não se lê dentro de uma `threading.Thread`.
 """
 
+import re
 from datetime import datetime, timedelta
 
 import requests
@@ -114,6 +127,23 @@ def _buscar(tok, params):
         return (None, "Mercado Pago devolveu resposta que não é JSON")
 
 
+def dono_do_token(tok):
+    """O user_id da conta, que o Mercado Pago escreve no fim do token
+    (`APP_USR-<app>-<data>-<hash>-<user_id>`). None quando não casa."""
+    m = re.match(r"^APP_USR-\d+-\d+-[0-9a-f]+-(\d+)$", str(tok or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def _quem_recebe(pagamentos):
+    """Sem o número no token: o recebedor que mais aparece (as vendas)."""
+    cont = {}
+    for p in pagamentos:
+        c = p.get("collector_id")
+        if c is not None:
+            cont[c] = cont.get(c, 0) + 1
+    return max(cont, key=cont.get) if cont else None
+
+
 def _iso(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000-03:00")
 
@@ -166,20 +196,28 @@ def valor_liquido(p):
     return (max(liq - dev, 0.0), dev > 0)
 
 
-def classificar(pagamentos, agora):
+def classificar(pagamentos, agora, eu=None):
     """Soma por situação e por dia de liberação (no fuso de Brasília).
+
+    `eu` é o user_id da conta: só entra pagamento que ELA recebe. Sem `eu`,
+    entra quem tem recebedor (compra feita pela conta vem sem).
 
     {"a_liberar": R$, "retido": R$, "por_dia": {"AAAA-MM-DD": R$},
      "qtd_a_liberar": n, "qtd_retido": n, "sem_status": n,
-     "com_devolucao": n, "sem_data": n, "ignorados": n}
+     "com_devolucao": n, "sem_data": n, "ignorados": n, "pagos_pela_conta": n}
     """
     fuso = agora.tzinfo
+    hoje = agora.date()
     r = {"a_liberar": 0.0, "retido": 0.0, "por_dia": {}, "qtd_a_liberar": 0,
          "qtd_retido": 0, "sem_status": 0, "com_devolucao": 0, "sem_data": 0,
-         "ignorados": 0}
+         "ignorados": 0, "pagos_pela_conta": 0}
     for p in pagamentos:
         if str(p.get("status", "")).lower() != "approved":
             r["ignorados"] += 1
+            continue
+        recebedor = p.get("collector_id")
+        if recebedor is None or (eu is not None and str(recebedor) != str(eu)):
+            r["pagos_pela_conta"] += 1
             continue
         quando = _data(p.get("money_release_date"))
         if quando is None:
@@ -194,10 +232,11 @@ def classificar(pagamentos, agora):
         if valor <= 0:
             continue
         r["com_devolucao"] += devolveu
-        if quando > agora:
+        dia_lib = quando.astimezone(fuso).date() if fuso else quando.date()
+        if quando > agora or dia_lib >= hoje:
             r["a_liberar"] += valor
             r["qtd_a_liberar"] += 1
-            dia = quando.astimezone(fuso).date().isoformat() if fuso else quando.date().isoformat()
+            dia = dia_lib.isoformat()
             r["por_dia"][dia] = r["por_dia"].get(dia, 0.0) + valor
         elif situacao is not None:
             r["retido"] += valor
@@ -224,9 +263,10 @@ def ler_todas(agora=None, contas=CONTAS, buscar=None, obter_token=None):
             return c, {"fonte": fonte, "erro": erro, "total": 0, "lidos": 0,
                        "incompleto": False, **vazio}
         lido = ler_conta(tok, agora, buscar)
+        eu = dono_do_token(tok) or _quem_recebe(lido["pagamentos"])
         return c, {"fonte": fonte, "erro": lido["erro"], "total": lido["total"],
                    "lidos": lido["lidos"], "incompleto": lido["lidos"] < lido["total"],
-                   **classificar(lido["pagamentos"], agora)}
+                   **classificar(lido["pagamentos"], agora, eu)}
 
     with ThreadPoolExecutor(max_workers=4) as ex:
         return dict(ex.map(_uma, contas))
@@ -275,6 +315,7 @@ if __name__ == "__main__":
     # em transaction_details, a data é texto ISO com fuso.
     def pg(dia_hora, liq, status="approved", rel="pending", dev=0, bruto=None):
         p = {"id": "1", "status": status, "money_release_date": dia_hora,
+             "collector_id": 233026091,
              "transaction_amount": bruto or liq * 1.15,
              "transaction_amount_refunded": dev,
              "transaction_details": {"net_received_amount": liq,
@@ -305,6 +346,71 @@ if __name__ == "__main__":
     ok("conta a devolução parcial", c["com_devolucao"] == 1)
     ok("conta quem veio sem data, e quem não está aprovado",
        c["sem_data"] == 1 and c["ignorados"] == 1)
+
+    # ── O RETIDO 340× MAIOR (15/12) — com pagamentos REAIS da ML1 ──────
+    #
+    # Os sete abaixo vieram da resposta de /v1/payments/search da ML1 (user
+    # 233026091) em 15/12, cortados aos campos que o Studio lê, e não foram
+    # escritos à mão (Forma 7). O Studio mostrava R$ 9.034 de retido; o painel
+    # do Mercado Pago, R$ 26. A diferença eram as COMPRAS da conta: vêm com
+    # collector_id vazio, sem pagador, e ficam "pending" para sempre.
+    REAIS = [
+        {"id": 182940860763, "status": "approved", "status_detail": "accredited",  # venda retida
+         "money_release_date": "2026-10-22T16:26:27.000-04:00", "money_release_status": "pending",
+         "collector_id": 233026091, "transaction_amount": 39.99, "transaction_amount_refunded": 0,
+         "transaction_details": {"net_received_amount": 26.54, "total_paid_amount": 39.99},
+         "payer": {"id": "3762788510"}},
+        {"id": 174440788848, "status": "approved", "status_detail": "accredited",  # compra
+         "money_release_date": "2026-08-18T11:20:58.000-04:00", "money_release_status": "pending",
+         "collector_id": None, "transaction_amount": 2028.03, "transaction_amount_refunded": 0,
+         "transaction_details": {"net_received_amount": 2028.03, "total_paid_amount": 1946.23},
+         "payer": {"id": None}},
+        {"id": 183160450835, "status": "approved", "status_detail": "partially_refunded",  # compra
+         "money_release_date": "2026-10-14T17:14:59.000-04:00", "money_release_status": "pending",
+         "collector_id": None, "transaction_amount": 68.9, "transaction_amount_refunded": 44,
+         "transaction_details": {"net_received_amount": 68.9, "total_paid_amount": 68.9},
+         "payer": {"id": None}},
+        {"id": 174316475305, "status": "approved", "status_detail": "accredited",  # compra liberada
+         "money_release_date": "2026-09-01T13:40:09.000-04:00", "money_release_status": "released",
+         "collector_id": None, "transaction_amount": 119.9, "transaction_amount_refunded": 0,
+         "transaction_details": {"net_received_amount": 36.01, "total_paid_amount": 119.9},
+         "payer": {"id": None}},
+        {"id": 192676006495, "status": "approved", "status_detail": "accredited",  # libera hoje
+         "money_release_date": "2026-12-15T18:27:04.000-04:00", "money_release_status": "pending",
+         "collector_id": 233026091, "transaction_amount": 161.99, "transaction_amount_refunded": 0,
+         "transaction_details": {"net_received_amount": 135.26, "total_paid_amount": 161.99},
+         "payer": {"id": "213846073"}},
+        {"id": 193143705261, "status": "approved", "status_detail": "accredited",  # a liberar
+         "money_release_date": "2026-12-20T06:47:24.000-04:00", "money_release_status": "pending",
+         "collector_id": 233026091, "transaction_amount": 59.99, "transaction_amount_refunded": 0,
+         "transaction_details": {"net_received_amount": 41.84, "total_paid_amount": 59.99},
+         "payer": {"id": "157735581"}},
+        {"id": 172427449286, "status": "approved", "status_detail": "accredited",  # liberada
+         "money_release_date": "2026-08-18T10:47:38.000-04:00", "money_release_status": "released",
+         "collector_id": 233026091, "transaction_amount": 42.29, "transaction_amount_refunded": 0,
+         "transaction_details": {"net_received_amount": 27.7, "total_paid_amount": 42.29},
+         "payer": {"id": "3595330989"}},
+    ]
+    NOITE = datetime(2026, 12, 15, 22, 30, tzinfo=BR)
+    ok("o dono do token é o user_id do fim dele (conferido contra /users/me)",
+       dono_do_token("APP_USR-4741-121510-0a1b2c-233026091") == 233026091
+       and dono_do_token("lixo") is None and dono_do_token("") is None)
+    # Pela CADEIA: ler_todas com o token no formato real, e não classificar sozinha.
+    _lidas_r = ler_todas(NOITE, contas=("ml1",),
+                         buscar=lambda t, prm: ({"paging": {"total": len(REAIS)}, "results": REAIS}, ""),
+                         obter_token=lambda c: ("APP_USR-4741-121510-0a1b2c-233026091", "ml", ""))
+    _r = _lidas_r["ml1"]
+    ok(f"pagamento REAL: compra da conta não é retido (retido={_r['retido']:.2f}, o certo é 26,54)",
+       abs(_r["retido"] - 26.54) < 1e-6 and _r["qtd_retido"] == 1)
+    ok("pagamento REAL: as três compras saem, e a tela é avisada",
+       _r["pagos_pela_conta"] == 3)
+    ok("pagamento REAL: o que libera HOJE e ainda não liberou é 'a liberar', no dia de hoje",
+       abs(_r["a_liberar"] - (135.26 + 41.84)) < 1e-6
+       and abs(_r["por_dia"].get("2026-12-15", 0) - 135.26) < 1e-6)
+    ok("sem o número no token, o recebedor que mais aparece decide igual",
+       abs(classificar(REAIS, NOITE, _quem_recebe(REAIS))["retido"] - 26.54) < 1e-6)
+    ok("compra de OUTRA conta com recebedor preenchido também sai",
+       classificar([dict(REAIS[0], collector_id=999)], NOITE, 233026091)["retido"] == 0)
 
     # Paginação: o total do MP é o juiz.
     def fabrica(n_total, falha_em=None):

@@ -44,6 +44,9 @@ def avisos(lidas):
         if v.get("sem_data"):
             saida.append(f"**{n}**: {v['sem_data']} pagamento(s) aprovados sem data de "
                          "liberação ficaram de fora.")
+        if v.get("pagos_pela_conta"):
+            saida.append(f"**{n}**: {v['pagos_pela_conta']} pagamento(s) em que a conta "
+                         "PAGOU (compras feitas com ela) ficaram de fora — não são dinheiro a receber.")
         if v.get("ignorados"):
             saida.append(f"**{n}**: {v['ignorados']} pagamento(s) não aprovados vieram na "
                          "busca e ficaram de fora.")
@@ -155,10 +158,13 @@ if __name__ == "__main__":
     def buscar(tok, params):
         if tok == "t-ml2":
             return (None, "Mercado Pago recusou o token (401)")
+        # collector_id: todo pagamento real o traz (a venda vem com a conta).
         res = [{"status": "approved", "money_release_date": "2026-11-14T10:00:00.000-04:00",
                 "money_release_status": "pending", "transaction_amount_refunded": 0,
+                "collector_id": 233026091,
                 "transaction_details": {"net_received_amount": 100.0}},
                {"status": "approved", "money_release_date": "2026-11-30T10:00:00.000-04:00",
+                "collector_id": 233026091,
                 "transaction_details": {"net_received_amount": 50.0}}]
         return ({"paging": {"total": 2}, "results": res}, "")
 

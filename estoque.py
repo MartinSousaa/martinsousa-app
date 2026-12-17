@@ -2457,6 +2457,16 @@ if __name__ == "__main__":
     ok("linha_de_sku_nova: qtd 1, custo na coluna do lado (atacado), nome sem espaço duplo",
        _st15[0]["qtd"] == "1" and _st15[0]["custo_atacado"] == "5,60" and not _st15[0]["custo_varejo"]
        and _st15[0]["sku"] == "MS-0560" and _st15[0]["produto"] == "Porta 2 Relógio + Jóias")
+    # gravar_sku: vai para a aba DO STUDIO, nunca para a do Controle MS.
+    _gs = []
+    _orig_anx = globals()["_anexar"]
+    try:
+        globals()["_anexar"] = lambda nome, colunas, linhas: _gs.append((nome, colunas, linhas)) or len(linhas)
+        gravar_sku(_st15[0])
+    finally:
+        globals()["_anexar"] = _orig_anx
+    ok("gravar_sku: grava UMA linha na aba estoque_skus do Studio (não na PREÇO DE CUSTO do Controle MS)",
+       _gs == [(ABA_SKUS, COL_SKUS, [_st15[0]])] and ABA_SKUS != ABA_SKU)
     _c5 = consulta_por_custo(_tb15, _st15, "5,60")
     ok("consulta_por_custo: o SKU criado no Studio é achado na consulta seguinte (as DUAS fontes)",
        _c5["tipo"] == "achou" and _c5["sku"] == "MS-0560" and _c5["produto"] == "Porta 2 Relógio + Jóias")

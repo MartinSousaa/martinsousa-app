@@ -230,6 +230,32 @@ def finalizadas(vistos):
                   key=lambda v: (v.get("saiu_em", ""), v.get("titulo", "")), reverse=True)
 
 
+def leitura_das_contas(lidas, contas):
+    """[(conta, texto)] do que a rodada LEU de cada conta. Pura.
+
+    POR QUE EXISTE (Triagem, 14/12): a rotina passou de 28/10 a 14/12 sem ver
+    nenhuma promoção em andamento, enquanto a tela via — e o log dizia só
+    "218 anúncio(s) fora de promoção". A leitura de cada conta guardava o
+    motivo em `avisos` (`promocoes_ml.ler_todas`) e ninguém o escrevia: o
+    limite silencioso. Conta que não leu agora aparece com o motivo."""
+    saida = []
+    for c in contas:
+        d = (lidas or {}).get(c)
+        if d is None:
+            saida.append((c, "NÃO LIDA — a conta não voltou da leitura"))
+            continue
+        avisos = [str(a) for a in d.get("avisos") or [] if a]
+        n_of = len(d.get("ofertas") or [])
+        if not n_of and not d.get("promocoes") and avisos:
+            saida.append((c, "NÃO LIDA — " + " · ".join(avisos)[:300]))
+        else:
+            txt = f"{d.get('promocoes', 0)} promoção(ões), {n_of} oferta(s)"
+            if avisos:
+                txt += " · avisos: " + " · ".join(avisos)[:300]
+            saida.append((c, txt))
+    return saida
+
+
 def deve_rodar(estado, agora):
     """Uma rodada por dia, na primeira passada depois das 8h. Pura."""
     return agora.hour >= HORA_DA_RODADA and estado.get("ultimo_dia") != agora.strftime("%Y-%m-%d")
@@ -331,6 +357,9 @@ def rodar(agora, simular=False, log=print, forcar=False):
     dados = _pm.agrupar(lidas)
     hoje_txt = agora.strftime("%Y-%m-%d")
     quando = agora.strftime("%Y-%m-%d %H:%M")
+    leitura = leitura_das_contas(lidas, _ml.CONTAS)
+    for c, txt in leitura:
+        log(f"Promoções: {c.upper()}: {txt}")
     regras = ler_regras(carregar_regras())
 
     # O desconto do vendedor não aparece nas listas de campanha: ele é lido
@@ -393,12 +422,15 @@ def rodar(agora, simular=False, log=print, forcar=False):
         log_linhas.append([quando, modo, "recriar", conta, it, titulo, "Desconto do vendedor",
                            pct, "", res])
     if not simular:
-        _registrar(log_linhas)
+        _registrar([[quando, modo, "leitura", c, "", "", "", "", "", txt]
+                    for c, txt in leitura] + log_linhas)
         est["ultimo_dia"] = hoje_txt
         gravar_estado(est)
     log(f"Promoções: {len(log_linhas)} decisão(ões) em modo {modo}, {feitos} gravada(s) no ML; "
+        f"{len(andamento)} anúncio(s) em andamento; "
         f"{len(finalizadas(vistos))} anúncio(s) fora de promoção.")
-    return {"rodou": True, "modo": modo, "decisoes": log_linhas, "feitos": feitos}
+    return {"rodou": True, "modo": modo, "decisoes": log_linhas, "feitos": feitos,
+            "leitura": leitura, "andamento": len(andamento)}
 
 
 def main(simular=False, agora=None, log=print):
@@ -572,6 +604,21 @@ if __name__ == "__main__":
            and {x[2] for x in _r["decisoes"]} == {"entrar", "recriar"}
            and any(x[9] == "entraria" for x in _r["decisoes"])
            and any(x[9] == "recriaria" for x in _r["decisoes"]))
+        _ditos = []
+        _pm_lt = _pm.ler_todas
+        _pm.ler_todas = lambda: {"ml1": {"ofertas": [], "titulos": {}, "promocoes": 0,
+                                         "avisos": ["faltam ML_CLIENT_ID e ML_CLIENT_SECRET"]}}
+        try:
+            _r3 = rodar(datetime(2026, 10, 28, 9, 0, tzinfo=_F), simular=True, forcar=True,
+                        log=_ditos.append)
+        finally:
+            _pm.ler_todas = _pm_lt
+        ok("rodada: conta que não leu aparece no log COM o motivo (14/12)",
+           any("ML1: NÃO LIDA — faltam ML_CLIENT_ID" in t for t in _ditos)
+           and any("ML2: NÃO LIDA — a conta não voltou" in t for t in _ditos)
+           and dict(_r3["leitura"])["ml1"].startswith("NÃO LIDA"))
+        ok("rodada: o resumo diz quantos anúncios estão em andamento",
+           any("0 anúncio(s) em andamento" in t for t in _ditos))
         globals()["estado"] = lambda: {}
         _r2 = rodar(datetime(2026, 10, 28, 9, 0, tzinfo=_F), simular=True, forcar=True,
                     log=lambda *a: None)
