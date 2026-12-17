@@ -35,9 +35,11 @@ NOMES_CONTA = {"ml1": "ML1", "ml2": "ML2", "ml3": "ML3", "ml4": "ML4",
 COLUNAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "Ação", "Data", "Hora")
 ACOES = {"desativar": "paused", "reativar": "active", "excluir": "excluir"}
 SUBABAS = ("Desativação", "Reativação", "Exclusão")
-# O cron do Fim de Expediente (Railway, conferido em 17/12): «*/15 12-23 * * 1-5»
-# em UTC = de 15 em 15 min, 9h00–20h45 de Brasília, segunda a sexta.
-CRON_HORA_INI, CRON_HORA_FIM, CRON_PASSO = 9, 20, 15
+# O cron do Fim de Expediente (Railway, mudado e lido de volta em 17/12, com
+# o sim do dono): «*/15 * * * *» = de 15 em 15 min, 24 h, todos os dias. Era
+# «*/15 12-23 * * 1-5» (9h–20h45 seg–sex); a trava dessa janela passou para
+# `fechar_expediente.na_janela_de_antes`, e os anúncios rodam a qualquer hora.
+CRON_PASSO = 15
 
 
 # ── Puras ─────────────────────────────────────────────────────────────────────
@@ -161,19 +163,12 @@ def quando(txt, fuso):
 
 def hora_real(pedido):
     """A hora em que o Fim de Expediente vai mesmo rodar: o próximo quarto de
-    hora dentro de 9h00–20h45, segunda a sexta (o cron de 17/12)."""
+    hora, a qualquer hora e dia (o cron 24 h de 17/12)."""
     t = pedido.replace(second=0, microsecond=0)
     if t < pedido:
         t += timedelta(minutes=1)
     if t.minute % CRON_PASSO:
         t += timedelta(minutes=CRON_PASSO - t.minute % CRON_PASSO)
-    for _ in range(10):
-        if t.weekday() < 5 and CRON_HORA_INI <= t.hour <= CRON_HORA_FIM:
-            return t
-        if t.weekday() < 5 and t.hour < CRON_HORA_INI:
-            t = t.replace(hour=CRON_HORA_INI, minute=0)
-            continue
-        t = (t + timedelta(days=1)).replace(hour=CRON_HORA_INI, minute=0)
     return t
 
 
@@ -550,7 +545,7 @@ def _desativacao(usuario_logado):
     if rd and rh:
         h = datetime.combine(rd, rh).replace(tzinfo=agora.tzinfo)
         st.caption(f"Reativa às **{hora_real(h):%d/%m %H:%M}** (o Fim de Expediente roda de 15 "
-                   "em 15 min, 9h–20h45, seg–sex)")
+                   "em 15 min, 24 h, todos os dias)")
     nome = str(st.session_state.get("anu_nome") or "").strip()
     n = len(ja) + len(prog)
     if not n:
@@ -744,14 +739,13 @@ if __name__ == "__main__":
     ok("hora real: arredonda ao próximo quarto de hora",
        hora_real(datetime(2026, 12, 17, 10, 7, tzinfo=fz)) == datetime(2026, 12, 17, 10, 15, tzinfo=fz)
        and hora_real(datetime(2026, 12, 17, 10, 15, tzinfo=fz)) == datetime(2026, 12, 17, 10, 15, tzinfo=fz))
-    ok("hora real: 21h vira 9h do dia útil seguinte; 7h vira 9h",
-       hora_real(datetime(2026, 12, 17, 21, 0, tzinfo=fz)) == datetime(2026, 12, 18, 9, 0, tzinfo=fz)
-       and hora_real(datetime(2026, 12, 17, 7, 0, tzinfo=fz)) == datetime(2026, 12, 17, 9, 0, tzinfo=fz))
-    ok("hora real: sábado e domingo vão para segunda 9h; 20h50 também",
-       hora_real(datetime(2026, 12, 19, 12, 0, tzinfo=fz)) == datetime(2026, 12, 21, 9, 0, tzinfo=fz)
-       and hora_real(datetime(2026, 12, 18, 20, 50, tzinfo=fz)) == datetime(2026, 12, 21, 9, 0, tzinfo=fz))
-    ok("hora real: 08:00 de 04/01/2027 (segunda) executa 09:00",
-       hora_real(datetime(2027, 1, 4, 8, 0, tzinfo=fz)) == datetime(2027, 1, 4, 9, 0, tzinfo=fz))
+    ok("hora real (cron 24 h): 21h, 3h da manhã e sábado rodam na hora pedida",
+       hora_real(datetime(2026, 12, 17, 21, 0, tzinfo=fz)) == datetime(2026, 12, 17, 21, 0, tzinfo=fz)
+       and hora_real(datetime(2026, 12, 18, 3, 0, tzinfo=fz)) == datetime(2026, 12, 18, 3, 0, tzinfo=fz)
+       and hora_real(datetime(2026, 12, 19, 12, 0, tzinfo=fz)) == datetime(2026, 12, 19, 12, 0, tzinfo=fz))
+    ok("hora real: 08:00 de 04/01/2027 executa 08:00; 23h50 vai para 00h00 do dia seguinte",
+       hora_real(datetime(2027, 1, 4, 8, 0, tzinfo=fz)) == datetime(2027, 1, 4, 8, 0, tzinfo=fz)
+       and hora_real(datetime(2026, 12, 17, 23, 50, tzinfo=fz)) == datetime(2026, 12, 18, 0, 0, tzinfo=fz))
 
     ls = [dict(linha_da_tela(a), marcado=True) for a in base]
     ls[1]["desativar_em"] = "20/12/2026 19:00"
