@@ -117,14 +117,17 @@ def anuncios_da_base(cabecalho, linhas):
 
 
 def buscar(anuncios, texto):
-    """Os anúncios em que o texto aparece — título, SKU, nº, código, variação.
+    """Os anúncios que têm TODAS as palavras — título, SKU, nº, código, variação.
     Texto, nunca padrão: «Porta 2 Relógio + Jóias» acha a si mesmo."""
-    q = norm(texto)
-    if not q:
+    palavras = norm(texto).split()
+    if not palavras:
         return []
-    return [a for a in anuncios
-            if q in norm(" ".join([a["titulo"], a["item"], *a["skus"], *a["codigos"],
-                                   *a["variacoes"]]))]
+    fora = []
+    for a in anuncios:
+        onde = norm(" ".join([a["titulo"], a["item"], *a["skus"], *a["codigos"], *a["variacoes"]]))
+        if all(p in onde for p in palavras):      # todas as palavras, em qualquer ordem
+            fora.append(a)
+    return fora
 
 
 def linha_da_tela(a, desativar_em=""):
@@ -709,6 +712,25 @@ if __name__ == "__main__":
        conta_da_linha("ML", "ML1") == "ml1" and conta_da_linha("Mercado Livre", "2") == "ml2"
        and conta_da_linha("Shopee", "SHP1") == "shp1" and conta_da_linha("Shopee", "Shopee 1") == "shp1"
        and conta_da_linha("Shein", "Shein") == "" and conta_da_linha("Mercado Livre", "9") == "")
+
+    # A FORMA REAL (Triagem, 17/12, aba «Anúncios», 13.009 linhas): coluna A
+    # vazia até no cabeçalho, Status «Ativo», SKU de outra conta, TikTok 1,
+    # SHN1, ID da variação vazio.
+    CAB2 = [None] + CAB
+    LIN2 = [[None] + L("Shopee", "SHP1", 22912345678, "Porta 2 Relógio + Jóias", "", "ML2-448799"),
+            [None] + L("Mercado Livre", "ML4", "MLB444", "Caneca", "", ""),
+            [None] + L("TikTok", "TikTok 1", "TT9", "Porta Jóias", "", ""),
+            [None] + L("Shein", "SHN2", "SH9", "Porta Jóias Shein", "", "")]
+    for r in LIN2:
+        r[9] = "Ativo"
+    b2 = anuncios_da_base(CAB2, LIN2)
+    ok("forma real: coluna A vazia, a aba é reconhecida",
+       eh_base(CAB2) and [a["conta"] for a in b2] == ["shp1", "ml4", "", ""])
+    ok("forma real: SKU de outra conta acha o anúncio desta; status «Ativo» chega",
+       [a["item"] for a in buscar(b2, "ml2-448799")] == ["22912345678"] and b2[0]["status"] == "Ativo")
+    ok("forma real: TikTok 1 e SHN2 aparecem, sem ação",
+       {a["item"] for a in buscar(b2, "porta joias")} == {"22912345678", "TT9", "SH9"}
+       and [a["item"] for a in buscar(b2, "joias shein porta")] == ["SH9"])
 
     # Várias buscas somam nos marcados, em ordem estável.
     l1 = [linha_da_tela(a) for a in buscar(base, "porta")]
