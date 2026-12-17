@@ -5347,6 +5347,23 @@ MUTACOES = [
         ["python3", "meu_desempenho.py"],
     ),
     (
+        "a Analise de Metas volta a escrever a URL so na troca de sub-aba (15/12)",
+        "analise_metas.py",
+        '    if str(st.query_params.get("aba_am", "")) != _aba_sel:\n'
+        '        st.query_params["aba_am"] = _aba_sel\n',
+        "    if False:\n"
+        '        st.query_params["aba_am"] = _aba_sel\n',
+        ["python3", "checar_alcance.py"],
+    ),
+    (
+        "a sub-aba do colaborador volta a ser lida da URL sem nunca escrever (15/12)",
+        "meu_desempenho.py",
+        "    if str(st.query_params.get(CHAVE_ABA, \"\")) != _escolhida:\n"
+        "        st.query_params[CHAVE_ABA] = _escolhida\n",
+        "\n",
+        ["python3", "checar_alcance.py"],
+    ),
+    (
         'a busca da triagem volta a ler o nome como padrao: "+" nao acha (30/10)',
         "triagem.py",
         [('        trecho_l, na=False, regex=False)]', '        trecho_l, na=False)]')],
