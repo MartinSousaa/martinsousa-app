@@ -5956,6 +5956,20 @@ MUTACOES = [
         "        if quando > agora:\n",
         ["python3", "mp_api.py"],
     ),
+    (
+        "o auto-teste volta a falar com a planilha de verdade (17/12)",
+        "lancamentos.py",
+        "    import duplo_planilha as _dup_t\n    _dup_t.instalar()\n",
+        "",
+        ["python3", "checar_autoteste.py"],
+    ),
+    (
+        "o verificador volta a contar 'nao medido' como medido (17/12)",
+        "checar_autoteste.py",
+        '        return nome, [], f"n\u00e3o medido: passou de {TETO_POR_MODULO}s"\n',
+        '        return nome, [], ""\n',
+        ["python3", "checar_autoteste.py", "--autoteste"],
+    ),
 ]
 
 
