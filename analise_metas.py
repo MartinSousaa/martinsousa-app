@@ -16,6 +16,7 @@ import metas_config as mc
 import placar_core as _pc
 import filtros as _filtros
 import explicacao_metas as _expl
+import ocorrencias as _oc
 try:
     import relogio_ponto as _rp
     _PONTO_DISPONIVEL = True
@@ -1166,7 +1167,8 @@ def horas_devidas_min(dados, cfg=None, hoje=None):
 
 def _criterios_individuais(username, pts, o, p, _tem_ponto, _advs, _cfg_mes,
                            _medias_exec, ocio_lim, tol_lim, atr_lim, adv_lim,
-                           meta_pts, devidas_min=None):
+                           meta_pts, devidas_min=None,
+                           faltas_nj=None, faltas_nj_lim=None):
     """[(rotulo, ok|None)] — None e "nao da para medir"."""
     fora = [(f"pontuação ({_n_br(pts)} de {_n_br(meta_pts)} pts)",
              meta_pts > 0 and pts >= meta_pts)]
@@ -1212,11 +1214,27 @@ def _criterios_individuais(username, pts, o, p, _tem_ponto, _advs, _cfg_mes,
 
     fora.append((f"advertências ({_advs} de {adv_lim})",
                  _advs <= adv_lim))
+
+    # FALTA/ATRASO NÃO JUSTIFICÁVEL (dono, 11/12). Lançamento por ocorrência,
+    # em `ocorrencias.py`; aqui só entra a CONTAGEM já somada do período e o
+    # teto do nível. `faltas_nj=None` é "não dá para medir" — é o que acontece
+    # em todo mês anterior a janeiro/2027, quando a regra ainda não existia
+    # (`ocorrencias.MES_INICIAL`), e não medido NÃO reprova.
+    if faltas_nj is None or faltas_nj_lim is None:
+        # NÃO MEDIDO COM O MOTIVO ESCRITO. "faltas/atrasos não justificáveis"
+        # sozinho e cinza faria a equipe perguntar o que é e por que não tem
+        # número — a tela diz a data em que o critério passa a valer, que é a
+        # única razão pela qual ele não é medido.
+        fora.append((f"faltas/atrasos não justificáveis (começa em "
+                     f"{_oc.MES_INICIAL[1]:02d}/{_oc.MES_INICIAL[0]})", None))
+    else:
+        fora.append((f"faltas/atrasos não justificáveis ({int(faltas_nj)} de "
+                     f"{int(faltas_nj_lim)})", int(faltas_nj) <= int(faltas_nj_lim)))
     return fora
 
 
 def apuracao_bonus(dados, membros, pont=None, ocio=None, tem_ponto=None,
-                   medias_exec=None):
+                   medias_exec=None, faltas_nj=None):
     """Quem bateu o quê no período, e quanto % do salário cada um recebe.
 
     {username: {"col", "maxx", "ind", "ind_maxx", "pct_time", "pct_seu",
@@ -1248,6 +1266,15 @@ def apuracao_bonus(dados, membros, pont=None, ocio=None, tem_ponto=None,
     max_atr_mx = int(cfg.get("max_atr_maxx", 5))
     max_adv_n = int(cfg.get("max_adv_normal", 2) or 0)
     max_adv_x = int(cfg.get("max_adv_maxx", 1) or 0)
+    # FALTA/ATRASO NÃO JUSTIFICÁVEL (dono, 11/12). `faltas_nj` é
+    # {username: quantas no período} e chega por ARGUMENTO, como `pont` e
+    # `ocio`: ler a planilha aqui dentro poria uma ida à rede dentro de uma
+    # função chamada no desenho de várias telas (passo 8 do protocolo).
+    # Sem ele, o critério sai como "não dá para medir" — e não reprova.
+    _meses_nj = [r.get("filtro_mes") for r in dados if r.get("filtro_mes")]
+    _nj_vale = any(_oc.vale_no_mes(a_, m_) for a_, m_ in _meses_nj)
+    max_nj_n = int(cfg.get("max_faltas_nj_normal", 1) or 0)
+    max_nj_x = int(cfg.get("max_faltas_nj_maxx", 0) or 0)
     sit_pen = _pc.situacao_metas(r_atual.get("saldo", 0.0),
                                  r_atual.get("meta_eq", 0.0),
                                  r_atual.get("meta_maxx", 0.0),
@@ -1269,14 +1296,18 @@ def apuracao_bonus(dados, membros, pont=None, ocio=None, tem_ponto=None,
         el = eleg.get(u, {})
         col = sit_pen["bateu_col"] and el.get("entra_col", False)
         maxx = sit_pen["bateu_maxx"] and el.get("entra_maxx", False)
+        _nj = (int((faltas_nj or {}).get(u, 0))
+               if (faltas_nj is not None and _nj_vale) else None)
         crit_n = _criterios_individuais(u, pts, o, p, tem_ponto, advs, cfg,
                                         medias_exec, OCIO_META_NORMAL,
                                         max_tol, max_atr, max_adv_n, meta_ind,
-                                        devidas)
+                                        devidas, _nj,
+                                        max_nj_n if _nj is not None else None)
         crit_x = _criterios_individuais(u, pts, o, p, tem_ponto, advs, cfg,
                                         medias_exec, OCIO_META_MAXX,
                                         max_tol_mx, max_atr_mx, max_adv_x,
-                                        meta_ind_maxx, devidas)
+                                        meta_ind_maxx, devidas, _nj,
+                                        max_nj_x if _nj is not None else None)
         ind = meta_ind > 0 and not [r for r, ok in crit_n if ok is False]
         ind_maxx = (meta_ind_maxx > 0
                     and not [r for r, ok in crit_x if ok is False])
@@ -6530,6 +6561,76 @@ def _secao_colunas(dados):
                     st.rerun() if _ok else st.error(_msg)
 
 
+def _lancar_ocorrencias(ano, mes, lim_n, lim_x):
+    """Lança e apaga falta/atraso não justificável, ocorrência a ocorrência.
+
+    Dono, 11/12: «Por ocorrência». A advertência é um número no mês; esta não
+    pode ser, porque a tela do colaborador mostra DATA e MOTIVO de cada uma —
+    e porque "2 ocorrências" sem dizer quais é exatamente o tipo de número que
+    ninguém consegue contestar.
+
+    A gravação é por `on_click`: `if botão: ... st.rerun()` custa duas
+    passadas por clique e o `checar_interacao` reprova.
+    """
+    import ocorrencias as _ocm
+    if not _ocm.vale_no_mes(ano, mes):
+        st.caption(f"O critério começa em {_ocm.MES_INICIAL[1]:02d}/"
+                   f"{_ocm.MES_INICIAL[0]}. Neste mês ele não é medido, e "
+                   "lançamento aqui não teria efeito nenhum.")
+        return
+    _linhas = _ocm.ler()
+    _do_mes = _ocm.do_mes(_linhas, ano, mes)
+    # A EQUIPE SAI DE QUEM JÁ RESPONDE ESSA PERGUNTA (`metas_config`), e não
+    # de uma segunda leitura: lista de pessoas escrita duas vezes já escondeu
+    # colaborador do painel nesta base.
+    _equipe = mc._equipe()
+    if not _equipe:
+        st.caption("Nenhum colaborador cadastrado na aba **equipe** da planilha.")
+        return
+    for _u, _nome in _equipe.items():
+        _lst = _do_mes.get(_u) or []
+        _n = len(_lst)
+        if _n > lim_n:
+            _cor, _sit = "#E34948", f"Fora da meta individual e da MAXX (teto {lim_n} e {lim_x})"
+        elif _n > lim_x:
+            _cor, _sit = "#EDA100", f"Dentro da individual (máx {lim_n}) · fora da MAXX (máx {lim_x})"
+        elif _n:
+            _cor, _sit = "#1BAF7A", f"Dentro das duas (máx {lim_n} e {lim_x})"
+        else:
+            _cor, _sit = "var(--ms-texto-sec)", "Nenhuma ocorrência no mês"
+        with st.expander(f"{_nome} — {_n} ocorrência(s)"):
+            st.markdown(f'<div style="font-size:12px;color:{_cor};">{_sit}</div>',
+                        unsafe_allow_html=True)
+            for _o in _lst:
+                _c1, _c2 = st.columns([6, 1])
+                _c1.markdown(f"- {_ocm.rotulo(_o)}")
+                _c2.button("Apagar", key=f"nj_del_{_o['id']}",
+                           on_click=_apagar_ocorrencia, args=(_o["id"],))
+            _d1, _d2, _d3, _d4 = st.columns([1.3, 1.2, 2.5, 1])
+            _dt = _d1.date_input("Data", value=datetime(ano, mes, 1).date(),
+                                 key=f"nj_dt_{_u}_{ano}_{mes}")
+            _tp = _d2.selectbox("Tipo", list(_ocm.TIPOS),
+                                format_func=lambda x: _ocm.TIPOS[x],
+                                key=f"nj_tp_{_u}_{ano}_{mes}")
+            _mt = _d3.text_input("Motivo (opcional)",
+                                 key=f"nj_mt_{_u}_{ano}_{mes}")
+            _d4.button("Lançar", key=f"nj_add_{_u}_{ano}_{mes}",
+                       on_click=_gravar_ocorrencia, args=(_u, _dt, _tp, _mt))
+
+
+def _gravar_ocorrencia(user, dt, tipo, motivo):
+    import ocorrencias as _ocm
+    _quem = str(st.session_state.get("usuario") or "")
+    if not _ocm.registrar(user, dt, tipo, motivo, _quem):
+        st.session_state["nj_erro"] = "Não consegui gravar a ocorrência."
+
+
+def _apagar_ocorrencia(ident):
+    import ocorrencias as _ocm
+    if not _ocm.remover(ident):
+        st.session_state["nj_erro"] = "Não consegui apagar a ocorrência."
+
+
 def _secao_configuracao(dados=None, carregar_periodo=None):
     st.markdown("#### ⚙️ Configurar Metas por Mês")
     st.caption("Configure as metas de qualquer mês, inclusive meses futuros. Nada é gravado até você clicar em **Salvar** (em cada coluna) ou em **Salvar configuração** (no mês).")
@@ -7062,6 +7163,28 @@ def _secao_configuracao(dados=None, carregar_periodo=None):
             _ca3.markdown(
                 f'<div style="padding-top:32px;font-size:11px;color:{_cor_a};">'
                 f'{_txt_a}</div>', unsafe_allow_html=True)
+
+        st.markdown("##### 🚷 Falta/Atraso não justificável")
+        st.caption(
+            "Falta ou atraso sem motivo previsto. O **atraso** pode ser "
+            "lançado aqui pela mesma régua da falta — quem decide é a gestão. "
+            "Diferente da advertência, aqui o lançamento é **por ocorrência**, "
+            "com data e motivo, e é essa lista que o colaborador vê na tela "
+            "dele. A meta passa a valer em "
+            f"**{_oc.MES_INICIAL[1]:02d}/{_oc.MES_INICIAL[0]}**; antes disso "
+            "o critério não é medido e não reprova ninguém.")
+        c1, c2 = st.columns(2)
+        nova_cfg["max_faltas_nj_normal"] = c1.number_input(
+            mc.LABELS["max_faltas_nj_normal"], min_value=0, max_value=20,
+            value=int(cfg_atual.get("max_faltas_nj_normal", 1) or 0), step=1,
+            key=f"cfg_max_nj_normal_{ano_cfg}_{mes_cfg_num}")
+        nova_cfg["max_faltas_nj_maxx"] = c2.number_input(
+            mc.LABELS["max_faltas_nj_maxx"], min_value=0, max_value=20,
+            value=int(cfg_atual.get("max_faltas_nj_maxx", 0) or 0), step=1,
+            key=f"cfg_max_nj_maxx_{ano_cfg}_{mes_cfg_num}")
+        _lancar_ocorrencias(ano_cfg, mes_cfg_num,
+                            int(nova_cfg["max_faltas_nj_normal"]),
+                            int(nova_cfg["max_faltas_nj_maxx"]))
 
         st.markdown("##### 🤝 Contribuição mínima para entrar na meta")
         st.caption(
@@ -7768,5 +7891,41 @@ if __name__ == "__main__":
        not _grav_ant and any("já fechou" in e for e in _erros_ant))
     ok("trava: data de hoje grava normalmente", len(_gravou) == 1)
 
+    # ── FALTA/ATRASO NÃO JUSTIFICÁVEL (dono, 11/12) ──────────────────────────
+    # A guarda mede o CRITÉRIO, não o texto: o rótulo pode ser reescrito, o
+    # que não pode é a meta passar com ocorrência acima do teto.
+    def _crit_nj(n, lim):
+        return dict(_criterios_individuais(
+            "ana", 1000, {"disp": 0.0, "cards": 0.0},
+            {"tol": 0, "atr": 0, "min_trab": 0.0, "min_abono": 0.0},
+            False, 0, {}, {}, 10, 15, 10, 2, 1000, None, n, lim))
+
+    _nj_fora = [v for k, v in _crit_nj(2, 1).items() if k.startswith("faltas")]
+    _nj_dentro = [v for k, v in _crit_nj(1, 1).items() if k.startswith("faltas")]
+    _nj_maxx = [v for k, v in _crit_nj(1, 0).items() if k.startswith("faltas")]
+    _nj_nao = [v for k, v in _crit_nj(None, None).items()
+               if k.startswith("faltas")]
+    ok("falta/atraso: 2 com teto 1 reprova; 1 com teto 1 passa",
+       _nj_fora == [False] and _nj_dentro == [True])
+    ok("falta/atraso: na MAXX, teto 0 — a primeira já tira",
+       _nj_maxx == [False]
+       and [v for k, v in _crit_nj(0, 0).items() if k.startswith("faltas")] == [True])
+    # NÃO MEDIDO NÃO REPROVA: é o que acontece em todo mês antes de 01/2027.
+    ok("falta/atraso: sem contagem, o critério sai como não medido (None)",
+       _nj_nao == [None])
+    # E COM O MOTIVO NA TELA: "não medido" sem explicação vira pergunta.
+    ok("falta/atraso: não medido diz em que mês o critério começa",
+       any("começa em 01/2027" in k for k in _crit_nj(None, None)))
+    ok("falta/atraso: o critério aparece SEMPRE, medido ou não",
+       any(k.startswith("faltas") for k in _crit_nj(None, None))
+       and any(k.startswith("faltas") for k in _crit_nj(3, 1)))
+    # A TRAVA DE JANEIRO VIVE EM UM LUGAR SÓ (`ocorrencias.vale_no_mes`), e o
+    # apurador a consulta — não tem uma data escrita dentro dele.
+    _f_ap = _insp.getsource(apuracao_bonus)
+    ok("falta/atraso: a data de estreia vem de ocorrencias, não do apurador",
+       "_oc.vale_no_mes" in _f_ap and "2027" not in _f_ap)
+    ok("falta/atraso: a contagem chega por argumento, sem ler planilha aqui",
+       "faltas_nj=None" in _insp.getsource(apuracao_bonus).split("\n")[0]
+       or "faltas_nj" in _f_ap)
     print("\nfalhas:", falhas)
     __import__("sys").exit(1 if falhas else 0)

@@ -5339,7 +5339,10 @@ MUTACOES = [
     (
         'a seta sem registro volta a abrir expander vazio (10/12)',
         "meu_desempenho.py",
-        [('    if seta and not seta_vazia:\n', '    if seta:\n')],
+        # A LINHA GANHOU UM RAMO ACIMA (11/12): quando o cartão recebe a lista
+        # de ocorrências, a seta abre o registro de verdade. A âncora
+        # acompanha — entrada com âncora velha não reprova, ela para de medir.
+        [('    elif seta and not seta_vazia:\n', '    elif seta:\n')],
         None,
         ["python3", "meu_desempenho.py"],
     ),

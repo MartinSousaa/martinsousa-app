@@ -40,6 +40,12 @@ COLUNAS = [
     "exec_red_equipe",       # % de reducao do tempo medio de execucao da equipe
     "exec_alvo_equipe",      # tempo medio alvo da equipe, em minutos
     "exec_alvo_maxx_equipe", # o alvo mais apertado, so da MAXX. 0 = usa o de cima
+    # TETOS DE FALTA/ATRASO NÃO JUSTIFICÁVEL (dono, 11/12). Entram em COLUNAS
+    # porque `salvar_config` monta a linha pelo CABEÇALHO da planilha e só
+    # acrescenta coluna que esteja aqui: chave fora desta lista nunca ganha
+    # coluna e nunca é gravada — some sem erro nenhum.
+    "max_faltas_nj_normal",
+    "max_faltas_nj_maxx",
 ]
 
 DEFAULTS = {
@@ -69,6 +75,12 @@ DEFAULTS = {
     "min_contrib_maxx":    100,
     "max_adv_normal":      2,
     "max_adv_maxx":        1,
+    # FALTA/ATRASO NÃO JUSTIFICÁVEL (dono, 11/12). O lançamento é por
+    # ocorrência, em `ocorrencias.py` — aqui ficam só os TETOS, que são
+    # número e por isso cabem nesta aba. Padrão: 1 na normal (a 2ª já tira) e
+    # 0 na MAXX (a 1ª já tira), e os dois são alteráveis na tela.
+    "max_faltas_nj_normal": 1,
+    "max_faltas_nj_maxx":   0,
 }
 
 # Rótulos legíveis para exibição na UI
@@ -95,6 +107,8 @@ LABELS = {
     "min_contrib_maxx":    "% mín. da meta individual p/ entrar na MAXX",
     "max_adv_normal":      "Máx. advertências (Meta Normal)",
     "max_adv_maxx":        "Máx. advertências (Meta MAXX)",
+    "max_faltas_nj_normal": "Máx. faltas/atrasos não justificáveis (Meta Normal)",
+    "max_faltas_nj_maxx":   "Máx. faltas/atrasos não justificáveis (Meta MAXX)",
 }
 
 

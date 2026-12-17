@@ -36,7 +36,8 @@ COLUNA_LIVRE = "DESATIVAR"
 DEMANDAS_DE_REFERENCIA = 10
 
 
-def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos):
+def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos,
+                         res_ocorr=None):
     """{CRITÉRIO: o que a pessoa tem de fazer para voltar à meta}. Puro.
 
     O dono, 11/12: «o papel do Studio é informar». Dizer "ociosidade 14%, máx
@@ -142,6 +143,23 @@ def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos):
                 f"pesa demais: nem {m} demandas instantâneas trazem a média de "
                 "volta ao alvo neste mês.")
 
+    # ── FALTA/ATRASO NÃO JUSTIFICÁVEL ────────────────────────────────────────
+    # Não se compensa: a contagem é do mês e zera quando o mês vira. Dizer
+    # "faça X para voltar" aqui seria mentira — a tela diz o que é verdade, e
+    # diz para onde a pessoa vai se discordar do lançamento.
+    _ocs = res_ocorr or []
+    if _ocs:
+        _lim_nj = int(cfg.get("max_faltas_nj_normal",
+                              _expl.MAX_FALTAS_NJ_NORMAL) or 0)
+        if len(_ocs) > _lim_nj:
+            saida["FALTAS"] = (
+                f"Você tem <b>{len(_ocs)}</b> ocorrência(s) e o teto do mês é "
+                f"<b>{_lim_nj}</b>. Este indicador <b>não se compensa</b> "
+                "dentro do mês: a contagem zera quando o mês vira. Falta ou "
+                "atraso com motivo previsto e comprovado não entra aqui — se "
+                "achar que uma ocorrência foi lançada por engano, fale com o "
+                "gestor.")
+
     # ── ADVERTÊNCIAS ─────────────────────────────────────────────────────────
     advs = sum(int((r.get("cfg") or {}).get(f"adv_{u}", 0) or 0) for r in dados)
     lim = int(cfg.get("max_adv_normal", _expl.MAX_ADV_NORMAL) or 0) * max(len(dados), 1)
@@ -153,7 +171,7 @@ def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos):
     return saida
 
 
-def resumo_da_pessoa(u, dados, bonus, pont, hoje, ocio=None):
+def resumo_da_pessoa(u, dados, bonus, pont, hoje, ocio=None, ocorr_nj=None):
     """O painel de uma pessoa, a partir da apuração já feita. Puro."""
     import analise_metas as _am
     import explicacao_metas as _expl
@@ -207,13 +225,15 @@ def resumo_da_pessoa(u, dados, bonus, pont, hoje, ocio=None):
         # pontuação e informe qual mês que eles foram concluídos». A lista vem
         # de `placar_core.concluido_sem_pts`, que passou a carregar os membros;
         # o mês é o do próprio período apurado, e não um palpite.
+        "ocorr_nj": list(ocorr_nj or []),
         "sem_pts": [{"card": c.get("card", ""), "lista": c.get("lista", ""),
                      "mes": r.get("label", "")}
                     for r in dados
                     for c in (r.get("concluido_sem_pts") or [])
                     if u in (c.get("membros") or [])],
         # O QUE FAZER PARA VOLTAR À META, em unidade de ação (dono, 11/12).
-        "acoes": acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, dec),
+        "acoes": acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, dec,
+                                      ocorr_nj),
         "sit": dict(sit),
         # A PORTA DA META DO TIME, de `_elegibilidade` (analise_metas:1005):
         # pts, meta e o piso de cada nível, para a tela dizer quanto falta
@@ -236,9 +256,19 @@ def resumo_do_mes(ano, mes):
     membros = list(_pc.MEMBROS_ATIVOS)
     pont, ocio, tem_ponto, _d, _e = _am._pontualidade_do_periodo(dados, membros)
     medias = _am._media_execucao_por_membro(dados) or {}
-    bonus = _am.apuracao_bonus(dados, membros, pont, ocio, tem_ponto, medias)
+    # AS OCORRÊNCIAS DE FALTA/ATRASO, UMA LEITURA SÓ (dono, 11/12). A aba é
+    # lida aqui, dentro do cache de 5 minutos, e desce por argumento até o
+    # apurador: ler a planilha dentro de `apuracao_bonus` poria uma ida à rede
+    # em toda tela que a chama, a cada rerun (passo 8 do protocolo).
+    import ocorrencias as _oc
+    _linhas_nj = _oc.ler() if _oc.vale_no_mes(ano, mes) else []
+    _oc_mes = _oc.do_mes(_linhas_nj, ano, mes)
+    _nj = _oc.contar_do_periodo(_linhas_nj, [(ano, mes)])
+    bonus = _am.apuracao_bonus(dados, membros, pont, ocio, tem_ponto, medias,
+                               faltas_nj=_nj if _oc.vale_no_mes(ano, mes) else None)
     hoje = _pc.agora_br()
-    fora = {u: resumo_da_pessoa(u, dados, bonus, pont, hoje, ocio)
+    fora = {u: resumo_da_pessoa(u, dados, bonus, pont, hoje, ocio,
+                                _oc_mes.get(u))
             for u in membros}
     # OS GRÁFICOS LEEM DAQUI, E NÃO DE UMA SEGUNDA LEITURA DO BOARD (10/12).
     #
@@ -253,6 +283,11 @@ def resumo_do_mes(ano, mes):
     # esperando que cada uma seja um username.
     for _r in fora.values():
         _r["dados"] = dados
+    # AS OCORRÊNCIAS DE CADA UM, para a seta do cartão mostrar data e tipo —
+    # e não só o número. Guarda de conteúdo: lista vazia é "nenhuma", e é
+    # diferente de "a meta ainda não vale", que `vale_no_mes` responde.
+    for _u2, _r2 in fora.items():
+        _r2["ocorr_nj"] = list(_oc_mes.get(_u2) or [])
     # O MÊS EM DINHEIRO (dono, 30/10): salário pelo ponto e metas, da MESMA
     # apuração — a aba do dono (`folha_tela`) lê daqui também.
     # O SALÁRIO É DO PERÍODO (30→29), as metas do mês: a RHiD é lida de novo
@@ -652,6 +687,11 @@ NOME_EXEMPLO = "Exemplo"
 USER_EXEMPLO = "exemplo"
 SALARIO_EXEMPLO = 2400.0
 # Dia fixo, para o print de hoje ser igual ao de amanhã: 14/09/2026, 10h30.
+# O MÊS DA DEMONSTRAÇÃO FICA NO PASSADO, E ISSO NÃO É DETALHE (11/12). Tentei
+# movê-lo para janeiro/2027, para a meta nova de falta/atraso aparecer medida,
+# e a conta de horas zerou: `analise_metas.horas_devidas_min` pula mês
+# POSTERIOR ao de hoje (analise_metas:1369) — mês futuro não tem jornada a
+# cobrar. Demonstração em mês futuro mede meio sistema.
 DATA_EXEMPLO = datetime(2026, 9, 14, 10, 30)
 
 
@@ -677,7 +717,7 @@ def _dias_do_exemplo(ini, fim, hoje):
     """
     import relogio_ponto as _rp
     d_hoje = _so_data(hoje)
-    fora, d = [], ini
+    fora, d, _uteis = [], ini, 0
     while d <= fim:
         util = d.weekday() < 5 and not _pc.nome_do_feriado(d)
         reg = {"data": d.isoformat(), "dia_util": util,
@@ -685,13 +725,19 @@ def _dias_do_exemplo(ini, fim, hoje):
                "batidas": [], "min_trab": 0.0, "min_abono": 0.0,
                "minutos_abonados": 0.0, "pendencia": "", "saldo_banco": None}
         if util:
-            if d.day == 3:
+            # O DIA DA PENDÊNCIA É O 2º ÚTIL DO PERÍODO, e não o dia 3 do mês
+            # (11/12). Preso ao número do dia, bastava o mês começar num fim
+            # de semana — como janeiro/2027 — para não existir dia 3 útil: a
+            # demonstração perdia o aviso de ponto e o auto-teste quebrava com
+            # IndexError. O 2º útil existe em todo mês.
+            _uteis += 1
+            if _uteis == 2:
                 # Entrada sem saída: vira "incompleta" em `pendencia_do_dia`.
                 reg["batidas"] = ["08:58", "12:03", "13:05"]
                 reg["min_trab"] = 425.0
             else:
                 reg["batidas"] = ["08:58", "12:03", "13:05", "18:02"]
-                reg["min_trab"] = 510.0 if d.day in (8, 9) else 480.0
+                reg["min_trab"] = 510.0 if _uteis in (6, 7) else 480.0
             reg["pendencia"] = ((_rp.pendencia_do_dia(
                 reg, d_hoje.isoformat(), util) or {}).get("tipo", ""))
         fora.append(reg)
@@ -814,6 +860,43 @@ def _aviso_exemplo():
 # `checar_interacao.py` reprova por isso.
 #
 # A ordem é a do dono: a Visão Geral é a que abre.
+# AS FRASES DE ABERTURA (dono, 11/12). Uma por sub-aba: a Visão Geral diz o
+# que a tela inteira faz; as outras duas dizem o que AQUELA aba mostra. Elas
+# moram aqui, juntas, porque são a mesma decisão escrita três vezes — separá-las
+# pelo arquivo é como uma delas fica para trás quando a outra muda.
+INTRO = {
+    "📋 Visão Geral":
+        "Nessa tela você verá o resumo das metas, o que você precisa melhorar "
+        "na sua <b>meta individual</b> e, abaixo, o que precisa ser melhorado "
+        "na <b>meta coletiva</b> para que, ao término do mês, vocês possam "
+        "alcançar ambas as metas.",
+    "🎯 Meu desempenho individual":
+        "Aqui está a <b>sua</b> meta, indicador por indicador: o que já está "
+        "dentro, o que está fora e quanto falta em cada um. A meta individual "
+        "só fecha com <b>todos</b> os indicadores dentro — e abaixo dos "
+        "cartões há a explicação de como cada um é medido.",
+    "👥 Desempenho coletivo":
+        "Aqui está a meta do <b>time inteiro</b>: o que o time precisa fechar "
+        "no mês e as duas portas que decidem se você entra nela. Bater a meta "
+        "coletiva é do time; <b>entrar</b> nela é de cada um.",
+    "🧾 Holerite":
+        "Aqui está o seu holerite do mês e a assinatura dele. O valor das "
+        "metas é pago em separado, no 5º dia útil do mês seguinte.",
+}
+
+
+def _intro(aba):
+    """A faixa de abertura da sub-aba. Sai calada se a aba não tiver frase."""
+    _txt = INTRO.get(aba)
+    if not _txt:
+        return
+    st.markdown(
+        '<div style="font-size:14px;line-height:1.65;background:#33383d;'
+        'border-left:3px solid #5aa9e6;border-radius:0 7px 7px 0;'
+        f'padding:11px 15px;margin:10px 0 14px;">{_txt}</div>',
+        unsafe_allow_html=True)
+
+
 ABAS = ("📋 Visão Geral", "🎯 Meu desempenho individual",
         "👥 Desempenho coletivo", "🧾 Holerite")
 CHAVE_ABA = "desemp_sub"
@@ -849,7 +932,8 @@ def _nome_do_criterio(rotulo):
     return str(rotulo or "").split(" (")[0].strip().upper()
 
 
-def _cartao_de_indicador(rotulo, ok, acao="", seta="", seta_vazia=False):
+def _cartao_de_indicador(rotulo, ok, acao="", seta="", seta_vazia=False,
+                         itens=None):
     """Um indicador: marca de estado, barra, o rótulo da apuração e a seta.
 
     `ok=None` é "não dá para medir", e aparece SEMPRE — era disso que a
@@ -877,7 +961,17 @@ def _cartao_de_indicador(rotulo, ok, acao="", seta="", seta_vazia=False):
                   f'{acao}</div>')
     corpo += "</div>"
     st.markdown(corpo, unsafe_allow_html=True)
-    if seta and not seta_vazia:
+    if seta and itens is not None:
+        # O REGISTRO DE VERDADE, quando ele existe (dono, 11/12: a seta
+        # «trará o registro de cada um deles para eles visualizarem»). Lista
+        # vazia é resposta: "nenhuma no mês" — e é diferente de "não tenho o
+        # registro", que é o texto do ramo abaixo.
+        with st.expander(f"▸ {seta}"):
+            if not itens:
+                st.caption("Nenhuma ocorrência lançada neste mês.")
+            for _i in itens:
+                st.markdown(f"- {_i}")
+    elif seta and not seta_vazia:
         with st.expander(f"▸ {seta}"):
             st.caption("O registro deste indicador ainda não está exposto pela "
                        "apuração. Pedido aberto aos Indicadores (10/12).")
@@ -933,11 +1027,18 @@ def _aba_individual(u, res, agora):
                 _st = "Ver os dias de falta e de ausência"
             elif _nome.startswith("TEMPO"):
                 _st = "Ver cartão a cartão, do mais demorado ao mais rápido"
+            elif _nome.startswith("FALTA"):
+                _st = "Ver as ocorrências do mês (data, tipo e motivo)"
             elif _nome.startswith("ADVERT"):
                 _st = ("Sem registro para abrir: é número lançado pelo gestor "
                        "na configuração do mês.")
+            _it = None
+            if _nome.startswith("FALTA"):
+                import ocorrencias as _oc_r
+                _it = [_oc_r.rotulo(_o) for _o in res.get("ocorr_nj") or []]
             _cartao_de_indicador(_rot, _ok, acao=_ac, seta=_st,
-                                 seta_vazia=_nome.startswith("ADVERT"))
+                                 seta_vazia=_nome.startswith("ADVERT"),
+                                 itens=_it)
 
     _ok_n = res.get("bateu_ind")
     _ok_x = res.get("bateu_ind_maxx")
@@ -960,7 +1061,34 @@ def _aba_individual(u, res, agora):
         f"advertências até {_expl.MAX_ADV_MAXX} · a MAXX TOMA O LUGAR da normal, não soma",
         lambda: _itens(res.get("crit_x"), ""))
     _graficos_individuais(u, res.get("dados") or [])
-    _como_funciona_individual()
+    _explicacao_oficial(res)
+
+
+def _explicacao_oficial(res, chave="expl_salario_ind"):
+    """A explicação OFICIAL das metas, a mesma da Análise de Metas.
+
+    Dono, 11/12: «vi que a que colocou está bem genérica, na aba individual
+    deles possuía uma explicação muito mais detalhada, por que não só traz ela
+    para essa tela deles?». Ele está certo — eu tinha escrito um resumo meu ao
+    lado de um texto que já existia, pronto e mais completo. Dois textos para
+    a mesma pergunta é a Forma 5 em prosa: um dia eles discordam.
+
+    Os limites vão por ARGUMENTO, tirados do `cfg` do mês apurado: assim a
+    explicação mostra o teto que está valendo agora, e não o padrão do código.
+    `chave` separa o campo de salário de cada sub-aba — duas telas com a mesma
+    chave de widget derrubam a página."""
+    import explicacao_metas as _expl
+    _cfg = {}
+    for _r in res.get("dados") or []:
+        _cfg = _r.get("cfg") or _cfg
+    _expl.render(
+        expandido=False, chave_salario=chave,
+        min_contrib_n=_cfg.get("min_contrib_normal"),
+        min_contrib_x=_cfg.get("min_contrib_maxx"),
+        max_adv_n=_cfg.get("max_adv_normal"),
+        max_adv_x=_cfg.get("max_adv_maxx"),
+        max_nj_n=_cfg.get("max_faltas_nj_normal"),
+        max_nj_x=_cfg.get("max_faltas_nj_maxx"))
 
 
 def _como_funciona_individual():
@@ -1120,7 +1248,7 @@ def _aba_coletivo(u, res, agora):
         f"advertências até {el.get('lim_adv_x', 0)} · a MAXX TOMA O LUGAR da normal",
         lambda: _bloco(True))
     _graficos_coletivos(res.get("dados") or [])
-    _como_funciona_coletivo()
+    _explicacao_oficial(res, "expl_salario_col")
 
 
 def _como_funciona_coletivo():
@@ -1434,6 +1562,10 @@ def pagina(usuario_logado):
         st.markdown(html_do_alerta_holerite(_av), unsafe_allow_html=True)
 
     _aba = _aba_escolhida()
+    # A FRASE VEM DEPOIS DA BARRA e antes do conteúdo, em TODA sub-aba: é o
+    # primeiro texto que a pessoa lê ao trocar de aba, e ele diz o que ela
+    # está olhando.
+    _intro(_aba)
     if _aba == ABAS[1]:
         _aba_individual(u, res, agora)
     elif _aba == ABAS[2]:
@@ -2292,6 +2424,176 @@ if __name__ == "__main__":
        all(_s in _txt_demo for _s in ("O único caminho que resta é",
                                       "ainda cabem no máximo",
                                       "precisam sair em no máximo")))
+    # ── AS FRASES DE ABERTURA E A EXPLICAÇÃO OFICIAL (dono, 11/12) ───────────
+    _rec_in = []
+
+    class _StIn:
+        def markdown(self, x, **k):
+            _rec_in.append(str(x))
+
+        def __getattr__(self, _n):
+            return lambda *a, **k: None
+
+    _st_in = globals()["st"]
+    globals()["st"] = _StIn()
+    try:
+        _vistas = {}
+        for _ab in ABAS:
+            _rec_in.clear()
+            _intro(_ab)
+            _vistas[_ab] = " ".join(_rec_in)
+        _rec_in.clear()
+        _intro("aba que não existe")
+        _sem = " ".join(_rec_in)
+    finally:
+        globals()["st"] = _st_in
+        _rec_in.clear()
+    ok("abertura: TODA sub-aba tem a sua frase, e nenhuma repete a outra",
+       all(_vistas[_a] for _a in ABAS)
+       and len({_vistas[_a] for _a in ABAS}) == len(ABAS))
+    # A FRASE DO DONO, NA LETRA DELE, na aba em que ele pediu.
+    ok("abertura: a Visão Geral traz a frase que o dono escreveu",
+       "o que você precisa melhorar na sua <b>meta individual</b>" in _vistas[ABAS[0]]
+       and "<b>meta coletiva</b>" in _vistas[ABAS[0]]
+       and "ambas as metas" in _vistas[ABAS[0]])
+    ok("abertura: cada aba fala do que ELA mostra",
+       "indicador por indicador" in _vistas[ABAS[1]]
+       and "time inteiro" in _vistas[ABAS[2]]
+       and "holerite" in _vistas[ABAS[3]].lower())
+    ok("abertura: aba sem frase sai calada, e não com caixa vazia", _sem == "")
+    ok("abertura: a frase é desenhada em TODA sub-aba, e não só na primeira",
+       "_intro(_aba)" in _insp_md.getsource(pagina))
+    # A EXPLICAÇÃO É A OFICIAL, e não um resumo meu ao lado dela (Forma 5).
+    _fonte_ex = _insp_md.getsource(_explicacao_oficial)
+    # MEDIDA NO QUE A EXPLICAÇÃO DESENHA, e não em "a chamada está no código":
+    # a primeira versão desta guarda passou VERDE com um `return` colocado
+    # antes da chamada — o texto continuava no arquivo e a tela ficava sem ele.
+    _rec_ex = []
+
+    class _StEx:
+        def markdown(self, x, **k):
+            _rec_ex.append(str(x))
+
+        def expander(self, x, **k):
+            _rec_ex.append(str(x))
+            return self
+
+        def caption(self, x, **k):
+            _rec_ex.append(str(x))
+
+        def columns(self, n, **k):
+            return [self] * (n if isinstance(n, int) else len(n))
+
+        def number_input(self, *a, **k):
+            return 0.0
+
+        def __getattr__(self, _n):
+            return lambda *a, **k: None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    import explicacao_metas as _expl_g
+    _st_ex, _st_ex2 = globals()["st"], _expl_g.st
+    globals()["st"] = _expl_g.st = _StEx()
+    try:
+        _explicacao_oficial({"dados": [{"cfg": {"max_faltas_nj_normal": 1,
+                                                "max_faltas_nj_maxx": 0}}]})
+        _txt_ex = " ".join(_rec_ex)
+    except Exception as _e_ex:
+        _txt_ex = f"ERRO {type(_e_ex).__name__}: {_e_ex}"
+    finally:
+        globals()["st"] = _st_ex
+        _expl_g.st = _st_ex2
+        _rec_ex.clear()
+    ok("explicação: o texto OFICIAL é desenhado, e não um resumo meu"
+       + (f" [{_txt_ex[:70]}]" if _txt_ex.startswith("ERRO") else ""),
+       "Como as metas viram dinheiro no seu salário" in _txt_ex
+       and "O que cada indicador mede" in _txt_ex)
+    ok("explicação: a meta nova aparece explicada no texto oficial",
+       "Falta/Atraso não justificável" in _txt_ex
+       and "a <b>1ª</b> já tira" in _txt_ex)
+    ok("explicação: as duas sub-abas chamam a oficial",
+       "_explicacao_oficial" in _insp_md.getsource(_aba_individual)
+       and "_explicacao_oficial" in _insp_md.getsource(_aba_coletivo))
+    ok("explicação: os tetos saem do cfg do mês, e não do padrão do código",
+       all(_k in _fonte_ex for _k in ("max_adv_normal", "max_faltas_nj_normal",
+                                      "min_contrib_normal")))
+    # DUAS SUB-ABAS, DUAS CHAVES: o campo de salário é um widget, e a mesma
+    # chave em duas telas derruba a página com DuplicateElementKey.
+    ok("explicação: cada sub-aba usa a sua chave de salário",
+       "expl_salario_ind" in _fonte_ex
+       and "expl_salario_col" in _insp_md.getsource(_aba_coletivo)
+       and "expl_salario_col" not in _insp_md.getsource(_aba_individual))
+    # ── FALTA/ATRASO NÃO JUSTIFICÁVEL ────────────────────────────────────────
+    import ocorrencias as _oc_t
+    _ocs = [{"id": "1", "ano": 2027, "mes": 1, "usuario": _ud,
+             "data": "2027-01-08", "tipo": "falta", "motivo": "sem aviso"},
+            {"id": "2", "ano": 2027, "mes": 1, "usuario": _ud,
+             "data": "2027-01-20", "tipo": "atraso", "motivo": ""}]
+    _a_nj = acoes_de_compensacao(_ud, _dd, {}, {}, DATA_EXEMPLO, 21, 9, _ocs)
+    _a_nj0 = acoes_de_compensacao(_ud, _dd, {}, {}, DATA_EXEMPLO, 21, 9,
+                                  _ocs[:1])
+    ok("falta/atraso: passou do teto, a tela diz que NÃO se compensa no mês",
+       "não se compensa" in _a_nj.get("FALTAS", "")
+       and "<b>2</b> ocorrência" in _a_nj["FALTAS"]
+       and "fale com o " in _a_nj["FALTAS"])
+    # DENTRO DO TETO NÃO VIRA COBRANÇA: uma ocorrência com teto 1 está em dia.
+    ok("falta/atraso: dentro do teto, nenhuma cobrança aparece",
+       "FALTAS" not in _a_nj0)
+    ok("falta/atraso: a seta abre a lista de verdade, com data e tipo",
+       "08/01 · Falta não justificável — sem aviso" == _oc_t.rotulo(_ocs[0])
+       and "itens=_it" in _insp_md.getsource(_aba_individual))
+    # LISTA VAZIA É RESPOSTA ("nenhuma no mês"), e é diferente de "não tenho o
+    # registro". MEDIDO NO QUE É DESENHADO: a primeira versão desta guarda
+    # procurava a frase no `getsource` e passou VERDE com o ramo tornado
+    # inalcançável — a frase continuava no arquivo, e o cartão já não a dizia.
+    _rec_ct2 = []
+
+    class _StCt:
+        def markdown(self, x, **k):
+            _rec_ct2.append(str(x))
+
+        def caption(self, x, **k):
+            _rec_ct2.append(str(x))
+
+        def expander(self, x, **k):
+            _rec_ct2.append(str(x))
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    _st_ct2 = globals()["st"]
+    globals()["st"] = _StCt()
+    try:
+        _cartao_de_indicador("faltas (0 de 1)", True, seta="Ver", itens=[])
+        _ct_vazia2 = " ".join(_rec_ct2)
+        _rec_ct2.clear()
+        _cartao_de_indicador("faltas (2 de 1)", False, seta="Ver",
+                             itens=["08/01 · Falta não justificável"])
+        _ct_cheia = " ".join(_rec_ct2)
+        _rec_ct2.clear()
+        _cartao_de_indicador("ociosidade", False, seta="Ver o registro")
+        _ct_sem_reg = " ".join(_rec_ct2)
+    finally:
+        globals()["st"] = _st_ct2
+        _rec_ct2.clear()
+    ok("falta/atraso: lista vazia diz «nenhuma», e não «não exposto»",
+       "Nenhuma ocorrência lançada neste mês" in _ct_vazia2
+       and "ainda não está exposto" not in _ct_vazia2)
+    ok("falta/atraso: a lista cheia sai na tela, ocorrência a ocorrência",
+       "08/01 · Falta não justificável" in _ct_cheia)
+    # E O RAMO ANTIGO CONTINUA VIVO para quem não tem registro nenhum.
+    ok("seta sem registro continua dizendo que o registro não existe",
+       "ainda não está exposto" in _ct_sem_reg
+       and "Nenhuma ocorrência" not in _ct_sem_reg)
     ok("Visão Geral: critério sem número não ganha número inventado",
        "tempo médio (1h20)" in _vg_sem and "Deveria estar em" not in _vg_sem
        and "ainda não vem separado da apuração" in _vg_sem)
