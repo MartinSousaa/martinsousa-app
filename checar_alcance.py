@@ -784,12 +784,6 @@ def main():
         # conferencia e recusada enquanto a primeira roda.
         "excluir_anuncios_ml.py:_CONFERINDO": "conferencia das contas do ML, uma por processo, com a vez de quem pediu",
         "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",
-        # O duplo de teste do fechamento roda como SCRIPT SOLTO
-        # (`python3 fechar_expediente_conferencia.py`, e esta no
-        # NAO_SAO_AUTOTESTE do conferir.py): ele nunca vive dentro do
-        # Streamlit, entao nao ha equipe compartilhando este processo.
-        # A guarda esta certa na regra e errada no alvo.
-        "fechar_expediente_conferencia.py:AGENDA": "registro do duplo de teste; script solto, nunca no Streamlit",
         # As abas prontas do Excel (06/12): o arquivo e o mesmo para todos, e
         # guardar uma copia por pessoa multiplicaria a memoria sem mudar o dado.
         "pre_carga.py:_ESTADO": "copia das abas do Excel vinda do servico da TV, igual para todos",

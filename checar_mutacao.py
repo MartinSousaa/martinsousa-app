@@ -5361,6 +5361,47 @@ MUTACOES = [
         ["python3", "checar_alcance.py"],
     ),
     (
+        "o recorte sai so do TIME, e o individual dele continua somando (17/12)",
+        "placar_core.py",
+        '                    if not _fora_fm:\n'
+        '                        (d.setdefault(_destino_mb + "_media", {})\n'
+        '                          .setdefault(u, {}).setdefault(nl, []).append(v))\n',
+        '                    (d.setdefault(_destino_mb + "_media", {})\n'
+        '                      .setdefault(u, {}).setdefault(nl, []).append(v))\n',
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o recorte nao atravessa _analisar_meses e some na fronteira (17/12)",
+        "analise_metas.py",
+        '            "tempo_membro_lista_media": d.get("tempo_membro_lista_media", {}),\n',
+        "",
+        ["python3", "analise_metas.py"],
+    ),
+    (
+        "o cartao da DEMANDAS BLING volta para a media do time (17/12)",
+        "placar_core.py",
+        "                if fora_da_media(nl, _users(card, membros_map)):\n",
+        "                if False:\n",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o cartao fora da media some de tempo_lista, apagando trabalho (17/12)",
+        "placar_core.py",
+        '                d["tempo_lista"].setdefault(nl, []).append(_min_col)\n',
+        "                if not fora_da_media(nl, _users(card, membros_map)):\n"
+        '                    d["tempo_lista"].setdefault(nl, []).append(_min_col)\n',
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "a Analise de Metas volta a ter a propria conta da media (17/12)",
+        "analise_metas.py",
+        "    return _pc.media_execucao(dados)\n",
+        '    _t = [x for r in dados for ts in (r.get("tempo_lista") or {}).values()\n'
+        "          for x in ts]\n"
+        "    return (sum(_t) / len(_t)) if _t else None\n",
+        ["python3", "analise_metas.py"],
+    ),
+    (
         'a busca da triagem volta a ler o nome como padrao: "+" nao acha (30/10)',
         "triagem.py",
         [('        trecho_l, na=False, regex=False)]', '        trecho_l, na=False)]')],
