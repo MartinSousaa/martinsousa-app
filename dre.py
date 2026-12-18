@@ -810,23 +810,30 @@ if __name__ == "__main__":
        all(l.strip() for l in _ht.split("\n")) and "<a " not in _ht)
     _g_t2 = _movs_estoque
     try:
+        # As DUAS fontes trocadas: a que não muda vai ao duplo, e não à
+        # planilha (checar_autoteste, 18/12).
         globals()["_movs_estoque"] = lambda: 1 / 0
+        globals()["_devolucoes"] = lambda: []
         _tor2, _a2, _er2 = torneiras_do_periodo(_reg, _cols, 2026, [10], [], _fin)
     finally:
         globals()["_movs_estoque"] = _g_t2
+        globals()["_devolucoes"] = _g_t[0]
     ok("Estoque que não lê: a perda é falta, e não zero, e o erro aparece",
        {t["n"]: t for t in _tor2}[6]["valor"] is None and any("Estoque" in e for e in _er2))
     # 18/12, medido: com o Controle MS fora, `devolucoes.carregar` devolveu 3
     # linhas (as do Studio) em vez do mês. As torneiras de devolução viram falta.
     import devolucoes as _dv_t
     _g_ct = _dv_t.carregar_tudo
+    _g_me = _movs_estoque
     try:
+        globals()["_movs_estoque"] = lambda: []
         _dv_t.carregar_tudo = lambda: ([{"data_solic": "2026-10-20", "valor": 9.0}], [],
                                        ["Não consegui ler a aba DEVOLUÇÕES 2026: x",
                                         "Mostrando o que está gravado no Studio até a planilha responder."])
         _tor3, _a3, _er3 = torneiras_do_periodo(_reg, _cols, 2026, [10], [], _fin)
     finally:
         _dv_t.carregar_tudo = _g_ct
+        globals()["_movs_estoque"] = _g_me
     _n3 = {t["n"]: t for t in _tor3}
     ok("Controle MS fora: as torneiras de devolução são falta, e não a soma das linhas do Studio",
        all(_n3[k]["valor"] is None for k in (1, 2, 9)) and any("Devoluções" in e for e in _er3))

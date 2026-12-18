@@ -35,8 +35,12 @@ def _num(v):
     return _dv.num(v)
 
 
-def _r2(v):
-    return round(float(v) + 0.0, 2)
+def _centavos(v):
+    """O MESMO arredondamento da DRE (`dre._r2`, meio centavo para cima): as
+    torneiras somam junto com o lucro dela, e duas regras de centavo fariam
+    os dois números discordarem no último dígito."""
+    import dre as _dre
+    return _dre._r2(v)
 
 
 def _ano_mes(txt):
@@ -69,10 +73,10 @@ def imposto_sem_nf(devs, periodo, aliquota):
             sem += 1
             continue
         v = _num(d.get("valor"))
-        itens.append((str(d.get("pedido") or ""), str(d.get("produto") or ""), _r2(v),
-                      a, _r2(v * a)))
+        itens.append((str(d.get("pedido") or ""), str(d.get("produto") or ""), _centavos(v),
+                      a, _centavos(v * a)))
     itens.sort(key=lambda x: -x[4])
-    return {"valor": _r2(sum(x[4] for x in itens)), "itens": itens, "sem_aliquota": sem}
+    return {"valor": _centavos(sum(x[4] for x in itens)), "itens": itens, "sem_aliquota": sem}
 
 
 def culpa(devs, periodo, nossa=True):
@@ -88,10 +92,10 @@ def culpa(devs, periodo, nossa=True):
             continue
         v = frete if nossa else _num(d.get("valor"))
         m = str(d.get("motivo") or "").strip() or "(em branco)"
-        por[m] = _r2(por.get(m, 0.0) + v)
+        por[m] = _centavos(por.get(m, 0.0) + v)
         tot += v
         n += 1
-    return {"valor": _r2(tot), "n": n,
+    return {"valor": _centavos(tot), "n": n,
             "por_motivo": dict(sorted(por.items(), key=lambda kv: -kv[1]))}
 
 
@@ -100,8 +104,8 @@ def perdas(baixas):
     por = {}
     for b in baixas or []:
         for m, v in (b or {}).get("por_motivo", {}).items():
-            por[m] = _r2(por.get(m, 0.0) + float(v or 0))
-    return {"valor": _r2(sum(por.values())), "por_motivo": por}
+            por[m] = _centavos(por.get(m, 0.0) + float(v or 0))
+    return {"valor": _centavos(sum(por.values())), "por_motivo": por}
 
 
 SEM_FONTE_ANTECIPACAO = "falta fonte: o Studio não lê a antecipação do Mercado Pago"
@@ -137,7 +141,7 @@ def montar(devs, periodo, aliquota, baixas, juros):
          "fecha": "Antecipar só quando o caixa pedir."},
         {"n": 6, "nome": "Perdas de estoque", "valor": t6["valor"], "falta": "",
          "detalhe": t6["por_motivo"], "fecha": "Embalar e armazenar melhor; ver o motivo maior."},
-        {"n": 7, "nome": "Juros, multas e IOF", "valor": None if juros is None else _r2(juros),
+        {"n": 7, "nome": "Juros, multas e IOF", "valor": None if juros is None else _centavos(juros),
          "falta": "" if juros is not None else "não li os Extratos", "detalhe": {},
          "fecha": "Pagar no vencimento; evitar o cheque especial."},
         {"n": 8, "nome": "Assinaturas sem uso nos últimos 60 dias", "valor": None,
@@ -156,7 +160,7 @@ def montar(devs, periodo, aliquota, baixas, juros):
 def total(lista):
     """Só o que foi medido, sem o informativo. None quando nada foi medido."""
     vs = [t["valor"] for t in lista or [] if t["valor"] is not None and not t["informativo"]]
-    return _r2(sum(vs)) if vs else None
+    return _centavos(sum(vs)) if vs else None
 
 
 def periodo_anterior(ano, m_ini, m_fim):
