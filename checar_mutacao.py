@@ -5339,9 +5339,19 @@ MUTACOES = [
     (
         'a seta sem registro volta a abrir expander vazio (10/12)',
         "meu_desempenho.py",
-        [('    if seta and not seta_vazia:\n', '    if seta:\n')],
+        # A LINHA GANHOU UM RAMO ACIMA (11/12): quando o cartão recebe a lista
+        # de ocorrências, a seta abre o registro de verdade. A âncora
+        # acompanha — entrada com âncora velha não reprova, ela para de medir.
+        [('    elif seta and not seta_vazia:\n', '    elif seta:\n')],
         None,
         ["python3", "meu_desempenho.py"],
+    ),
+    (
+        "o duplo da tela deixa de cobrir a explicacao oficial das metas (17/12)",
+        "checar_tela.py",
+        "        _expl_md.st = f\n",
+        "",
+        ["python3", "checar_tela.py"],
     ),
     (
         "a Analise de Metas volta a escrever a URL so na troca de sub-aba (15/12)",
@@ -6079,6 +6089,16 @@ MUTACOES = [
         '        "folga_dia": _pc.situacao_da_folga(\n',
         '        "folga_dia": None and _pc.situacao_da_folga(\n',
         ["python3", "checar_tela.py"],
+    ),
+    (
+        # A tela ja tem o cfg do mes: deixar `explicacao_metas` ir buscar a
+        # folga na planilha poe rede dentro do desenho — e o auto-teste passa a
+        # depender do container (foi assim que esta branch reprovou).
+        "a tela volta a deixar o painel buscar a folga na planilha (17/12)",
+        "meu_desempenho.py",
+        "        folga_min=_pc.folga_ocio_dia(cfg=_cfg),\n",
+        "",
+        ["python3", "checar_autoteste.py"],
     ),
     (
         "o painel da meta volta a escrever '1h' fixo no lugar da folga do mes (17/12)",
