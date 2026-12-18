@@ -64,6 +64,25 @@ def montar(ambiente="producao", saida_my="17:45", tem_label=True,
     pc.MEMBROS_ATIVOS = {"myrelladesouza": "Myrella"}
     pc.FUSO = dt.timezone(dt.timedelta(hours=-3))
     pc.GRACA_ENTRE_MIN = 5
+    # A FOLGA DO DIA (17/12): aqui ninguem tem expediente aberto
+    # (`bat.janelas_do_dia` devolve []), entao a ociosidade do dia nunca chega
+    # a ser medida — o que esta conferencia mede e o aviso das DUAS DEMANDAS.
+    # Os nomes existem para a rotina nao morrer; a DECISAO da folga nao se
+    # dubla, ela estoura: duplo que reimplementa regra absolve o culpado
+    # (Forma 7), e se um dia este cenario passar a ter expediente, ele avisa
+    # em voz alta em vez de medir uma regra de mentira.
+    pc.PAUSA_PESSOAL_MIN = 60
+    pc.folga_ocio_dia = lambda *a, **k: 60.0
+    pc._desde_curto = lambda dias=30: "2026-01-01T00:00:00.000Z"
+    pc._buscar_acoes_board = lambda *a, **k: {}
+    pc.intervalos_por_membro = lambda *a, **k: {}
+    pc.ociosidade_do_dia = lambda *a, **k: (0.0, [])
+
+    def _folga_nao_se_dubla(*a, **k):
+        raise AssertionError(
+            "a conferencia do fim de expediente nao mede a folga do dia: "
+            "de expediente aberto a este cenario, use placar_core de verdade")
+    pc.situacao_da_folga = _folga_nao_se_dubla
     _cards = [{"id": "card1", "name": "excluindo notas bling", "idList": "L1",
                "idMembers": ["m1"], "labels": [{"name": l} for l in _lbs]}]
     if dois_cartoes:

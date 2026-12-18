@@ -40,6 +40,11 @@ COLUNAS = [
     "exec_red_equipe",       # % de reducao do tempo medio de execucao da equipe
     "exec_alvo_equipe",      # tempo medio alvo da equipe, em minutos
     "exec_alvo_maxx_equipe", # o alvo mais apertado, so da MAXX. 0 = usa o de cima
+    # A FOLGA DE OCIOSIDADE POR DIA (dono, 17/12): numa jornada de 9h ha 1h de
+    # almoco MAIS 1h por dia de parada permitida — banheiro, agua, portaria. O
+    # alerta da equipe so aparece quando a ociosidade SOMADA do dia passa
+    # disto. Em minutos. Quem le e `placar_core.folga_ocio_dia`.
+    "folga_ocio_dia_min",
 ]
 
 DEFAULTS = {
@@ -69,6 +74,9 @@ DEFAULTS = {
     "min_contrib_maxx":    100,
     "max_adv_normal":      2,
     "max_adv_maxx":        1,
+    # 60 min: o padrao e o mesmo numero de placar_core.PAUSA_PESSOAL_MIN, que
+    # e a rede de seguranca quando a planilha nao responde.
+    "folga_ocio_dia_min":  60,
 }
 
 # Rótulos legíveis para exibição na UI
@@ -95,6 +103,7 @@ LABELS = {
     "min_contrib_maxx":    "% mín. da meta individual p/ entrar na MAXX",
     "max_adv_normal":      "Máx. advertências (Meta Normal)",
     "max_adv_maxx":        "Máx. advertências (Meta MAXX)",
+    "folga_ocio_dia_min":  "Folga de ociosidade por dia (min)",
 }
 
 

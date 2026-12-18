@@ -178,7 +178,21 @@ def _topico(emoji, titulo, o_que, como, cor):
         f'color:var(--ms-texto-sec);margin-top:4px;">{como}</div></div>')
 
 
-def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None):
+def _folga_escrita(minutos):
+    """A folga do dia em palavra: "1h" quando fecha a hora, "45 min" quando nao.
+
+    Pura. Existe porque a folga virou configuravel: escrever "{x}h" fixo
+    mostrava "1h" para 90 minutos, e o texto passaria a mentir no dia em que o
+    gestor mudasse o numero.
+    """
+    m = int(round(float(minutos or 0)))
+    if m and m % 60 == 0:
+        return f"{m // 60}h"
+    return f"{m} min"
+
+
+def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None,
+                          folga_min=None):
     """O que cada indicador mede e como e contado, em duas linhas cada.
 
     Os numeros vem das constantes de verdade — as folgas sao lidas do
@@ -187,11 +201,15 @@ def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None):
     try:
         import placar_core as _pc
         g_ini, g_ent = _pc.GRACA_INICIO_MIN, _pc.GRACA_ENTRE_MIN
-        pausa = _pc.PAUSA_PESSOAL_MIN // 60
+        # A FOLGA DO DIA e configuravel por mes: quem chama passa a do mes que
+        # esta na tela; sem ela, a do mes corrente (`placar_core`).
+        pausa = _folga_escrita(_pc.folga_ocio_dia() if folga_min is None
+                               else folga_min)
         f_ent, t_ent = _pc.FOLGA_ENTRADA_MIN, _pc.TOLERANCIA_ENTRADA_MIN
         f_alm, almoco = _pc.FOLGA_ALMOCO_MIN, _pc.ALMOCO_MINUTOS
     except Exception:
-        g_ini, g_ent, pausa = 10, 5, 1
+        g_ini, g_ent, pausa = 10, 5, _folga_escrita(
+            60 if folga_min is None else folga_min)
         f_ent, t_ent, f_alm, almoco = 5, 10, 5, 60
 
     _mc_n = MIN_CONTRIB_NORMAL if mc_n is None else int(mc_n)
@@ -232,7 +250,7 @@ def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None):
         ("⏱️", "Ociosidade", "#4A90D9",
          "Tempo do seu dia <b>sem nenhum cartão EM ANDAMENTO</b> no seu nome.",
          f"Você tem {g_ini} min ao chegar, {g_ent} min a cada troca de cartão "
-         f"e {pausa}h por dia de pausa. Cartão <b>INTERROMPIDO</b> ou com "
+         f"e {pausa} por dia de folga. Cartão <b>INTERROMPIDO</b> ou com "
          f"<b>FIM DE EXPEDIENTE</b> não conta como atividade. Meta: abaixo de "
          f"{OCIO_META_NORMAL}% ({OCIO_META_MAXX}% na MAXX)."),
 
@@ -262,7 +280,7 @@ def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None):
 
 def render(expandido=True, chave_salario="expl_salario",
            min_contrib_n=None, min_contrib_x=None,
-           max_adv_n=None, max_adv_x=None):
+           max_adv_n=None, max_adv_x=None, folga_min=None):
     """Painel didático: como as metas viram dinheiro no salário.
 
     A tabela usa o salário que a própria pessoa digita. Sem isso a explicação
@@ -476,7 +494,7 @@ def render(expandido=True, chave_salario="expl_salario",
             '<b>setembro</b>.</span>'
             '</div>', unsafe_allow_html=True)
 
-        _explicar_indicadores(_mc_n, _mc_x, _ad_n, _ad_x)
+        _explicar_indicadores(_mc_n, _mc_x, _ad_n, _ad_x, folga_min)
 
         st.caption("Mais abaixo, no seu card, a mesma conta aparece com as "
                    "metas que já estão valendo neste mês.")
@@ -492,6 +510,55 @@ if __name__ == "__main__":
     _fonte = inspect.getsource(render)
     _alins = re.findall(r"text-align:([^;\"']+);color:var\(--ms-texto-sec\);\">", _fonte)
     _ok = len(_alins) >= 3 and "center" in _alins and not any("!important" in a for a in _alins)
-    print(("ok    " if _ok else "FALHA ")
-          + f"render: cabeçalhos {_alins}, sem !important (o Streamlit apagaria)")
-    raise SystemExit(0 if _ok else 1)
+    _falhas = 0
+
+    def ok(nome, cond):
+        global _falhas
+        _falhas += not cond
+        print(("ok    " if cond else "FALHA ") + nome)
+
+    ok(f"render: cabeçalhos {_alins}, sem !important (o Streamlit apagaria)", _ok)
+
+    # ── A FOLGA DO DIA NO TEXTO (dono, 17/12) ────────────────────────────────
+    #
+    # A folga virou configuravel: o texto tem de dizer o numero do mes, e nao
+    # "1h" fixo. Forma 2 — a guarda mede o TEXTO DESENHADO, nao a frase do
+    # codigo.
+    ok("a folga escrita fecha a hora quando da, e vira minutos quando nao",
+       _folga_escrita(60) == "1h" and _folga_escrita(120) == "2h"
+       and _folga_escrita(45) == "45 min" and _folga_escrita(90) == "90 min"
+       and _folga_escrita(0) == "0 min")
+
+    _saiu = []
+
+    class _StE:
+        def __getattr__(self, nome):
+            if nome == "columns":
+                return lambda n, **k: [self] * (n if isinstance(n, int) else len(n))
+            if nome in ("container", "expander"):
+                return lambda *a, **k: self
+            return lambda *a, **k: _saiu.append(" ".join(str(x) for x in a))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    _g_e = globals()["st"]
+    globals()["st"] = _StE()
+    try:
+        _saiu.clear()
+        _explicar_indicadores(folga_min=90)
+        _t90 = " ".join(_saiu)
+        _saiu.clear()
+        _explicar_indicadores(folga_min=60)
+        _t60 = " ".join(_saiu)
+    finally:
+        globals()["st"] = _g_e
+    ok("o painel escreve a folga do mes: 90 min aparece como '90 min por dia'",
+       "90 min por dia de folga" in _t90 and "1h por dia de folga" not in _t90)
+    ok("e com 60 ele volta a escrever 1h",
+       "1h por dia de folga" in _t60)
+
+    print("\nfalhas:", _falhas)
+    raise SystemExit(1 if _falhas else 0)
