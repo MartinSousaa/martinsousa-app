@@ -39,10 +39,11 @@ REATIVADO = "Reativado"
 FALHOU_R = "Falhou ao reativar"
 FALHOU_D = "Falhou ao desativar"
 NAO_MEXIDO = "Não mexido (já estava assim)"
+CONFIRMAR = "Zeragem a confirmar"     # a Shopee aceitou; a rotina relê (conferir_aceitos)
 EXCLUIDO = "Excluído"
 FALHOU_X = "Falhou ao excluir"
-SITUACOES = (AGUARDANDO, REATIVADO, FALHOU_R, EXCLUIDO, FALHOU_D, FALHOU_X, NAO_MEXIDO)
-SITUACOES_PADRAO = (AGUARDANDO, REATIVADO, FALHOU_R, EXCLUIDO)   # o que o Studio FEZ
+SITUACOES = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, EXCLUIDO, FALHOU_D, FALHOU_X, NAO_MEXIDO)
+SITUACOES_PADRAO = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, EXCLUIDO)   # o que o Studio FEZ
 
 COLUNAS = ("Data/hora", "Operação", "Plataforma", "Conta", "Nº do anúncio", "Variação", "Título",
            "Ação", "Situação", "Estado antes", "Estoque antes", "Reativar em", "Reativado em",
@@ -130,6 +131,8 @@ def eventos(memoria, registro_exclusao=()):
             sit = FALHOU_D if base["resultado"] else AGUARDANDO
             if not base["resultado"]:
                 continue                    # programada sem rodar: o Studio ainda não fez nada
+        elif base["resultado"].startswith(getattr(_pa, "SEM_EFEITO_VELHO", "a Shopee mostra estoque")):
+            sit = CONFIRMAR             # 18/12: a releitura velha; a zeragem valeu (o dono mediu)
         else:
             sit = FALHOU_D if _pa.adianta_repetir(base["resultado"]) else NAO_MEXIDO
         fora.append({**base, "data": dia_op.get(base["operacao"]), "acao": _acao(r), "situacao": sit})
@@ -184,10 +187,12 @@ def resumo(evs):
             o["quem"][e["quem"]] = o["quem"].get(e["quem"], 0) + 1
         c = o["por_conta"].setdefault(e["conta"], {"desativados": 0, "zerados": 0, "flex": 0,
                                                    "reativados": 0, "pendentes": 0, "excluidos": 0,
-                                                   "falhas": 0})
+                                                   "falhas": 0, "a_confirmar": 0})
         chave = {DESATIVOU: "desativados", ZEROU: "zerados", FLEX: "flex", REATIVOU: "reativados",
                  EXCLUIU: "excluidos"}[e["acao"]]
-        if e["situacao"] in (FALHOU_D, FALHOU_R, FALHOU_X):
+        if e["situacao"] == CONFIRMAR:
+            c["a_confirmar"] += 1
+        elif e["situacao"] in (FALHOU_D, FALHOU_R, FALHOU_X):
             c["falhas"] += 1
             if e["situacao"] == FALHOU_R:          # desativou, e a reativação falhou
                 c[chave] += 1
@@ -337,7 +342,8 @@ def secao():
                        "Conta": _at.NOMES_CONTA.get(c, c), "Desativados": n["desativados"],
                        "Variações zeradas": n["zerados"], "Flex tirados": n["flex"],
                        "Reativados": n["reativados"], "Pendentes": n["pendentes"],
-                       "Excluídos": n["excluidos"], "Falhas": n["falhas"]}
+                       "Excluídos": n["excluidos"], "Zeragens a confirmar": n["a_confirmar"],
+                       "Falhas": n["falhas"]}
                       for o in res for c, n in sorted(o["por_conta"].items())],
                      hide_index=True, use_container_width=True)
     pg, _p = _at._pagina(sel, "anh_pag")
@@ -427,7 +433,7 @@ if __name__ == "__main__":
     ok("Flex tirado com reativação que falhou: «Falhou ao reativar»",
        por[("MLB2", "", FLEX)] == FALHOU_R)
     ok("o que o Studio NÃO mudou nunca vira «desativado»: falha e já-inativo têm a situação deles",
-       por[("58219968914", "238815246668", ZEROU)] == FALHOU_D
+       por[("58219968914", "238815246668", ZEROU)] == CONFIRMAR
        and por[("777", "", DESATIVOU)] == NAO_MEXIDO and por[("MLB3", "", FLEX)] == FALHOU_D)
     ok("exclusão: do registro, excluído e falhou",
        por[("MLB9", "", EXCLUIU)] == EXCLUIDO and por[("MLB8", "", EXCLUIU)] == FALHOU_X)
@@ -435,7 +441,7 @@ if __name__ == "__main__":
        next(e for e in evs if e["item"] == "777")["data"] == ag)
     padrao = filtrar(evs, situacoes=SITUACOES_PADRAO)
     ok("filtro padrão: só o que o Studio FEZ (sem falha de desativar nem «não mexido»)",
-       {e["situacao"] for e in padrao} == {AGUARDANDO, REATIVADO, FALHOU_R, EXCLUIDO})
+       {e["situacao"] for e in padrao} == {AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, EXCLUIDO})
     ok("período: 18/12 pega só a operação da Shopee; contas e ação recortam",
        {e["operacao"] for e in filtrar(evs, de=date(2026, 12, 18), ate=date(2026, 12, 18))}
        == {"Shopee desativação fim de ano 2026"}
@@ -444,15 +450,16 @@ if __name__ == "__main__":
     ok("resumo: por operação e conta, quem, desativados/pendentes",
        rs["Shopee desativação fim de ano 2026"]["por_conta"]["shp1"]["desativados"] == 1
        and rs["Shopee desativação fim de ano 2026"]["por_conta"]["shp2"]["desativados"] == 1
-       and rs["Shopee desativação fim de ano 2026"]["por_conta"]["shp2"]["falhas"] == 0
+       and rs["Shopee desativação fim de ano 2026"]["por_conta"]["shp2"]["a_confirmar"] == 1
        and rs["Shopee desativação fim de ano 2026"]["quem"] == "MartinSousa"
        and rs["Natal"]["por_conta"]["ml1"] == {"desativados": 0, "zerados": 1, "flex": 0, "reativados": 1,
-                                               "pendentes": 0, "excluidos": 0, "falhas": 0}
+                                               "pendentes": 0, "excluidos": 0, "falhas": 0,
+                                               "a_confirmar": 0}
        and rs["Natal"]["por_conta"]["ml2"]["flex"] == 1 and rs["Natal"]["por_conta"]["ml2"]["pendentes"] == 1)
-    ok("resumo com tudo: a falha de desativar conta como falha, nunca como desativado",
+    ok("resumo com tudo: a zeragem a confirmar conta à parte, nunca como desativado",
        {o["operacao"]: o for o in resumo(evs)}["Shopee desativação fim de ano 2026"]["por_conta"]["shp2"]
        == {"desativados": 1, "zerados": 0, "flex": 0, "reativados": 0, "pendentes": 1, "excluidos": 0,
-           "falhas": 1})
+           "falhas": 0, "a_confirmar": 1})
     import anuncios_tela as _at
     tab = linhas_da_tabela(padrao, _at.NOMES_CONTA)
     x = list(openpyxl.load_workbook(io.BytesIO(xlsx(tab))).active.iter_rows(values_only=True))
