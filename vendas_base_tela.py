@@ -100,15 +100,153 @@ def _tabela_colunas(por_coluna):
              "Sem leitura": v["sem_leitura"]} for c, v in por_coluna.items()]
 
 
-def pagina(usuario_logado=None):
-    import auth
-    import base_vendas as BV
+# ── Gravar na BASE (dono, 15/12 e 18/12) ─────────────────────────────────────
+MODOS = ("Gravar na BASE", "Comparar um dia")
+
+
+def _ao_ler():
+    import base_vendas_gravar as G
+    import controle_ms as CMS
+    ss = st.session_state
+    ini = None if ss.get("vbg_auto", True) else ss.get("vbg_ini")
+    G.iniciar("ler", G.ler_periodo, CMS.link_configurado(), ini, ss.get("vbg_fim"))
+
+
+def _ao_gravar(ultimo_dia):
+    import base_vendas_gravar as G
+    import controle_ms as CMS
+    res = G.estado()["resultado"]
+    if res:
+        G.iniciar("gravar", G.gravar, CMS.link_configurado(), res, ultimo_dia)
+
+
+def _andamento(vivo=False):
+    """Fragmento com run_every só enquanto a thread roda; ao terminar, UMA
+    passada da página mostra o resultado e tira o pulso."""
+    import base_vendas_gravar as G
+    e = G.estado()
+    if e["rodando"]:
+        txt = f"⏳ {e['etapa'] or 'começando'}"
+        if e["total"]:
+            txt += f" — {e['feitos']} de {e['total']}"
+        st.progress(e["feitos"] / max(e["total"], 1), text=txt)
+    if vivo and not e["rodando"]:
+        st.rerun(scope="app")              # terminou: a página mostra o resultado
+
+
+def _lista(titulo, linhas, campos=("data", "plataforma", "pedido", "produto", "total")):
+    if not linhas:
+        return
+    with st.expander(f"{titulo} ({len(linhas)})"):
+        st.dataframe([{c: l.get(c) for c in campos} for l in linhas[:500]],
+                     hide_index=True, use_container_width=True)
+
+
+def _gravar_na_base():
+    import base_vendas_gravar as G
+    import excel_ms as _xm
     import controle_ms as CMS
     import placar_core as _pc
+    falta = _xm.configurado()
+    if falta:
+        st.error(falta)
+        return
+    if not _xm.eh_da_empresa(CMS.link_configurado()):
+        st.error("O `CONTROLE_MS_URL` do Railway não é o link do OneDrive da empresa: "
+                 "a Graph não alcança a BASE para gravar.")
+        return
+    st.caption("Lê as vendas das plataformas no período, mostra a prévia e só grava "
+               "pelo botão — embaixo do último pedido da BASE, com as fórmulas da "
+               "última linha. Pedido que já está na BASE não entra de novo.")
+    ontem = _pc.agora_br().date() - timedelta(days=1)
+    c1, c2, c3 = st.columns([2, 2, 2])
+    c1.checkbox("Começar no último dia que está na BASE", value=True, key="vbg_auto",
+                help="O último dia é relido: se a equipe digitou só parte dele, o resto entra.")
+    c2.date_input("Início", value=ontem, max_value=ontem, format="DD/MM/YYYY",
+                  key="vbg_ini", disabled=st.session_state.get("vbg_auto", True))
+    c3.date_input("Fim", value=ontem, max_value=ontem, format="DD/MM/YYYY", key="vbg_fim")
+    e = G.estado()
+    st.button("🔎 Ler as vendas e montar a prévia", key="vbg_ler", on_click=_ao_ler,
+              disabled=e["rodando"], help="Cerca de 1 a 2 minutos por dia, em segundo plano.")
+    vivo = bool(e["rodando"])
+    st.fragment(_andamento, run_every="2s" if vivo else None)(vivo)
+    if vivo:
+        return
+    if e["erro"]:
+        st.error(f"Parou: {e['erro']}")
+    g = e["gravacao"]
+    if g:
+        if g["feitas"]:
+            st.success(f"{g['feitas']} linha(s) gravada(s) na BASE, da linha {g['primeira']} "
+                       f"à {g['primeira'] + g['feitas'] - 1} (até {g['ultimo_dia']:%d/%m}).")
+        if g["erros_formula"]:
+            st.error("Fórmula com erro nas linhas gravadas — confira na planilha: "
+                     + ", ".join(f"{k}: {v}" for k, v in g["erros_formula"].items()))
+        elif g["feitas"]:
+            st.caption("As fórmulas das linhas gravadas calcularam sem erro.")
+        if g["sem_sku"]:
+            st.warning(f"**{len(g['sem_sku'])} venda(s) sem SKU** gravadas com a coluna G vazia "
+                       "— complete na planilha: linhas " + ", ".join(map(str, g["sem_sku"][:200])))
+    res = e["resultado"]
+    if not res:
+        return
+    base, sep = res["base"], res["sep"]
+    st.markdown(f"**{res['texto']}**")
+    st.caption(f"Lidas {res['lidas']} linha(s) de venda · a BASE termina na linha "
+               f"{base['ultima']} · último dia nela: "
+               + (f"{base['ultima_data']:%d/%m/%Y}" if base["ultima_data"] else "—"))
+    if res.get("aviso"):
+        st.warning(res["aviso"])
+    for a in base["avisos"]:
+        st.caption(f"ℹ️ {a}")
+    for nome, erros in sorted(res["fontes"].items()):
+        st.warning(f"**{nome}** não foi lida em {len(erros)} dia(s): " + "; ".join(erros[:5])
+                   + ". As vendas dela nesses dias ficam FORA desta gravação.")
+    if res["tabela"]:
+        st.dataframe(res["tabela"], hide_index=True, use_container_width=True)
+    _lista("Sem SKU — entram com a coluna G vazia", sep["sem_sku"])
+    _lista("Pedido já na BASE, item com outro nome — NÃO grava, confira à mão",
+           sep["outro_item"])
+    _lista("Canceladas na plataforma — NÃO grava", sep["canceladas"],
+           ("data", "plataforma", "pedido", "produto", "situacao", "total"))
+    if sep["ja_na_base"]:
+        st.caption(f"{len(sep['ja_na_base'])} venda(s) já estavam na BASE: não entram de novo.")
+    novas = sep["novas"]
+    if not novas:
+        st.info("Nada novo para gravar neste período.")
+        return
+    ok_fontes = True
+    if res["fontes"]:
+        ok_fontes = st.checkbox("Gravar mesmo assim, sem as plataformas que não foram lidas",
+                                key="vbg_sem_fontes")
+    dia1 = min(l["data"] for l in novas if l.get("data"))
+    n1 = len(G.dias_ate(novas, dia1))
+    b1, b2 = st.columns(2)
+    b1.button(f"✍️ Gravar só {dia1:%d/%m} ({n1}) — conferência", key="vbg_gravar_1",
+              on_click=_ao_gravar, args=(dia1,), disabled=not ok_fontes)
+    b2.button(f"✍️ Gravar as {len(novas)} vendas", key="vbg_gravar_tudo", type="primary",
+              on_click=_ao_gravar, args=(res["fim"],), disabled=not ok_fontes)
+
+
+def pagina(usuario_logado=None):
+    import auth
     if not auth.eh_dono(usuario_logado):
         st.error("Acesso restrito ao dono do Studio.")
         return
-    st.markdown("### 🧾 Vendas → BASE — etapa 1: comparar antes de gravar")
+    st.markdown("### 🧾 Vendas → BASE DE VENDAS 2026")
+    modo = st.radio("Modo", MODOS, key="vb_modo", horizontal=True,
+                    label_visibility="collapsed")
+    if modo == MODOS[0]:
+        _gravar_na_base()
+    else:
+        _comparar()
+
+
+def _comparar():
+    import base_vendas as BV
+    import controle_ms as CMS
+    import placar_core as _pc
+    st.markdown("#### Comparar um dia que já está na BASE")
     st.caption("Lê um dia que já está na BASE DE VENDAS, busca os mesmos pedidos "
                "no ML, na Shopee e no Bling (Shein/TikTok) e mostra coluna por "
                "coluna o que bate. **Nada é gravado na planilha.**")
@@ -202,9 +340,15 @@ if __name__ == "__main__":
                 _vistos.append((n, a))
                 if n == "button":
                     return True
+                if n == "radio":
+                    return a[1][1]
                 if n == "date_input":
                     return datetime(2026, 11, 5).date()
-                if n == "spinner":
+                if n == "columns":
+                    return [self] * (a[0] if isinstance(a[0], int) else len(a[0]))
+                if n == "fragment":
+                    return a[0]
+                if n in ("spinner", "expander"):
                     import contextlib
                     return contextlib.nullcontext()
                 return None
@@ -241,5 +385,50 @@ if __name__ == "__main__":
     finally:
         globals()["st"], _cms.ler, _auth.eh_dono, _ld = _orig
         globals()["ler_dia"] = _ld
+    # A aba Gravar: o resultado vem da CADEIA (ler_periodo com a BASE na
+    # forma da Graph e a venda na forma do leitor), não de um dicionário à mão.
+    import base_vendas_gravar as G
+    import excel_ms as _xm
+    _C = [["Data", "Situação", "Plataforma", "Pedido", "SKU", "Produto"],
+          [46331, "Enviado", "Shopee1", "261105FRBRY195", "MS-624", "Carimbo + Kit (2)"]]
+
+    def _lf(link, aba, end, campos="values"):
+        if end.startswith("C1:"):
+            return {"values": _C}, ""
+        return {"formulasR1C1": [[""] * 44], "numberFormat": [["General"] * 44]}, ""
+
+    def _dia(d):
+        if d != datetime(2026, 11, 6).date():
+            return {"linhas": [], "fontes": {}}
+        return {"linhas": V.linhas_shopee("shp1", [{
+            "order_sn": "X1", "create_time": 1794012000, "order_status": "COMPLETED",
+            "item_list": [{"item_name": "Carimbo + Kit (2)", "model_quantity_purchased": 1,
+                           "model_discounted_price": 37.79}]}, {
+            "order_sn": "X2", "create_time": 1794012000, "order_status": "COMPLETED",
+            "item_list": [{"item_name": "Nunca Vendido", "model_quantity_purchased": 1,
+                           "model_discounted_price": 10.0}]}], {}),
+            "fontes": {"Shein1": "Bling não autorizado"}}
+    G.ler_periodo("lnk", None, datetime(2026, 11, 6).date(), _lf, _dia, skus=set())
+    _vistos.clear()
+    _orig2 = (st, _xm.configurado, _xm.eh_da_empresa, _cms.link_configurado)
+    globals()["st"] = _St()
+    _St.session_state = {}
+    _xm.configurado, _xm.eh_da_empresa = (lambda: ""), (lambda l: True)
+    _cms.link_configurado = lambda: "lnk"
+    try:
+        _gravar_na_base()
+        _txt = " | ".join(str(a) for n, a in _vistos)
+        ok("gravar: prévia no formato do dono",
+           "2 venda(s) nova(s) de 05/11 a 06/11 · 1 sem SKU" in _txt)
+        ok("gravar: o SKU do histórico entra, o sem SKU é listado",
+           G.estado()["resultado"]["sep"]["novas"][0]["sku"] == "MS-624"
+           and any(n == "expander" and "Sem SKU" in str(a) for n, a in _vistos))
+        ok("gravar: plataforma não lida vira aviso de que fica FORA",
+           any(n == "warning" and "Shein1" in str(a) and "FORA" in str(a) for n, a in _vistos))
+        _bts = [a[0] for n, a in _vistos if n == "button"]
+        ok("gravar: os dois botões (1 dia e tudo) aparecem",
+           any("Gravar só 06/11" in b for b in _bts) and any("Gravar as 2" in b for b in _bts))
+    finally:
+        globals()["st"], _xm.configurado, _xm.eh_da_empresa, _cms.link_configurado = _orig2
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
