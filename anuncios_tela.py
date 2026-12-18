@@ -320,10 +320,45 @@ def xlsx_da_operacao(linhas):
 # Do ÍNDICE em memória: o clique não vai à rede (a primeira vez depois de um
 # deploy lê a aba, como a busca).
 FILTROS_BX = ("Ativos", "Inativos", "Todos")
-ROTULO_INATIVOS = "Inativos = pausados, inativos, fechados, UNLIST, em revisão e banidos"
+ROTULO_INATIVOS = ("Ativos = anúncio no ar e, se for variação, com estoque · Inativos = pausados, "
+                   "inativos, fechados, UNLIST, em revisão, banidos e variação com estoque 0")
 STATUS_ATIVO = {"Mercado Livre": "active", "Shopee": "NORMAL"}
 COLUNAS_BX = ("Plataforma", "Conta", "ID do anúncio", "ID da variação", "Título", "Variação",
-              "SKU", "Preço", "Estoque", "Estoque Full", "Status do anúncio")
+              "SKU", "Preço", "Estoque", "Estoque Full", "Status do anúncio", "Desativado pelo Studio")
+
+
+def _txt_id(v):
+    """ID lido da memória (UNFORMATTED: 22912345678 vem int, 5 vem 5.0?). Puro."""
+    t = str(v if v is not None else "").strip()
+    return t[:-2] if t.endswith(".0") and t[:-2].isdigit() else t
+
+
+def desativados_pelo_studio(registros):
+    """{(conta, item, variação): texto} do que o Studio desativou e ainda não
+    reativou, pela memória `anuncios_pausados` (Triagem, 18/12). Variação ""
+    = o anúncio inteiro. Pura."""
+    import pausar_anuncios as _pa
+    fora = {}
+    for r in registros:
+        quando = str(r.get("pausado_em") or "").strip()
+        if not quando or str(r.get("reativado_em") or "").strip():
+            continue
+        antes = str(r.get("status_antes") or "")
+        if antes == _pa.ANTES_ESTOQUE:
+            o = "variação zerada"
+        elif antes in (_pa.ANTES_FLEX,) + tuple(_pa.RELIGA_FLEX):
+            o = "Flex tirado"
+        else:
+            o = "anúncio desativado"
+        lote = str(r.get("lote") or "").strip()
+        fora[(str(r.get("conta") or ""), _txt_id(r.get("item")), _txt_id(r.get("variacao")))] = (
+            f"{o} em {quando}" + (f" — {lote}" if lote else ""))
+    return fora
+
+
+def _estoque_zero(v):
+    t = _numero_ou_texto(v)
+    return isinstance(t, (int, float)) and t <= 0
 _CONTA_DO_INDICE = {"ML1": "ml1", "ML2": "ml2", "ML3": "ml3", "ML4": "ml4",
                     "SHP1": "shp1", "SHP2": "shp2"}
 
@@ -337,17 +372,23 @@ def _numero_ou_texto(v):
     return int(f) if f.is_integer() else f
 
 
-def linhas_para_baixar(indice, filtro, contas):
+def linhas_para_baixar(indice, filtro, contas, desativados=None):
     """As linhas do índice (`indice_anuncios.COLUNAS`) no formato do Excel,
-    na ordem do índice. `contas`: as chaves (ml1…shp2). Pura."""
+    na ordem do índice. `contas`: as chaves (ml1…shp2). `desativados`: o de
+    `desativados_pelo_studio`. ATIVO (Triagem, 18/12) = anúncio no ar E, se
+    a linha é variação, estoque > 0 (estoque em branco = não sei: fica). Pura."""
     import indice_anuncios as _ix
     c = {n: i for i, n in enumerate(_ix.COLUNAS)}
+    des = desativados or {}
     fora = []
     for r in indice:
         r = list(r) + [""] * (len(_ix.COLUNAS) - len(r))
-        if _CONTA_DO_INDICE.get(str(r[c["Conta"]])) not in contas:
+        conta = _CONTA_DO_INDICE.get(str(r[c["Conta"]]))
+        if conta not in contas:
             continue
-        ativo = str(r[c["Status"]]).strip() == STATUS_ATIVO.get(str(r[c["Plataforma"]]))
+        var = str(r[c["ID da variação"]]).strip()
+        ativo = (str(r[c["Status"]]).strip() == STATUS_ATIVO.get(str(r[c["Plataforma"]]))
+                 and not (var and _estoque_zero(r[c["Estoque"]])))
         if (filtro == "Ativos" and not ativo) or (filtro == "Inativos" and ativo):
             continue
         fora.append([r[c["Plataforma"]],
@@ -356,7 +397,9 @@ def linhas_para_baixar(indice, filtro, contas):
                      r[c["Variação"]], r[c["SKU da plataforma"]],
                      _numero_ou_texto(r[c["Preço"]]), _numero_ou_texto(r[c["Estoque"]]),
                      "",                                   # Estoque Full: etapa 2
-                     r[c["Status"]]])
+                     r[c["Status"]],
+                     des.get((conta, str(r[c["ID do anúncio"]]), var))
+                     or des.get((conta, str(r[c["ID do anúncio"]]), "")) or ""])
     return fora
 
 
@@ -398,15 +441,21 @@ def _ao_gerar_excel():
     if not contas:
         ss["anu_bx"] = {"erro": "marque ao menos uma conta"}
         return
+    aviso = ""
+    try:                               # uma leitura da memória por clique
+        import pausar_anuncios as _pa
+        des = desativados_pelo_studio(_pa.memoria())
+    except Exception as e:
+        des, aviso = {}, f"coluna «Desativado pelo Studio» vazia: não li a memória ({type(e).__name__})"
     try:
-        ls = linhas_para_baixar(_ix.linhas(), filtro, contas)
+        ls = linhas_para_baixar(_ix.linhas(), filtro, contas, des)
     except Exception as e:
         ss["anu_bx"] = {"erro": f"não li o índice de anúncios: {type(e).__name__}"}
         return
     t = _ix.topo()
     base_txt = t[1] if t else ""
     ss["anu_bx"] = {"chave": (filtro, contas), "dados": xlsx_dos_anuncios(ls), "n": len(ls),
-                    "base": base_txt,
+                    "base": base_txt, "aviso": aviso,
                     "nome": nome_do_arquivo(filtro, contas, base_txt, _pc.agora_br().year)}
 
 
@@ -431,6 +480,8 @@ def _baixar_excel():
     contas = tuple(c for c in NOMES_CONTA if NOMES_CONTA[c] in (ss.get("anu_bx_contas") or []))
     if bx["chave"] != (ss.get("anu_bx_filtro") or FILTROS_BX[0], contas):
         return                         # mudou o filtro: o arquivo pronto era de outro
+    if bx.get("aviso"):
+        st.caption("⚠️ " + bx["aviso"])
     b2.download_button(f"💾 Salvar o arquivo — {bx['n']} linha(s) · base de {bx['base'] or '—'}",
                        data=bx["dados"], file_name=bx["nome"], key="anu_bx_salvar",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1572,6 +1623,29 @@ if __name__ == "__main__":
                                           "stock_info_v2": {"summary_info": {"total_available_stock": 2}}},
                                  None, _cod, "18/12/2026 15:30"))
     _tod = tuple(NOMES_CONTA)
+    # A REGRA DE ATIVOS (Triagem, 18/12): variação com estoque 0 sai de Ativos;
+    # a coluna «Desativado pelo Studio» vem da memória, na forma do gspread
+    # UNFORMATTED (ID da Shopee int).
+    _ind0 = [list(r) for r in _ind]
+    _ind0[1][8] = 0                                    # variação 12 zerada
+    _ind0 += _ixb.linhas_shopee("shp2", {"item_id": 1771, "item_name": "Porta 2 Relógio + Jóias",
+                                         "item_status": "NORMAL", "item_sku": "",
+                                         "stock_info_v2": {"summary_info": {"total_available_stock": 0}}},
+                                None, _cod, "18/12/2026 15:30")
+    _mem = [{"lote": "Natal", "conta": "ml1", "item": "MLB1", "variacao": 12, "status_antes": "estoque",
+             "pausado_em": "18/12/2026 14:00", "reativado_em": ""},
+            {"lote": "", "conta": "shp1", "item": 22912345678, "variacao": "", "status_antes": "NORMAL",
+             "pausado_em": "18/12/2026 14:05", "reativado_em": ""},
+            {"lote": "", "conta": "ml2", "item": "MLB2", "variacao": "", "status_antes": "active",
+             "pausado_em": "17/12/2026 10:00", "reativado_em": "17/12/2026 18:00"}]
+    _des = desativados_pelo_studio(_mem)
+    _at0 = linhas_para_baixar(_ind0, "Ativos", _tod, _des)
+    ok("baixar: Ativos = no ar E variação com estoque > 0; anúncio sem variação com 0 fica",
+       [(r[2], r[3]) for r in _at0] == [("MLB1", "11"), ("1771", "")])
+    _in0 = {(r[2], r[3]): r[11] for r in linhas_para_baixar(_ind0, "Inativos", _tod, _des)}
+    ok("baixar: «Desativado pelo Studio» diz a operação, a data e o lote; reativado não aparece",
+       _in0 == {("MLB1", "12"): "variação zerada em 18/12/2026 14:00 — Natal", ("MLB2", ""): "",
+                ("22912345678", ""): "anúncio desativado em 18/12/2026 14:05"})
     ok("baixar: Ativos = active/NORMAL, uma linha por variação",
        [(r[2], r[3]) for r in linhas_para_baixar(_ind, "Ativos", _tod)] == [("MLB1", "11"), ("MLB1", "12")])
     ok("baixar: Inativos = pausado e UNLIST",

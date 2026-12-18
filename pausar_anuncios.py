@@ -804,11 +804,12 @@ def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None, log=N
     log = log or log_railway
     verbo = "Desativar" if status == "paused" else "Reativar"
     log(f"{verbo} {conta.upper()}: começou, {len(itens)} anúncio(s)")
-    buf = []
+    buf, todos = [], []
 
     def _descarregar():
         if not buf:
             return
+        todos.extend(buf)
         try:
             ao_terminar(list(buf))
         except Exception as e:
@@ -855,11 +856,22 @@ def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None, log=N
         if len(buf) >= ANOTAR_A_CADA:
             _descarregar()
     _descarregar()
+    _no_indice(conta, status, todos, log)
     with _TRAVA:
         a = _ANDAMENTO[conta]
         a["rodando"] = False
         ruins = sum(1 for r in a["resultados"] if not r[2])
         log(f"{verbo} {conta.upper()}: TERMINOU, {a['feitos']}/{a['total']}, {ruins} sem mudar")
+
+
+def _no_indice(conta, status, res, log):
+    """O resultado vai para o índice de anúncios na hora (Triagem, 18/12).
+    Uma escrita por conta e por rodada; nunca derruba a ação."""
+    try:
+        import indice_anuncios as _ix
+        _ix.registrar_acao(conta, status, res, log)
+    except Exception as e:
+        log(f"Índice: não atualizei pela ação ({type(e).__name__}).")
 
 
 def sem_acesso(conta, itens, erro, status="paused"):
@@ -949,14 +961,17 @@ def pausar_agendados(regs, agora, log, simular=False, req=None, escrever=None, c
                    for i, m in conf["erros"] if str(i) in por_id]
         falhas += len(conf["erros"])
         fazer, tam = executor(conta, cred, "paused", req, escrever)
+        feitos = [(r, False, "já estava desativado") for r in conf["ja"]]
         for k in range(0, len(conf["pausar"]), tam):
             for r, ok, msg in fazer(conf["pausar"][k:k + tam]):
+                feitos.append((r, ok, msg))
                 marcas.append((r["_linha"], r["status_antes"] if ok
                                else FLEX_PENDENTE if r.get("acao") == "flex" else "",
                                ("pausado" if r.get("acao") != "flex" else msg) if ok else msg,
                                r.get("estoque_antes", "") if ok else ""))
                 oks += ok
                 falhas += not ok
+        _no_indice(conta, "paused", feitos, log)
     try:
         marcar_pausados(marcas, agora)
     except Exception as e:
@@ -1121,6 +1136,7 @@ def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
             res = []
             for k in range(0, len(regs), tam):
                 res += fazer(regs[k:k + tam])
+            _no_indice(conta, "active", res, log)
         for r, ok, msg in res:
             marcas.append((r["_linha"], "reativado" if ok else msg))
             oks += ok
@@ -1161,6 +1177,11 @@ if __name__ == "__main__":
     # `_carregar_sem_cache` e chama a original (`_FISICO_REAL`).
     _FISICO_REAL = _fisico_padrao
     _fisico_padrao = lambda log=None: (lambda conta, item, var: None)
+    # Idem o índice de anúncios (18/12): a ação vai para `_no_indice`, que lê
+    # e regrava a aba — aqui ele só anota, e a cadeia é medida abaixo com a
+    # aba trocada.
+    _NO_INDICE = []
+    _no_indice = lambda conta, status, res, log: _NO_INDICE.append((conta, status, list(res)))
 
     def ok(nome, cond):
         global falhas
@@ -1447,6 +1468,20 @@ if __name__ == "__main__":
     ok("conferir na thread: pausa só o ativo; já pausado e erro aparecem com o motivo",
        _an3 == ["A"] and _a3["feitos"] == 3 and _a3["total"] == 3
        and sorted((r[0], r[2]) for r in _a3["resultados"]) == [("A", True), ("B", False), ("C", False)])
+    # PELA CADEIA (Triagem, 18/12): o resultado da thread vai ao índice — o
+    # pausado e o «já estava» saem do ar; o erro não mexe.
+    import indice_anuncios as _ixa
+    _r3 = [x for x in _NO_INDICE if x[0] == "ml1" and x[1] == "paused"]
+    _idx3 = [["Mercado Livre", "ML1", i, "", "t", "", "", "active", 3, 1, "", "", "", ""]
+             for i in ("A", "B", "C")] + [["Mercado Livre", "ML2", "A", "", "t", "", "", "active",
+                                            3, 1, "", "", "", ""]]
+    _gr3 = []
+    _n3 = _ixa.registrar_acao("ml1", "paused", _r3[-1][2] if _r3 else [], ler=lambda: [list(r) for r in _idx3],
+                              gravar=_gr3.append) if _r3 else 0
+    ok("CADEIA: a ação da thread chega ao índice — pausado e «já estava» viram paused, "
+       "erro e outra conta ficam",
+       _n3 == 2 and [(r[1], r[2], r[7]) for r in _gr3[-1]]
+       == [("ML1", "A", "paused"), ("ML1", "B", "paused"), ("ML1", "C", "active"), ("ML2", "A", "active")])
     ok("log: começo e TERMINOU no Railway",
        _lg3[0] == "Desativar ML1: começou, 3 anúncio(s)" and _lg3[-1] == "Desativar ML1: TERMINOU, 3/3, 2 sem mudar")
     ok("operações: nome e quantos ainda pausados",

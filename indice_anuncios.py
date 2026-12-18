@@ -13,7 +13,11 @@ ATUALIZAÇÃO
 - RÁPIDA (toda vez que o dono abre a tela, em segundo plano): ML lista os
   códigos (`/users/{id}/items/search`, search_type=scan) e lê só o que é
   NOVO; Shopee lista o que mudou desde o último `update_time` gravado
-  (`get_item_list` com update_time_from) e lê só esses.
+  (`get_item_list` com update_time_from) e lê só esses. E relê o STATUS
+  de TODOS pelas listas filtradas (ML active/paused, Shopee NORMAL/UNLIST):
+  anúncio que saiu do ar fora do Studio deixa de constar como ativo (18/12).
+- AÇÃO DO STUDIO (desativar, zerar variação, reativar): a linha do índice
+  muda na hora (`registrar_acao`, chamada por `pausar_anuncios`).
 - COMPLETA (madrugada, pela rotina 24 h, e o botão «🔄 Atualizar agora»):
   relê tudo de todas as contas.
 Uma conta por vez, com a espera longa no 429 (#348). Conta que falha vira
@@ -51,6 +55,15 @@ LIMITE_SKU_S = 180           # a tabela de SKU (Controle MS) não pode segurar o
 TRAVADA_MIN = 60             # rodando há mais que isto = parada; a próxima começa por cima
 LOTE_ML = 100                # leitura do ML em pedaços: o andamento anda na tela
 _INDICE = {"linhas": None, "lido": ""}     # a cópia em memória (a aba é a fonte)
+# AÇÕES DO STUDIO NO ÍNDICE (Triagem, 18/12, Processo #): pausar, zerar
+# variação e reativar mudam a linha do índice NA HORA. A rápida que já estava
+# rodando leu a aba antes e a regravaria velha — então ela reaplica as ações
+# recentes nas linhas que não releu.
+_ACOES = []                  # [(monotonic, conta, [(item, var, coluna, valor)])]
+ACOES_VALEM_MIN = 15
+_TRAVA_ESCRITA = threading.Lock()   # ler-mudar-gravar da aba, uma thread por vez
+STATUS_RELIDOS_ML = ("active", "paused")
+STATUS_RELIDOS_SHOPEE = ("NORMAL", "UNLIST")
 
 
 # ── Puras ─────────────────────────────────────────────────────────────────────
@@ -216,11 +229,14 @@ def deve_completa(agora, ultima_completa):
 
 
 # ── Leitura nas plataformas ───────────────────────────────────────────────────
-def ids_ml(conta, tok, uid, req):
-    """(códigos, erro) de TODOS os anúncios da conta, pelo scan."""
+def ids_ml(conta, tok, uid, req, status=None):
+    """(códigos, erro) de TODOS os anúncios da conta, pelo scan. `status`:
+    só os desse status (a rápida relê o status assim, 18/12)."""
     ids, scroll = [], None
     for _ in range(2000):
         p = {"search_type": "scan", "limit": 100}
+        if status:
+            p["status"] = status
         if scroll:
             p["scroll_id"] = scroll
         r, erro = req("GET", conta, tok, f"/users/{uid}/items/search", p)
@@ -236,11 +252,13 @@ def ids_ml(conta, tok, uid, req):
     return list(dict.fromkeys(ids)), ""
 
 
-def ids_shopee(cred, chamar, desde=0):
-    """([(item_id, update_time)], erro). `desde` > 0: só o que mudou depois."""
+def ids_shopee(cred, chamar, desde=0, status=None):
+    """([(item_id, update_time)], erro). `desde` > 0: só o que mudou depois.
+    `status`: só os desse item_status."""
     fora, offset = [], 0
     for _ in range(2000):
-        p = {"offset": offset, "page_size": PAGINA_SHOPEE, "item_status": list(STATUS_SHOPEE)}
+        p = {"offset": offset, "page_size": PAGINA_SHOPEE,
+             "item_status": [status] if status else list(STATUS_SHOPEE)}
         if desde:
             import time as _t
             p.update(update_time_from=int(desde) + 1, update_time_to=int(_t.time()))
@@ -271,6 +289,144 @@ def detalhes_shopee(cred, ids, chamar, ao_andar=None):
         if ao_andar and n % 50 == 0:
             ao_andar(n)
     return fora, erros
+
+
+def status_por_lista(listas):
+    """{item: status} a partir de {status: [itens]}. Item que aparece em mais
+    de uma lista fica de fora (ambíguo: não mexo). Pura."""
+    visto = {}
+    for st_, ids in listas.items():
+        for i in ids:
+            visto.setdefault(str(i), set()).add(st_)
+    return {i: next(iter(v)) for i, v in visto.items() if len(v) == 1}
+
+
+def status_atual(conta, cred, uid=None, req=None, chamar=None):
+    """({item: status}, erro) — o STATUS de todos os anúncios da conta, pelas
+    listas filtradas por status (uma página = 100 anúncios; o multiget do ML
+    lê 20 por chamada e seria 5× mais caro)."""
+    listas = {}
+    if conta.startswith("ml"):
+        for st_ in STATUS_RELIDOS_ML:
+            ids, erro = ids_ml(conta, cred, uid, req, status=st_)
+            if erro:
+                return {}, f"lista {st_} do ML: {erro}"
+            listas[st_] = ids
+    else:
+        for st_ in STATUS_RELIDOS_SHOPEE:
+            lista, erro = ids_shopee(cred, chamar, status=st_)
+            if erro:
+                return {}, f"lista {st_} da Shopee: {erro}"
+            listas[st_] = [i for i, _u in lista]
+    return status_por_lista(listas), ""
+
+
+def aplicar_status(linhas, conta, mapa, exceto=()):
+    """(linhas, n) com o Status das linhas de `conta` trocado pelo do `mapa`
+    ({item: status}); `exceto`: itens que esta passada acabou de reler
+    inteiros. n = anúncios que mudaram. Pura."""
+    nome, tira, fora, mudou = NOME[conta], set(exceto), [], set()
+    for r in linhas:
+        if r[1] == nome and r[2] not in tira and r[2] in mapa and str(r[7]) != mapa[r[2]]:
+            r = list(r)
+            r[7] = mapa[r[2]]
+            mudou.add(r[2])
+        fora.append(r)
+    return fora, len(mudou)
+
+
+def mudancas_da_acao(conta, status, res):
+    """[(item, variação, coluna, valor)] que o resultado de uma ação do Studio
+    faz no índice. `status`: "paused" (desativar) ou "active" (reativar);
+    `res`: [(it, ok, msg)] de `pausar_anuncios`. Variação "" = todas as
+    linhas do anúncio. Flex não muda status nem estoque: fica de fora. Pura."""
+    import pausar_anuncios as _pa
+    sp = not conta.startswith("ml")
+    fora_do_ar = "UNLIST" if sp else "paused"
+    no_ar = "NORMAL" if sp else "active"
+    fora = []
+    for it, ok_, msg in res:
+        it = it or {}
+        item = str(it.get("item") or "").strip()
+        var = str(it.get("variacao") or "").strip()
+        antes = str(it.get("status_antes") or "")
+        if not item:
+            continue
+        if not ok_:
+            # A conferência leu o anúncio já fora do ar: o índice passa a saber.
+            if status == "paused" and not var and str(msg).startswith("já estava desativado"):
+                fora.append((item, "", "Status", fora_do_ar))
+            continue
+        if (sp and var) or it.get("acao") == "zerar" or (status == "active" and antes == _pa.ANTES_ESTOQUE):
+            try:
+                q = 0 if status == "paused" else int(float(it.get("estoque_antes") or 0))
+            except (TypeError, ValueError):
+                continue
+            fora.append((item, var, "Estoque", q))
+            continue
+        if not sp and (it.get("acao") == "flex" or antes == _pa.ANTES_FLEX
+                       or (status == "active" and antes in _pa.RELIGA_FLEX)):
+            continue
+        fora.append((item, "", "Status", fora_do_ar if status == "paused" else no_ar))
+    return fora
+
+
+def aplicar_mudancas(linhas, conta, muds):
+    """(linhas, n) com as mudanças de `mudancas_da_acao`; n = linhas que
+    mudaram de verdade. Pura."""
+    nome = NOME[conta]
+    col = {"Status": COLUNAS.index("Status"), "Estoque": COLUNAS.index("Estoque")}
+    por_item = {}
+    for item, var, c, v in muds:
+        por_item.setdefault(item, []).append((var, col[c], v))
+    fora, n = [], 0
+    for r in linhas:
+        ms = por_item.get(str(r[2])) if r[1] == nome else None
+        if ms:
+            novo = list(r)
+            for var, i, v in ms:
+                if not var or str(r[3]) == var:
+                    novo[i] = v
+            if [str(x) for x in novo] != [str(x) for x in r]:
+                n += 1
+                r = novo
+        fora.append(r)
+    return fora, n
+
+
+def _acoes_recentes(conta):
+    """As mudanças das ações dos últimos ACOES_VALEM_MIN, na ordem."""
+    limite = time.monotonic() - ACOES_VALEM_MIN * 60
+    with _TRAVA:
+        _ACOES[:] = [a for a in _ACOES if a[0] >= limite]
+        return [m for _t, c, ms in _ACOES if c == conta for m in ms]
+
+
+def registrar_acao(conta, status, res, log=None, ler=None, gravar=None):
+    """O resultado de uma ação do Studio vai para o índice NA HORA: relê a
+    aba, troca as linhas e regrava. Nunca derruba a ação: erro vira log.
+    Devolve quantas linhas mudaram."""
+    muds = mudancas_da_acao(conta, status, res)
+    if not muds:
+        return 0
+    with _TRAVA:
+        _ACOES.append((time.monotonic(), conta, muds))
+    try:
+        with _TRAVA_ESCRITA:
+            atual = (ler or ler_aba)()
+            novo, n = aplicar_mudancas(atual, conta, muds)
+            if n:
+                (gravar or gravar_aba)(novo)
+                with _TRAVA:
+                    _INDICE["linhas"] = list(novo)
+        if log:
+            log(f"Índice {NOME[conta]}: {n} linha(s) atualizada(s) pela ação do Studio")
+        return n
+    except Exception as e:
+        if log:
+            log(f"Índice {NOME[conta]}: a ação foi feita, mas não atualizei o índice "
+                f"({type(e).__name__}) — a próxima atualização relê o status.")
+        return 0
 
 
 # ── Memória (aba da planilha do Studio) ───────────────────────────────────────
@@ -474,6 +630,17 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
                                            f"(ex.: {next(iter(falhas.values()))[:80]})")
             if completa and not novas and ja:
                 raise RuntimeError("a leitura voltou vazia — mantive o índice anterior")
+            # A RÁPIDA relê o STATUS de todos (Triagem, 18/12): anúncio que
+            # saiu do ar fora do Studio não fica «ativo» até as 3h.
+            n_status = 0
+            if not completa:
+                mapa, erro_st = status_atual(conta, cred, uid(conta) if conta.startswith("ml") else None,
+                                             r_ if conta.startswith("ml") else None,
+                                             None if conta.startswith("ml") else ch)
+                if erro_st:
+                    log(f"Índice {nome}: não reli o status ({erro_st[:120]})")
+                else:
+                    atual, n_status = aplicar_status(atual, conta, mapa, exceto=ler_ids)
             n_novos = len({l[2] for l in novas} - ja)
             relidos = len(set(ler_ids) & ja)
             fotos = len({l[2] for l in novas if str(l[13]).startswith("https://")})
@@ -483,13 +650,19 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
                 log(f"Índice {nome}: outra atualização começou por cima — esta para sem gravar.")
                 return estado()
             atual = trocar_conta(atual, conta, novas, None if completa else ler_ids, saiu)
+            if not completa:          # ação do Studio feita enquanto esta passada rodava
+                ac = _acoes_recentes(conta)
+                if ac:
+                    relidos_ = set(ler_ids)
+                    atual, _n = aplicar_mudancas(atual, conta, [m for m in ac if m[0] not in relidos_])
             gravar(atual)
             with _TRAVA:
                 _INDICE["linhas"] = list(atual)
             novos_total += n_novos
             _por_conta(conta, fase="pronta", feitos=len(ler_ids), novos=n_novos)
             log(f"Índice {nome}: {len(ler_ids)} lido(s) — {n_novos} novo(s), {relidos} relido(s), "
-                f"{fotos} com foto, {len(saiu)} saíram, {len(falhas)} falha(s) — "
+                f"{fotos} com foto, {len(saiu)} saíram, {n_status} com status novo, "
+                f"{len(falhas)} falha(s) — "
                 f"{time.monotonic() - tc:.0f} s")
         except Exception as e:
             msg = str(e) if isinstance(e, RuntimeError) else f"caiu: {type(e).__name__}"
@@ -768,6 +941,87 @@ if __name__ == "__main__":
        e3["contas"]["ml2"]["feitos"] == 1 and _lidos_sp == ["22912345678"]
        and [r[13] for r in _g if r[2] == "22912345678"] == ["https://cf/x"]
        and [r[13] for r in _g if r[2] == "MLB9"] == [SEM_FOTO] and e3["novos"] == 0)
+    # O STATUS RELIDO NA RÁPIDA (Triagem, 18/12): o anúncio que saiu do ar
+    # fora do Studio deixa de constar «active»/«NORMAL» — sem reler o anúncio.
+    _pedidos_st = []
+
+    def _req_st(m, c, t, cam, p=None, corpo=None):
+        if cam.endswith("/items/search"):
+            _pedidos_st.append(p.get("status"))
+            return {"results": {"paused": ["MLB111"], "active": [], None: ["MLB111"]}[p.get("status")]}, ""
+        return None, "não devia reler o anúncio"
+
+    def _ch_st(cred, cam, p=None):
+        if cam.endswith("get_item_list"):
+            un = p["item_status"] == ["UNLIST"]
+            return {"response": {"item": [{"item_id": 22912345678, "update_time": 1}] if un else [],
+                                 "has_next_page": False}}, ""
+        return {"response": {"item_list": []}}, ""
+    _idx_st = [["Mercado Livre", "ML1", "MLB111", v, "Porta 2 Relógio + Jóias", "", "", "active", 3, 1, "",
+                "", ag, "https://f"] for v in ("1", "2")] + [
+               ["Shopee", "SHP2", "22912345678", "5", "Tabuleiro", "", "", "NORMAL", 2, 1, "", "1766000000",
+                ag, "https://f"]]
+    gravados.clear()
+    _lg_st = []
+    e4 = atualizar(contas=("ml1", "shp2"), log=_lg_st.append, acesso=lambda c: ("T", ""), req=_req_st,
+                   chamar=_ch_st, ler=lambda: [list(r) for r in _idx_st],
+                   gravar=lambda l: gravados.append(list(l)), uid=lambda c: "7", codigo_de=lambda s: "")
+    _g4 = gravados[-1] if gravados else []
+    ok("rápida relê o STATUS: ML pausado fora do Studio vira paused (as 2 variações), Shopee vira "
+       "UNLIST — sem reler o anúncio",
+       [r[7] for r in _g4] == ["paused", "paused", "UNLIST"] and e4["contas"]["ml1"]["feitos"] == 0
+       and e4["contas"]["ml1"]["fase"] == "pronta" and e4["contas"]["shp2"]["fase"] == "pronta")
+    ok("rápida pede as listas por status (active e paused) ao ML",
+       {"active", "paused"} <= set(_pedidos_st))
+    ok("log: quantos mudaram de status", any("ML1:" in l and "1 com status novo" in l for l in _lg_st))
+    ok("item em duas listas (ambíguo) não muda; o que esta passada releu também não",
+       status_por_lista({"active": ["A", "B"], "paused": ["B"]}) == {"A": "active"}
+       and aplicar_status([["x", "ML1", "A", "", "", "", "", "paused"]], "ml1", {"A": "active"},
+                          exceto=["A"])[1] == 0)
+    # A ação do Studio no índice (Triagem, 18/12) — a forma do `it` é a da
+    # tela/memória: item, variacao, status_antes, estoque_antes, acao.
+    _muds = mudancas_da_acao("shp1", "paused", [
+        ({"item": "22912345678", "variacao": "5", "estoque_antes": 4}, True, "ok"),
+        ({"item": "777", "status_antes": "NORMAL"}, True, "ok"),
+        ({"item": "888"}, False, "a Shopee não confirmou")])
+    ok("Shopee: variação zerada → Estoque 0 só dela; anúncio → UNLIST; erro não mexe",
+       _muds == [("22912345678", "5", "Estoque", 0), ("777", "", "Status", "UNLIST")])
+    ok("ML: zerar/devolver variação mexe no estoque; Flex não mexe; reativar → active",
+       mudancas_da_acao("ml2", "active", [
+           ({"item": "MLB1", "variacao": 9, "status_antes": "estoque", "estoque_antes": "3"}, True, ""),
+           ({"item": "MLB2", "status_antes": "full_sem_flex"}, True, ""),
+           ({"item": "MLB3", "status_antes": "active"}, True, "")])
+       == [("MLB1", "9", "Estoque", 3), ("MLB3", "", "Status", "active")]
+       and mudancas_da_acao("ml2", "paused", [({"item": "MLB4", "acao": "flex"}, True, "")]) == [])
+    _sp_idx = [["Shopee", "SHP1", "22912345678", v, "t", "", "", "NORMAL", 4, 1, "", "", "", "https://f"]
+               for v in ("5", "6")]
+    _ap, _nap = aplicar_mudancas(_sp_idx, "shp1", _muds)
+    ok("aplicar: só a variação 5 vai a 0; a 6 fica com 4",
+       [(r[3], r[8]) for r in _ap] == [("5", 0), ("6", 4)] and _nap == 1)
+    # Ação feita ENQUANTO a rápida rodava: a rápida não a desfaz.
+    with _TRAVA:
+        _ACOES.clear()
+        _ACOES.append((time.monotonic(), "shp1", [("22912345678", "6", "Estoque", 0)]))
+
+    def _ch_vazio(cred, cam, p=None):
+        if cam.endswith("get_item_list"):
+            return {"response": {"item": [], "has_next_page": False}}, ""
+        return {"response": {"item_list": []}}, ""
+    gravados.clear()
+    atualizar(contas=("shp1",), log=lambda m: None, acesso=lambda c: ("T", ""), chamar=_ch_vazio,
+              ler=lambda: [list(r) for r in _sp_idx], gravar=lambda l: gravados.append(list(l)),
+              codigo_de=lambda s: "")
+    ok("rápida que leu a aba antes da ação reaplica a ação ao gravar",
+       [(r[3], r[8]) for r in gravados[-1]] == [("5", 4), ("6", 0)])
+    with _TRAVA:
+        _ACOES.clear()
+    _lr = []
+    ok("registrar_acao: aba que não abre vira log, nunca exceção",
+       registrar_acao("shp1", "paused", [({"item": "1"}, True, "")], log=_lr.append,
+                      ler=lambda: (_ for _ in ()).throw(RuntimeError("cota"))) == 0
+       and "não atualizei o índice" in _lr[0])
+    with _TRAVA:
+        _ACOES.clear()
     # Completa que volta vazia NÃO zera a conta.
     gravados.clear()
     e2 = atualizar(completa=True, contas=("shp2",), log=lambda m: None, acesso=lambda c: ("T", ""),
