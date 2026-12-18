@@ -4239,7 +4239,7 @@ def _visao_dre(conta):
                             "Porta 2 Relógio + Jóias", 1, 200.0, 80.0, 30.0, 10.0, 5.0, 12.0, 8.0,
                             0, 55.0]], columns=_cols)
     _g = (_cms_d.ler, _pv_d._folha, _pv_d._custo_fixo, _pv_d._nao_operacional, _dre._assinaturas,
-          _au_d.eh_dono, _dre._bling)
+          _au_d.eh_dono, _dre._bling, _dre._lancamentos)
     _textos = []
     _falso = instalar()
     _falso.markdown = lambda t, *a, **k: _textos.append(str(t))
@@ -4255,6 +4255,10 @@ def _visao_dre(conta):
         _pv_d._custo_fixo = lambda a, m: 20.0
         _pv_d._nao_operacional = lambda a, m: 5.0
         _dre._assinaturas = lambda a, m: 3.0
+        # Os Extratos na forma de `lancamentos.do_mes` (18/12): rendimento e IOF.
+        _dre._lancamentos = lambda a, ms: [
+            {"valor": 0.66, "descricao": "RENDIMENTOS REND PAGO APLIC AUT MAIS", "finalidade": "APLICACAO"},
+            {"valor": -10.07, "descricao": "IOF", "finalidade": "OUTROS"}]
         # O Bling faturou muito mais que a BASE: a DRE avisa (09/11).
         _dre._bling = lambda a, ms: {m: 100000.0 for m in ms}
         _au_d.eh_dono = lambda u: True
@@ -4268,13 +4272,16 @@ def _visao_dre(conta):
               "diferença de" not in _j, "")
         conta("DRE: BASE com menos vendas que o Bling vira aviso de mês incompleto",
               "o Bling faturou" in _j and "está incompleta" in _j, _j[:200])
+        conta("DRE: o resumo do topo desenha o lucro, o «De cada R$ 100» e o PRONAMP inteiro",
+              all(t in _j for t in ("Lucro líquido", "De cada R$ 100 vendidos", "O que merece atenção",
+                                    "(+) Resultado financeiro — rendimento")), _j[:300])
     except (_Rerun, _Parou):
         conta("DRE: a tela monta", True, "")
     except Exception as e:
         conta("DRE: a tela monta", False, f"{type(e).__name__}: {e}")
     finally:
         (_cms_d.ler, _pv_d._folha, _pv_d._custo_fixo, _pv_d._nao_operacional, _dre._assinaturas,
-         _au_d.eh_dono, _dre._bling) = _g
+         _au_d.eh_dono, _dre._bling, _dre._lancamentos) = _g
         _dre.dados.clear()
 
 

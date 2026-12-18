@@ -6088,6 +6088,20 @@ MUTACOES = [
         "        pausa = _folga_escrita(60)\n",
         ["python3", "explicacao_metas.py"],
     ),
+    (
+        "o juro que o extrato ja marcou como custo fixo volta a entrar de novo no financeiro (18/12)",
+        "dre.py",
+        "        elif v < 0 and _RX_JUROS.search(d) and fin not in _JA_NA_DRE:\n",
+        "        elif v < 0 and _RX_JUROS.search(d):\n",
+        ["python3", "dre.py"],
+    ),
+    (
+        "o lucro do resumo volta a ser uma conta separada da do funil (18/12)",
+        "dre.py",
+        '        ("Lucro líquido", etapas[5]["valor"]),\n',
+        '        ("Lucro líquido", etapas[4]["valor"]),\n',
+        ["python3", "dre.py"],
+    ),
 ]
 
 
