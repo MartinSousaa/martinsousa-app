@@ -357,6 +357,9 @@ def mudancas_da_acao(conta, status, res):
             if status == "paused" and not var and str(msg).startswith("já estava desativado"):
                 fora.append((item, "", "Status", fora_do_ar))
             continue
+        if sp and var and _pa.eh_unlist_inteiro(it):
+            fora.append((item, "", "Status", fora_do_ar if status == "paused" else no_ar))
+            continue
         if (sp and var) or it.get("acao") == "zerar" or (status == "active" and antes == _pa.ANTES_ESTOQUE):
             try:
                 q = 0 if status == "paused" else int(float(it.get("estoque_antes") or 0))
@@ -993,6 +996,13 @@ if __name__ == "__main__":
            ({"item": "MLB3", "status_antes": "active"}, True, "")])
        == [("MLB1", "9", "Estoque", 3), ("MLB3", "", "Status", "active")]
        and mudancas_da_acao("ml2", "paused", [({"item": "MLB4", "acao": "flex"}, True, "")]) == [])
+    ok("Shopee: variação que saiu pelo UNLIST do anúncio inteiro muda o STATUS, não o estoque",
+       mudancas_da_acao("shp1", "paused", [({"item": "50", "variacao": "1", "acao": "unlist",
+                                             "status_antes": "NORMAL", "estoque_antes": 4}, True, "")])
+       == [("50", "", "Status", "UNLIST")]
+       and mudancas_da_acao("shp1", "active", [({"item": "50", "variacao": "1", "status_antes": "NORMAL",
+                                                 "estoque_antes": 4}, True, "")])
+       == [("50", "", "Status", "NORMAL")])
     _sp_idx = [["Shopee", "SHP1", "22912345678", v, "t", "", "", "NORMAL", 4, 1, "", "", "", "https://f"]
                for v in ("5", "6")]
     _ap, _nap = aplicar_mudancas(_sp_idx, "shp1", _muds)
