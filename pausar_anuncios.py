@@ -297,6 +297,24 @@ def _soma(lista):
     return sum(int(float(x.get("stock") or 0)) for x in lista)
 
 
+def medida_update_stock(corpo, resp, seller_antes, shopee_antes, seller_depois, shopee_depois,
+                        info_depois=None):
+    """O texto da prova: pedido, resposta (success/failure/warning) e o
+    estoque por armazém antes e depois. Compacto (vai na célula). Pura."""
+    import json as _js
+
+    def arm(xs):
+        return [{k: x.get(k) for k in ("location_id", "stock", "reserved_stock") if k in x}
+                for x in xs or []]
+    r = {k: resp.get(k) for k in ("success_list", "failure_list", "warning") if k in (resp or {})}
+    extra = sorted(k for k in (info_depois or {}) if k not in ("seller_stock", "shopee_stock"))
+    return (f"pedido {_js.dumps(corpo.get('stock_list'), ensure_ascii=False)} · "
+            f"resposta {_js.dumps(r, ensure_ascii=False)[:400]} · "
+            f"seller antes {arm(seller_antes)} depois {arm(seller_depois)} · "
+            f"shopee antes {arm(shopee_antes)} depois {arm(shopee_depois)}"
+            + (f" · outras chaves {extra}" if extra else ""))
+
+
 def mudar_estoque_shopee(cred, item, variacao, qtd, escrever, chamar):
     """(ok, mensagem): update_stock de UMA variação, e relê."""
     ms, erro = modelos_shopee(cred, item, chamar)
@@ -324,9 +342,19 @@ def mudar_estoque_shopee(cred, item, variacao, qtd, escrever, chamar):
     if len(depois) != len(ms):
         return False, (f"ALERTA: o anúncio tinha {len(ms)} variações e agora tem {len(depois)} "
                        "— confira na Shopee")
-    agora = _soma(_estoques(depois.get(str(variacao)))[0])
+    sel_d, shp_d = _estoques(depois.get(str(variacao)))
+    agora = _soma(sel_d)
     if agora != int(qtd):
-        return False, f"a Shopee mostra estoque {agora} na variação {variacao}, e não {int(qtd)}"
+        # A MEDIDA (Triagem, 18/12): 2.400 variações da Shopee voltaram assim,
+        # com a Shopee aceitando o pedido. Sem a resposta inteira não há como
+        # saber se é armazém (location_id), estoque da Shopee ou reserva —
+        # então ela vai junto: o que foi pedido, o que voltou, e o estoque
+        # por armazém antes e depois.
+        prova = medida_update_stock(corpo, resp, seller, _sh, sel_d, shp_d,
+                                    (depois.get(str(variacao)) or {}).get("stock_info_v2"))
+        log_railway(f"Shopee update_stock sem efeito {item}/{variacao}: {prova}")
+        return False, (f"a Shopee mostra estoque {agora} na variação {variacao}, e não {int(qtd)}"
+                       f" — {prova}")
     return True, (f"variação {variacao} zerada" if not int(qtd)
                   else f"variação {variacao} voltou a {int(qtd)}")
 
@@ -367,22 +395,22 @@ def conferir_ml(conta, tok, uid, itens, req):
     for it in itens:
         i = str(it["item"])
         if i not in lidos:
-            fora["erros"].append((i, falhas.get(i) or "o ML não achou este anúncio"))
+            fora["erros"].append((i, falhas.get(i) or "o ML não achou este anúncio", it))
             continue
         b = lidos[i]
         var = str(it.get("variacao") or "").strip()
         if uid and str(b.get("seller_id")) != str(uid):
-            fora["erros"].append((i, f"não é da {conta.upper()}"))
+            fora["erros"].append((i, f"não é da {conta.upper()}", it))
         elif eh_full(b) and not FLEX_DISPONIVEL and b.get("status") == "active":
-            fora["erros"].append((i, FULL_NAO_MEXIDO))
+            fora["erros"].append((i, FULL_NAO_MEXIDO, it))
         elif eh_full(b) and var and b.get("status") == "active" and i in flex_ja:
-            fora["erros"].append((i, f"variação {var}: o Flex deste anúncio já sai por outra linha"))
+            fora["erros"].append((i, f"variação {var}: o Flex deste anúncio já sai por outra linha", it))
         elif var and not eh_full(b):
             v = next((x for x in b.get("variations") or [] if str(x.get("id")) == var), None)
             if v is None:
-                fora["erros"].append((i, f"a variação {var} não existe neste anúncio — não mexi"))
+                fora["erros"].append((i, f"a variação {var} não existe neste anúncio — não mexi", it))
             elif int(v.get("available_quantity") or 0) == 0:
-                fora["erros"].append((i, f"variação {var} já estava com estoque 0 — não mexi"))
+                fora["erros"].append((i, f"variação {var} já estava com estoque 0 — não mexi", it))
             else:
                 fora["pausar"].append({**it, "acao": "zerar", "status_antes": ANTES_ESTOQUE,
                                        "estoque_antes": int(v.get("available_quantity") or 0)})
@@ -394,19 +422,19 @@ def conferir_ml(conta, tok, uid, itens, req):
                 flex_ja.add(i)
                 fora["pausar"].append({**it, "status_antes": ANTES_FLEX, "acao": "flex"})
             elif ligado is False:
-                fora["erros"].append((i, f"{NADA_FULL} ({prova})"))
+                fora["erros"].append((i, f"{NADA_FULL} ({prova})", it))
             else:
-                fora["erros"].append((i, f"no Full — {prova}; não mexi"))
+                fora["erros"].append((i, f"no Full — {prova}; não mexi", it))
         elif b.get("status") == "paused":
             fora["ja"].append(it)
         elif b.get("status") == "active":
             fora["pausar"].append({**it, "status_antes": "active"})
         else:
-            fora["erros"].append((i, f"situação «{b.get('status')}» — não mexo"))
+            fora["erros"].append((i, f"situação «{b.get('status')}» — não mexo", it))
     if fora["pausar"]:
         erro = testar_escrita_ml(conta, tok, fora["pausar"][0]["item"], req)
         if erro:
-            fora["erros"] += [(i["item"], f"o app NÃO pode escrever na {conta.upper()}: {erro}")
+            fora["erros"] += [(i["item"], f"o app NÃO pode escrever na {conta.upper()}: {erro}", i)
                               for i in fora["pausar"]]
             fora["pausar"] = []
     return fora
@@ -478,35 +506,35 @@ def conferir_shopee(loja, cred, itens, chamar):
         ms, erro = modelos[i]
         seller, shopee = _estoques(ms.get(var))
         if erro:
-            fora["erros"].append((i, f"variação {var}: não consegui ler ({erro})"))
+            fora["erros"].append((i, f"variação {var}: não consegui ler ({erro})", it))
         elif var not in ms:
-            fora["erros"].append((i, f"a variação {var} não existe neste anúncio — não mexi"))
+            fora["erros"].append((i, f"a variação {var} não existe neste anúncio — não mexi", it))
         elif _soma(shopee):
-            fora["erros"].append((i, SHOPEE_FULL))
+            fora["erros"].append((i, SHOPEE_FULL, it))
         elif len(seller) > 1:
-            fora["erros"].append((i, f"variação {var} tem estoque em {len(seller)} armazéns — não mexi"))
+            fora["erros"].append((i, f"variação {var} tem estoque em {len(seller)} armazéns — não mexi", it))
         elif not _soma(seller):
-            fora["erros"].append((i, f"variação {var} já estava com estoque 0 — não mexi"))
+            fora["erros"].append((i, f"variação {var} já estava com estoque 0 — não mexi", it))
         else:
             fora["pausar"].append({**it, "acao": "zerar", "status_antes": ANTES_ESTOQUE,
                                    "estoque_antes": _soma(seller)})
     por_id = {str(i["item"]): i for i in itens if not str(i.get("variacao") or "").strip()}
     lidos, erros = ler_shopee(cred, list(por_id), chamar)
-    fora["erros"].extend(erros.items())
+    fora["erros"].extend((i, m, por_id.get(i)) for i, m in erros.items())
     for i, it in por_id.items():
         if i in erros:
             continue
         b = lidos.get(i)
         if b is None:
-            fora["erros"].append((i, f"a {loja.upper()} não tem este anúncio"))
+            fora["erros"].append((i, f"a {loja.upper()} não tem este anúncio", it))
         elif b.get("item_status") == "UNLIST":
             fora["ja"].append(it)
         elif _soma(_estoques(b)[1]):
-            fora["erros"].append((i, SHOPEE_FULL))
+            fora["erros"].append((i, SHOPEE_FULL, it))
         elif b.get("item_status") == "NORMAL":
             fora["pausar"].append({**it, "status_antes": "NORMAL"})
         else:
-            fora["erros"].append((i, f"situação «{b.get('item_status')}» — não mexo"))
+            fora["erros"].append((i, f"situação «{b.get('item_status')}» — não mexo", it))
     return fora
 
 
@@ -795,6 +823,17 @@ def executor(conta, credencial, status, req=None, escrever=None, chamar=None, fi
     return g, LOTE_SHOPEE
 
 
+def item_do_erro(e, por_id):
+    """O item (linha) de um erro da conferência. 18/12: o erro vinha só com o
+    nº do anúncio, e as variações do mesmo anúncio caíam TODAS na última
+    (por_id guarda uma por anúncio) — 307 linhas da Shopee com a mensagem de
+    outra variação, e o «Tentar de novo» repetiria uma e pularia as outras.
+    Agora a conferência devolve o próprio item como 3º elemento. Pura."""
+    if len(e) > 2 and isinstance(e[2], dict):
+        return e[2]
+    return por_id.get(str(e[0])) or {"item": str(e[0])}
+
+
 def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None, log=None,
                conferir=None):
     """`ao_terminar([(it, ok, msg)])` recebe os resultados em pedaços de
@@ -834,11 +873,12 @@ def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None, log=N
                 a["resultados"].append((it["item"], it.get("titulo", ""), False,
                                         "já estava desativado — o Studio não mexeu"))
                 buf.append((it, False, "já estava desativado — o Studio não mexeu"))
-            for i, motivo in conf["erros"]:
+            for e in conf["erros"]:
+                i, motivo = e[0], e[1]
+                it = item_do_erro(e, por_id)
                 a["feitos"] += 1
-                a["resultados"].append((i, por_id.get(str(i), {}).get("titulo", ""), False,
-                                        motivo))
-                buf.append((por_id.get(str(i)) or {"item": str(i)}, False, motivo))
+                a["resultados"].append((i, it.get("titulo", ""), False, motivo))
+                buf.append((it, False, motivo))
         itens = conf["pausar"]
     fazer, tam = executor(conta, tok, status, req, escrever)
     for k in range(0, len(itens), tam):
@@ -957,8 +997,11 @@ def pausar_agendados(regs, agora, log, simular=False, req=None, escrever=None, c
         marcas += [(r["_linha"], "paused" if conta.startswith("ml") else "UNLIST",
                     "já estava desativado") for r in conf["ja"]]
         por_id = {r["item"]: r for r in its}
-        marcas += [(por_id[str(i)]["_linha"], FULL_SEM_FLEX if str(m).startswith(NADA_FULL) else "", m)
-                   for i, m in conf["erros"] if str(i) in por_id]
+        for e in conf["erros"]:
+            r = item_do_erro(e, por_id)
+            if "_linha" in r:
+                m = e[1]
+                marcas.append((r["_linha"], FULL_SEM_FLEX if str(m).startswith(NADA_FULL) else "", m))
         falhas += len(conf["erros"])
         fazer, tam = executor(conta, cred, "paused", req, escrever)
         feitos = [(r, False, "já estava desativado") for r in conf["ja"]]
@@ -1662,7 +1705,7 @@ if __name__ == "__main__":
     _cf = conferir_ml("ml1", "t", "55", [{"item": "F1"}, {"item": "N1"}], _req_f)
     ok("Flex desligado: Full fica como está, e a tela diz «Full: não mexido»",
        [x["item"] for x in _cf["pausar"]] == ["N1"]
-       and _cf["erros"] == [("F1", FULL_NAO_MEXIDO)]
+       and [e[:2] for e in _cf["erros"]] == [("F1", FULL_NAO_MEXIDO)]
        and not any("/flex/" in c for _m, c in _chamadas_f))
     globals()["FLEX_DISPONIVEL"] = True
 
@@ -1749,9 +1792,9 @@ if __name__ == "__main__":
     ok("Shopee: variação com estoque vai zerar e guarda o estoque; 0, Full e inexistente não mexem",
        [(x["variacao"], x["estoque_antes"], x["acao"]) for x in _cs2["pausar"]]
        == [("77", 5, "zerar"), ("78", 3, "zerar"), ("81", 4, "zerar")]
-       and [m for _i, m in _cs2["erros"]][1] == SHOPEE_FULL
-       and any("79 já estava com estoque 0" in m for _i, m in _cs2["erros"])
-       and any("99 não existe" in m for _i, m in _cs2["erros"]))
+       and [e[1] for e in _cs2["erros"]][1] == SHOPEE_FULL
+       and any("79 já estava com estoque 0" in e[1] for e in _cs2["erros"])
+       and any("99 não existe" in e[1] for e in _cs2["erros"]))
     _fs, _ = executor("shp1", ("p",), "paused", escrever=_escrever_s, chamar=_chamar_s)
     _rs2 = {it["variacao"]: (okk, m) for it, okk, m in _fs(_cs2["pausar"])}
     ok("Shopee: update_stock na forma da doc — location_id só quando o modelo tem armazém",
@@ -1771,13 +1814,34 @@ if __name__ == "__main__":
        and _estoques(_mods["77"])[0][0]["stock"] == 5 and _estoques(_mods["78"])[0][0]["stock"] == 3)
     _surda.add("77")
     ok("Shopee: a Shopee aceita mas o estoque não muda → falha (relê depois)",
-       mudar_estoque_shopee(("p",), "9", "77", 0, _escrever_s, _chamar_s)
-       == (False, "a Shopee mostra estoque 5 na variação 77, e não 0"))
+       mudar_estoque_shopee(("p",), "9", "77", 0, _escrever_s, _chamar_s)[1]
+       .startswith("a Shopee mostra estoque 5 na variação 77, e não 0 — "))
+    _mz = mudar_estoque_shopee(("p",), "9", "77", 0, _escrever_s, _chamar_s)[1]
+    ok("Shopee sem efeito: a mensagem leva o pedido, a resposta e o estoque por armazém antes/depois",
+       '"model_id": 77' in _mz and '"success_list": [{"model_id": 77}]' in _mz
+       and "seller antes [{'stock': 5}] depois [{'stock': 5}]" in _mz and "shopee antes [] depois []" in _mz)
+    # O ERRO NA VARIAÇÃO CERTA (18/12): três variações do MESMO anúncio com
+    # erros diferentes, pela thread de verdade com a conferência de verdade.
+    _ANDAMENTO.clear()
+    _buf_v = []
+    for _t in disparar({"shp1": [{"item": "9", "variacao": v, "titulo": "Porta 2 Relógio + Jóias"}
+                                 for v in ("79", "80", "99")]}, {"shp1": ("p",)}, "paused",
+                       _buf_v.extend, escrever=_escrever_s, log=lambda m: None,
+                       conferir={"shp1": lambda its: conferir_shopee("shp1", ("p",), its, _chamar_s)}):
+        _t.join(5)
+    _por_var = {it.get("variacao"): m for it, okk, m in _buf_v if not okk}
+    ok("cada variação recebe o SEU erro (antes: todas caíam na última)",
+       sorted(_por_var) == ["79", "80", "99"] and "79 já estava com estoque 0" in _por_var["79"]
+       and _por_var["80"] == SHOPEE_FULL and "99 não existe" in _por_var["99"])
+    ok("item_do_erro: com o item, ele; sem (formato antigo), pelo nº do anúncio",
+       item_do_erro(("9", "x", {"item": "9", "variacao": "79"}), {"9": {"item": "9", "variacao": "99"}})["variacao"] == "79"
+       and item_do_erro(("9", "x"), {"9": {"item": "9", "_linha": 4}})["_linha"] == 4
+       and item_do_erro(("8", "x"), {}) == {"item": "8"})
     ok("Shopee Full (anúncio sem variação com estoque no armazém da Shopee): não pausa",
        conferir_shopee("shp1", ("p",), [{"item": "5"}],
                        lambda *a: ({"response": {"item_list": [{"item_id": 5, "item_status": "NORMAL",
                                     "stock_info_v2": {"shopee_stock": [{"stock": 3}]}}]}}, ""))
-       == {"pausar": [], "ja": [], "erros": [("5", SHOPEE_FULL)]})
+       == {"pausar": [], "ja": [], "erros": [("5", SHOPEE_FULL, {"item": "5"})]})
 
     # ESTOQUE QUE VOLTOU (18/12), pela memória de verdade: a variação 77 foi
     # zerada pela cadeia acima; uma integração devolve 6 a ela.
