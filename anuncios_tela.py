@@ -35,7 +35,12 @@ FORMATO = _pa.FORMATO
 CABECALHOS_BASE = ("plataforma", "conta", "id do anuncio", "titulo")
 NOMES_CONTA = {"ml1": "ML1", "ml2": "ML2", "ml3": "ML3", "ml4": "ML4",
                "shp1": "Shopee 1", "shp2": "Shopee 2"}
-COLUNAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "Ação", "Data", "Hora")
+COLUNAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "ID da variação", "Ação", "Data", "Hora")
+# A leitura é pelo NOME da coluna: o modelo de antes (sem «ID da variação»)
+# continua valendo.
+_CHAVE_MODELO = {"Plataforma": "plataforma", "Conta": "conta", "Nº do anúncio": "item",
+                 "ID da variação": "variacao", "Ação": "acao", "Data": "data", "Hora": "hora"}
+OBRIGATORIAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "Ação")
 ACOES = {"desativar": "paused", "reativar": "active", "excluir": "excluir"}
 SUBABAS = ("Desativação", "Reativação", "Exclusão")
 # O cron do Fim de Expediente (Railway, mudado e lido de volta em 17/12, com
@@ -148,7 +153,7 @@ def linha_da_tela(a, desativar_em=""):
             "conta_txt": a.get("conta_txt", ""), "item": a["item"],
             "titulo": a.get("titulo", ""), "sku": ", ".join(a.get("skus", []))[:60],
             "codigo": ", ".join(a.get("codigos", []))[:60], "status": a.get("status", ""),
-            "desativar_em": desativar_em, "foto": a.get("foto", "")}
+            "desativar_em": desativar_em, "foto": a.get("foto", ""), "variacao": ""}
 
 
 def fotos_por_anuncio(anuncios):
@@ -190,8 +195,8 @@ def somar(linhas, novas):
     Ordem estável: a tabela não pode mudar de ordem com um clique, senão a
     edição cai na linha vizinha."""
     fica = [l for l in linhas if l["marcado"]]
-    ja = {(l["conta"] or l["conta_txt"], l["item"]) for l in fica}
-    return fica + [n for n in novas if (n["conta"] or n["conta_txt"], n["item"]) not in ja]
+    ja = {_id_linha(l) for l in fica}
+    return fica + [n for n in novas if _id_linha(n) not in ja]
 
 
 def quando(txt, fuso):
@@ -222,11 +227,10 @@ def ler_modelo(linhas):
     if not linhas:
         return [], ["a planilha está vazia"]
     cab = [norm(c) for c in linhas[0]]
-    faltam = [c for c in COLUNAS_MODELO[:4] if norm(c) not in cab]
+    faltam = [c for c in OBRIGATORIAS_MODELO if norm(c) not in cab]
     if faltam:
         return [], ["faltam as colunas: " + ", ".join(faltam)]
-    ix = {k: cab.index(norm(c)) for k, c in zip(("plataforma", "conta", "item", "acao", "data", "hora"),
-                                                 COLUNAS_MODELO) if norm(c) in cab}
+    ix = {_CHAVE_MODELO[c]: cab.index(norm(c)) for c in COLUNAS_MODELO if norm(c) in cab}
     fora, avisos = [], []
     for n, r in enumerate(linhas[1:], 2):
         r = list(r) + [None] * (len(cab) - len(r))
@@ -249,7 +253,12 @@ def ler_modelo(linhas):
             dd = d.strftime("%d/%m/%Y") if hasattr(d, "strftime") else str(d).strip()[:10]
             hh = h.strftime("%H:%M") if hasattr(h, "strftime") else (str(h).strip()[:5] if h else "00:00")
             q = f"{dd} {hh}"
-        fora.append({"conta": conta, "item": item, "acao": acao, "quando": q})
+        var = _id(r[ix["variacao"]]) if "variacao" in ix else ""
+        if var and acao != "paused":
+            avisos.append(f"linha {n}: «ID da variação» só vale para Desativar — a linha fica")
+            continue
+        fora.append({"conta": conta, "item": item, "acao": acao, "quando": q,
+                     **({"variacao": var} if var else {})})
     return fora, avisos
 
 
@@ -286,8 +295,9 @@ def modelo_xlsx():
     ws = wb.active
     ws.title = "Anúncios"
     ws.append(list(COLUNAS_MODELO))
-    ws.append(["Mercado Livre", "ML1", "MLB1234567890", "Desativar", "20/12/2026", "19:00"])
-    ws.append(["Shopee", "Shopee 1", "22912345678", "Reativar", "04/01/2027", "08:00"])
+    ws.append(["Mercado Livre", "ML1", "MLB1234567890", "", "Desativar", "20/12/2026", "19:00"])
+    ws.append(["Shopee", "Shopee 1", "22912345678", "", "Reativar", "04/01/2027", "08:00"])
+    ws.append(["Mercado Livre", "ML2", "MLB1234567891", "180012345678", "Desativar", "", ""])
     b = io.BytesIO()
     wb.save(b)
     return b.getvalue()
@@ -519,10 +529,11 @@ def _ao_subir():
             "item": i["item"], "titulo": i.get("titulo", "")}
         l = linha_da_tela(a, i["quando"])
         l["marcado"] = True
+        l["variacao"] = i.get("variacao", "")
         novas.append(l)
     st.session_state["anu_linhas"] = somar(st.session_state.get("anu_linhas") or [], []) + [
-        n for n in novas if (n["conta"], n["item"]) not in
-        {(l["conta"], l["item"]) for l in st.session_state.get("anu_linhas") or [] if l["marcado"]}]
+        n for n in novas if _id_linha(n) not in
+        {_id_linha(l) for l in st.session_state.get("anu_linhas") or [] if l["marcado"]}]
     st.session_state["anu_aviso"] = " · ".join(avisos)
     _versao()
 
@@ -581,7 +592,8 @@ def _ao_desativar(qual, quem):
             st.session_state["anu_aviso"] = f"NÃO gravei os programados: {type(e).__name__}"
     por_conta = {}
     for l in ja:
-        por_conta.setdefault(l["conta"], []).append({"item": l["item"], "titulo": l["titulo"]})
+        por_conta.setdefault(l["conta"], []).append({"item": l["item"], "titulo": l["titulo"],
+                                                     "variacao": l.get("variacao", "")})
     tokens, conferir = {}, {}
     for c, its in por_conta.items():
         cred, erro = _pa.acesso(c)
@@ -601,9 +613,9 @@ def _ao_desativar(qual, quem):
             _pa.disparar({c: its}, tokens, "paused", _anota(c), conferir=conferir)
     st.session_state.pop("anu_armado", None)
     st.session_state["anu_disparou"] = True
-    feitos = {(l["conta"], l["item"]) for l in ja + prog}
+    feitos = {_id_linha(l) for l in ja + prog}
     st.session_state["anu_linhas"] = [l for l in st.session_state.get("anu_linhas") or []
-                                      if (l["conta"], l["item"]) not in feitos]
+                                      if _id_linha(l) not in feitos]
     _versao()
 
 
@@ -787,7 +799,35 @@ def _desativacao(usuario_logado):
 
 
 def _id_linha(l):
-    return (l["conta"] or l.get("conta_txt", ""), l["item"])
+    """(conta, nº, variação): duas variações do mesmo anúncio são duas linhas."""
+    return (l["conta"] or l.get("conta_txt", ""), l["item"], str(l.get("variacao") or ""))
+
+
+def devolve(r):
+    """O que a Reativação faz com a linha da memória. Pura."""
+    antes = str(r.get("status_antes") or "")
+    if antes == _pa.ANTES_ESTOQUE:
+        return f"Volta a {r.get('estoque_antes')} na variação {r.get('variacao')}"
+    if antes == _pa.ANTES_FLEX:
+        return "Religar o Flex (Full)"
+    return "Reativar o anúncio"
+
+
+def aviso_da_memoria(r):
+    t = str(r.get("resultado") or "")
+    return t if t.startswith(_pa.ESTOQUE_VOLTOU) else ""
+
+
+def acao_prevista(l):
+    """O que a Desativação vai fazer NESTA linha — escrito antes de confirmar.
+    Pura. O Full só se sabe ao conferir no ML: aqui ele fica dito como regra."""
+    var = str(l.get("variacao") or "")
+    if var:
+        return f"Zerar a variação {var} (guarda o estoque para reativar)"
+    if str(l.get("conta") or "").startswith("shp"):
+        return "Pausar · se for Shopee Full: não mexido"
+    return ("Pausar · se for Full: não mexido — tirar Flex ainda não disponível"
+            if not _pa.FLEX_DISPONIVEL else "Pausar · se for Full: tirar o Flex")
 
 
 def _absorver_desativar(l, cols):
@@ -819,8 +859,8 @@ def _sel_desativacao(usuario_logado):
         lambda ls: pd.DataFrame([{
             "☐": l["marcado"], "Foto": l.get("foto") or "", "Plataforma": l["plataforma"],
             "Conta": NOMES_CONTA.get(l["conta"], f"{l['conta_txt']} (sem ação)"),
-            "Nº do anúncio": l["item"], "Título": l["titulo"], "SKU": l["sku"],
-            "Código": l["codigo"], "Status": l["status"], "Desativar em": l["desativar_em"],
+            "Nº do anúncio": l["item"], "Variação": str(l.get("variacao") or ""),
+            "Título": l["titulo"], "SKU": l["sku"], "Código": l["codigo"], "Status": l["status"], "Desativar em": l["desativar_em"],
             "Executa em": _executa(l["desativar_em"], agora)} for l in ls]),
         ("☐", "Desativar em"),
         {"Desativar em": st.column_config.TextColumn(
@@ -865,7 +905,7 @@ def _sel_desativacao(usuario_logado):
         st.warning(f"Confirma? Desativa **{m}** anúncio(s)"
                    + (f" agora e programa {len(prog)}" if armado != "teste" and prog else "")
                    + f" na operação «{nome}». Confira a lista:")
-        _conferir_lista(ja[:1] if armado == "teste" else ja + prog)
+        _conferir_lista(ja[:1] if armado == "teste" else ja + prog, desativar=True)
         b1, b2 = st.columns(2)
         b1.button("✅ Confirmar", key="anu_sim", type="primary", on_click=_ao_desativar,
                   args=(armado, str(usuario_logado or "")))
@@ -913,11 +953,16 @@ def _editor_por_id(slot, chave, linhas, id_de, montar, editaveis, config, absorv
                    column_config={"Foto": _COL_FOTO, **config})
 
 
-def _conferir_lista(linhas):
+def _conferir_lista(linhas, desativar=False):
     """A LISTA do que vai ser mexido, antes de confirmar (dono, 17/12)."""
     import pandas as pd
     st.dataframe(pd.DataFrame([{"Foto": l.get("foto") or "", "Conta": NOMES_CONTA.get(l["conta"], l["conta"]),
-                                "Nº do anúncio": l["item"], "Título": l.get("titulo", "")}
+                                "Nº do anúncio": l["item"],
+                                **({"Variação": str(l.get("variacao") or "")}
+                                   if desativar or any(x.get("variacao") for x in linhas) else {}),
+                                **({"Ação": acao_prevista(l)} if desativar
+                                   else {"Ação": l["acao_txt"]} if "acao_txt" in l else {}),
+                                "Título": l.get("titulo", "")}
                                for l in linhas]),
                  hide_index=True, row_height=ALTURA_FOTO, column_config={"Foto": _COL_FOTO},
                  height=min(ALTURA_FOTO * len(linhas) + 40, 640))
@@ -982,13 +1027,17 @@ def _reativacao(usuario_logado):
         return
     fotos = st.session_state.get("anu_fotos") or {}
     todas_p = pend
+    voltou = [r for r in todas_p if aviso_da_memoria(r)]
+    if voltou:
+        st.warning(f"⚠️ {len(voltou)} variação(ões) zerada(s) com o estoque de VOLTA sem o Studio "
+                   "reativar — alguma integração (Bling?) está sincronizando. Veja a coluna Aviso.")
     pend, pag = _pagina(todas_p, "anu_pag_r")
     # As marcas e horas de TODAS as páginas: a tabela desenha uma página só,
     # e o «Reativar os N» vale para as desativadas da operação inteira.
     esc = st.session_state.setdefault("anu_marc_r", {})
 
     def _k(r):
-        return (str(r.get("conta")), str(r.get("item")))
+        return (str(r.get("conta")), str(r.get("item")), str(r.get("variacao") or ""))
 
     def _e(r):
         return esc.get(_k(r), (True, str(r.get("reativar_em") or "")))
@@ -999,10 +1048,13 @@ def _reativacao(usuario_logado):
     _editor_por_id(
         "anu_ed_r_cong", f"anu_ed_r_{st.session_state.get('anu_v', 0)}_{rot[escolha]}_{busca}_{pag}",
         pend, _k,
-        lambda rs: pd.DataFrame([{"☐": _e(r)[0], "Foto": fotos.get(_k(r)) or "",
+        lambda rs: pd.DataFrame([{"☐": _e(r)[0], "Foto": fotos.get(_k(r)[:2]) or "",
                                   "Conta": NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
-                                  "Nº do anúncio": str(r.get("item")), "Título": r.get("titulo"),
+                                  "Nº do anúncio": str(r.get("item")),
+                                  "Variação": str(r.get("variacao") or ""),
+                                  "Devolve": devolve(r), "Título": r.get("titulo"),
                                   "Operação": r.get("lote"), "Desativado em": r.get("pausado_em"),
+                                  "Aviso": aviso_da_memoria(r),
                                   "Reativar em": _e(r)[1]} for r in rs]),
         ("☐", "Reativar em"),
         {"Reativar em": st.column_config.TextColumn(help="vazio = agora · dd/mm/aaaa hh:mm = programar")},
@@ -1024,7 +1076,9 @@ def _reativacao(usuario_logado):
     if st.session_state.get("anu_armado_r"):
         st.warning(f"Confirma? Reativa **{len(marc)}** anúncio(s). Confira a lista:")
         _conferir_lista([{"conta": str(r.get("conta")), "item": str(r.get("item")),
-                          "titulo": r.get("titulo"), "foto": fotos.get(_k(r)) or ""} for r, _q in marc])
+                          "variacao": str(r.get("variacao") or ""), "acao_txt": devolve(r),
+                          "titulo": r.get("titulo"), "foto": fotos.get(_k(r)[:2]) or ""}
+                         for r, _q in marc])
         b1, b2 = st.columns(2)
         b1.button("✅ Confirmar", key="anu_sim_r", type="primary", on_click=_ao_reativar, args=(marc,))
         b2.button("Cancelar", key="anu_nao_r", on_click=_desarmar_r)
@@ -1222,19 +1276,38 @@ if __name__ == "__main__":
        and [x[0] for x in e] == ["TT1", "MLB333"])
     lg = _pa.linha_agendada("Natal", "shp2", {**p[0]}, "léo", "")
     ok("PELA CADEIA: a linha da tela vira a linha programada da memória",
-       lg[2] == "shp2" and lg[3] == "22912345678" and lg[-1] == "20/12/2026 19:00"
+       lg[2] == "shp2" and lg[3] == "22912345678"
+       and lg[_pa.COLUNAS.index("pausar_em")] == "20/12/2026 19:00"
        and len(lg) == len(_pa.COLUNAS))
+
+    _v = dict(linha_da_tela({"conta": "ml2", "item": "MLB7", "titulo": "Kit + (2) Jóias"}), variacao="101")
+    ok("ação prevista: variação zera guardando estoque; Full não é pausado; Shopee com variação não mexe",
+       "Zerar a variação 101" in acao_prevista(_v)
+       and "Full: tirar o Flex" in acao_prevista(dict(_v, variacao=""))
+       and "Zerar a variação 101" in acao_prevista(dict(_v, conta="shp1"))
+       and "Shopee Full" in acao_prevista(dict(_v, conta="shp1", variacao=""))
+       and _id_linha(_v) != _id_linha(dict(_v, variacao="102")))
 
     # O modelo da tela, de ida e volta (cadeia: modelo_xlsx → ler_arquivo).
     import openpyxl
     its, av = ler_arquivo(modelo_xlsx())
+    ok("modelo: «ID da variação» logo depois de «Nº do anúncio»",
+       COLUNAS_MODELO[COLUNAS_MODELO.index("Nº do anúncio") + 1] == "ID da variação")
+    _mz = dict(zip(_pa.COLUNAS, _pa.linha_da_memoria(
+        "Op", "ml2", {"item": "MLB7", "variacao": "101", "estoque_antes": 7, "status_antes": "estoque",
+                      "titulo": "Kit + (2) Jóias"}, "léo", datetime(2026, 12, 18, 10, 0), "")))
+    ok("reativação PELA MEMÓRIA: diz o número que volta; o aviso do estoque que voltou aparece",
+       devolve(_mz) == "Volta a 7 na variação 101" and aviso_da_memoria(_mz) == ""
+       and aviso_da_memoria(dict(_mz, resultado=_pa.aviso_voltou("101", 6))).startswith("ESTOQUE VOLTOU"))
     ok("modelo: o que a tela entrega, a tela lê",
        its == [{"conta": "ml1", "item": "MLB1234567890", "acao": "paused", "quando": "20/12/2026 19:00"},
-               {"conta": "shp1", "item": "22912345678", "acao": "active", "quando": "04/01/2027 08:00"}]
+               {"conta": "shp1", "item": "22912345678", "acao": "active", "quando": "04/01/2027 08:00"},
+               {"conta": "ml2", "item": "MLB1234567891", "acao": "paused", "quando": "",
+                "variacao": "180012345678"}]
        and av == [])
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.append(list(COLUNAS_MODELO))
+    ws.append(["Plataforma", "Conta", "Nº do anúncio", "Ação", "Data", "Hora"])   # o modelo de antes
     ws.append(["Mercado Livre", "ML2", "MLB9", "desativar", datetime(2026, 12, 20), None])
     ws.append(["TikTok", "TikTok", "T1", "Desativar", None, None])
     ws.append(["Mercado Livre", "ML2", "MLB8", "pausar", None, None])
