@@ -531,35 +531,61 @@ def linhas_para_memoria(nome, conta, res, quem, agora, reativar_em):
                for it, okk, m in res if not okk])
 
 
-def _ao_tentar_flex():
-    """Relê a memória e tenta de novo o Flex de quem ficou com ele."""
-    import placar_core as _pc
-    agora = _pc.agora_br()
+def _ao_ver_erros():
+    """1º clique: lê a memória e mostra a LISTA do que vai ser refeito."""
     try:
-        pend = _pa.flex_a_tentar(_pa.memoria())
+        nome, its = _pa.erros_da_desativacao(_pa.memoria())
     except Exception as e:
         st.session_state["anu_aviso"] = f"não li a memória: {type(e).__name__}"
         return
-    if not pend:
-        st.session_state["anu_aviso"] = "Nenhum anúncio do Full ficou com Flex."
+    if not its:
+        st.session_state["anu_aviso"] = "Nenhum erro para tentar de novo (os que não adianta repetir ficam de fora)."
+        st.session_state.pop("anu_refazer", None)
         return
+    st.session_state["anu_refazer"] = (nome, its)
+
+
+def _ao_refazer():
+    """2º clique (confirmado): refaz pela CONFERÊNCIA de novo — o status de
+    agora decide se pausa, tira o Flex ou zera — e atualiza a MESMA linha."""
+    import placar_core as _pc
+    agora = _pc.agora_br()
+    _nome, pend = st.session_state.pop("anu_refazer", ("", []))
     por_conta = {}
     for r in pend:
         por_conta.setdefault(str(r.get("conta")), []).append(r)
-    tokens = {}
+    tokens, conferir = {}, {}
     for c, its in por_conta.items():
         cred, erro = _pa.acesso(c)
         if erro:
             _pa.sem_acesso(c, its, erro)
-        else:
-            tokens[c] = cred
+            continue
+        tokens[c] = cred
+        conferir[c] = _pa.conferidor(c, cred)
 
     def _marca(res):
-        _pa.marcar_pausados([(it["_linha"], "flex" if okk else _pa.FLEX_PENDENTE, m)
-                             for it, okk, m in res], agora)
-    _pa.disparar({c: v for c, v in por_conta.items() if c in tokens}, tokens, "paused", _marca)
-    st.session_state["anu_aviso"] = f"Tentando de novo o Flex de {len(pend)} anúncio(s) do Full."
+        _pa.marcar_pausados(marcas_do_refazer(res), agora)
+    for c, its in por_conta.items():
+        if c in tokens:
+            _pa.disparar({c: its}, tokens, "paused", _marca, conferir=conferir)
+    st.session_state["anu_aviso"] = f"Tentando de novo {len(pend)} anúncio(s)."
     st.session_state["anu_disparou"] = True
+
+
+def marcas_do_refazer(res):
+    """[(it, ok, motivo)] → as marcas da MESMA linha da memória. Pura."""
+    fora = []
+    for it, okk, m in res:
+        if "_linha" not in it:
+            continue
+        if okk:
+            fora.append((it["_linha"], it.get("status_antes", ""), "pausado" if it.get("acao") != "flex" else m,
+                         it.get("estoque_antes", "")))
+        else:
+            st_ = (_pa.FLEX_PENDENTE if it.get("acao") == "flex"
+                   else _pa.FULL_SEM_FLEX if str(m).startswith(_pa.NADA_FULL) else "")
+            fora.append((it["_linha"], st_, m))
+    return fora
 
 
 def _ao_carregar_operacoes():
@@ -609,6 +635,20 @@ def _ao_reativar(linhas):
     st.session_state.pop("anu_marc_r", None)
     st.session_state.pop("anu_armado_r", None)
     st.session_state["anu_disparou"] = True
+    _versao()
+
+
+def _chave_r(r):
+    return (str(r.get("conta")), str(r.get("item")), str(r.get("variacao") or ""))
+
+
+def _so_os_erros_r(todas, erros):
+    """Marca SÓ os que deram erro (com a hora de agora) e mostra a lista."""
+    esc = st.session_state.setdefault("anu_marc_r", {})
+    com_erro = set(erros)
+    for k in todas:
+        esc[k] = (k in com_erro, "")
+    st.session_state["anu_armado_r"] = True
     _versao()
 
 
@@ -730,10 +770,28 @@ def _andamento(vivo=False):
         st.rerun(scope="app")              # terminou: a página volta sem pulso
 
 
+def _refazer_desativacao():
+    """«Tentar de novo os que deram erro»: lista primeiro, confirma depois."""
+    ref = st.session_state.get("anu_refazer")
+    if not ref:
+        st.button("🔁 Tentar de novo os que deram erro", key="anu_refazer_ver", on_click=_ao_ver_erros,
+                  help="lê a memória: as falhas da última operação que adianta repetir "
+                       "(409, 429, Flex, variação, Shopee…). under_review, closed e já desativado ficam de fora")
+        return
+    nome, its = ref
+    st.warning(f"Tentar de novo **{len(its)}** anúncio(s) da operação «{nome or '(sem nome)'}»? Confira a lista:")
+    import pandas as pd
+    st.dataframe(pd.DataFrame([{"Conta": NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
+                                "Nº do anúncio": str(r.get("item")), "Variação": str(r.get("variacao") or ""),
+                                "Título": str(r.get("titulo") or ""), "Erro de antes": str(r.get("resultado") or "")}
+                               for r in its]), hide_index=True, height=min(35 * len(its) + 40, 400))
+    b1, b2 = st.columns(2)
+    b1.button(f"✅ Tentar de novo os {len(its)}", key="anu_refazer_sim", type="primary", on_click=_ao_refazer)
+    b2.button("Cancelar", key="anu_refazer_nao", on_click=lambda: st.session_state.pop("anu_refazer", None))
+
+
 def _desativacao(usuario_logado):
-    st.button("🔁 Tentar de novo o Flex dos que ficaram", key="anu_flex_de_novo",
-              on_click=_ao_tentar_flex,
-              help="Full que continuou com Flex depois de desativar: lê a memória e tenta de novo")
+    _refazer_desativacao()
     c1, c2 = st.columns([3, 1])
     c1.text_input("Buscar no Studio", key="anu_busca",
                   placeholder="título, palavra-chave, SKU, nº do anúncio ou código do produto")
@@ -983,13 +1041,17 @@ def _reativacao(usuario_logado):
     if voltou:
         st.warning(f"⚠️ {len(voltou)} variação(ões) zerada(s) com o estoque de VOLTA sem o Studio "
                    "reativar — alguma integração (Bling?) está sincronizando. Veja a coluna Aviso.")
+    erros_r = _pa.erros_da_reativacao(todas_p)
+    if erros_r and not st.session_state.get("anu_armado_r"):
+        st.button(f"🔁 Tentar de novo os que deram erro ({len(erros_r)})", key="anu_refazer_r",
+                  on_click=_so_os_erros_r,
+                  args=([_chave_r(r) for r in todas_p], [_chave_r(r) for r in erros_r]))
     pend, pag = _pagina(todas_p, "anu_pag_r")
     # As marcas e horas de TODAS as páginas: a tabela desenha uma página só,
     # e o «Reativar os N» vale para as desativadas da operação inteira.
     esc = st.session_state.setdefault("anu_marc_r", {})
 
-    def _k(r):
-        return (str(r.get("conta")), str(r.get("item")), str(r.get("variacao") or ""))
+    _k = _chave_r
 
     def _e(r):
         return esc.get(_k(r), (True, str(r.get("reativar_em") or "")))
@@ -1257,7 +1319,15 @@ if __name__ == "__main__":
     ok("Desativação grava o Full que FICOU com Flex, e o «Tentar de novo» o acha (cadeia)",
        [(r["item"], r["status_antes"], r["resultado"]) for r in _lmd]
        == [("F1", "flex", ""), ("F2", _pa.FLEX_PENDENTE, "ainda"), ("N1", "", "under_review")]
-       and [r["item"] for r in _pa.flex_a_tentar(_lmd)] == ["F2"])
+       and [r["item"] for r in _pa.erros_da_desativacao(_lmd)[1]] == ["F2"])
+    ok("refazer: o resultado volta à MESMA linha — ok grava o antes e a hora, falha o motivo",
+       marcas_do_refazer([({"_linha": 7, "item": "F2", "acao": "flex", "status_antes": "flex"}, True, "Flex removido"),
+                          ({"_linha": 8, "item": "Z", "acao": "zerar", "status_antes": "estoque",
+                            "estoque_antes": 4}, True, "variação zerada"),
+                          ({"_linha": 9, "item": "Y", "acao": "flex"}, False, "ainda"),
+                          ({"_linha": 10, "item": "X"}, False, "respondeu 500")])
+       == [(7, "flex", "Flex removido", ""), (8, "estoque", "pausado", 4),
+           (9, _pa.FLEX_PENDENTE, "ainda"), (10, "", "respondeu 500")])
     _rn = [("ml1", (f"MLB{k}", "=SOMA(A1) Porta 2 Relógio + Jóias", False, "under_review")) for k in range(406)]
     _wb = openpyxl.load_workbook(io.BytesIO(_xlsx_sem_mudar(tuple((c, tuple(r)) for c, r in _rn))))
     _rows = list(_wb.active.iter_rows(values_only=True))
