@@ -6158,6 +6158,44 @@ MUTACOES = [
          '        "bling_api.py:_ABA_CACHE": "aba da planilha (outra branch, outro texto)",\n'),
         ["python3", "checar_alcance.py"],
     ),
+    # ── BASE DE VENDAS gravada pelo Studio (18/12) ──
+    (
+        'o pedido de 16 digitos que o Excel cortou volta a entrar de novo na BASE',
+        "base_vendas_gravar.py",
+        [('return f"{t[:15]}~{len(t)}" if t.isdigit() and len(t) > 15 else t', 'return t')],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        'a venda sem SKU volta a sumir calada (dono, 18/12: entra com G vazio)',
+        "base_vendas_gravar.py",
+        [('        fora["novas"].append(nova)\n        if not sku:',
+          '        if sku:\n            fora["novas"].append(nova)\n        if not sku:')],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        'o pedido que ja esta na BASE com outro nome de item volta a ser gravado',
+        "base_vendas_gravar.py",
+        [('            fora["ja_na_base" if k in base["chaves"] else "outro_item"].append(l)\n            continue\n',
+          '')],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        'o produto com dois SKUs na HISTORICO SKU volta a receber um deles no chute',
+        "base_vendas_gravar.py",
+        [("for k, v in vistos.items() if len(v) == 1}", "for k, v in vistos.items()}")],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        'a gravacao volta a escrever sem conferir que as linhas de baixo estao vazias',
+        "base_vendas_gravar.py",
+        [('any(\n                str(c if c is not None else "").strip() for c in col[1:])', 'False')],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
 ]
 
 
