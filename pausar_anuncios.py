@@ -198,18 +198,65 @@ def flex_ativo(b, conta, tok, req):
     return ler_flex(conta, tok, (b or {}).get("id"), req)
 
 
+# 18/12, a 1ª desativação do dono: dezenas de «has_flex=true depois do
+# pedido» — o DELETE tinha sido ACEITO (sem erro, `ml_api.requisitar` só
+# devolve erro fora do 2xx) e o GET veio logo em seguida. O ML confirma com
+# atraso: a releitura espera e tenta de novo antes de dar falha. E o 409
+# («não mande pedidos ao mesmo item ao mesmo tempo», doc) tenta uma vez mais.
+ESPERAS_FLEX = (3, 8)         # s entre as releituras do has_flex
+FLEX_PENDENTE = "flex_pendente"   # status_antes de quem ficou com Flex (o «Tentar de novo» lê)
+
+
+def _dormir(s):
+    import time as _time
+    _time.sleep(s)
+
+
 def mudar_flex(conta, tok, item, ligar, req):
-    """(ok, mensagem): DELETE tira, POST liga; depois RELÊ pelo GET e só diz
-    ok se o ML confirma (has_flex do lado pedido)."""
-    _r, erro = req("POST" if ligar else "DELETE", conta, tok, FLEX.format(item), None)
+    """(ok, mensagem): DELETE tira, POST liga; depois RELÊ pelo GET — com
+    espera — e só diz ok se o ML confirma (has_flex do lado pedido)."""
+    metodo = "POST" if ligar else "DELETE"
+    _r, erro = req(metodo, conta, tok, FLEX.format(item), None)
+    if erro and "respondeu 409" in erro:
+        _dormir(ESPERAS_FLEX[0])
+        _r, erro = req(metodo, conta, tok, FLEX.format(item), None)
     if erro and not (ligar and "already in flex" in erro.lower()):
+        ja, prova = ler_flex(conta, tok, item, req)
+        if ja is ligar:                    # recusou, mas já está como pedido
+            return True, ("Flex já tinha saído" if not ligar else "Flex já estava ligado") + \
+                f" · {prova} (o ML respondeu: {erro[:80]})"
         return False, f"Flex: {erro}"
     depois, prova = ler_flex(conta, tok, item, req)
+    for s in ESPERAS_FLEX:
+        if depois is ligar:
+            break
+        _dormir(s)
+        depois, prova = ler_flex(conta, tok, item, req)
     if depois is None:
         return False, f"pedi, mas não consegui conferir: {prova}"
     if depois != ligar:
-        return False, f"o ML ainda mostra {prova} depois do pedido"
+        return False, (f"o ML aceitou o pedido, mas ainda mostra {prova} "
+                       f"{sum(ESPERAS_FLEX)} s depois")
     return True, ("Flex religado (Full)" if ligar else "Flex removido (Full)") + f" · {prova}"
+
+
+def linha_flex_pendente(lote, conta, it, quem, agora, reativar_em, msg):
+    """Linha da memória de quem FICOU com Flex: não se reativa (o Flex não
+    saiu), e o «Tentar de novo» a encontra mesmo depois de um deploy."""
+    l = linha_da_memoria(lote, conta, {**it, "status_antes": FLEX_PENDENTE}, quem, agora,
+                         reativar_em)
+    l[COLUNAS.index("pausado_em")] = ""
+    l[COLUNAS.index("resultado")] = str(msg)[:200]
+    return l
+
+
+def flex_a_tentar(registros):
+    """[registro + _linha] que ficaram com Flex e não foram resolvidos. Pura."""
+    return [{**r, "_linha": i, "item": str(r.get("item")), "acao": "flex",
+             "status_antes": ANTES_FLEX}
+            for i, r in enumerate(registros, 2)
+            if str(r.get("status_antes") or "") == FLEX_PENDENTE
+            and not str(r.get("reativado_em") or "").strip()]
 
 
 # ── ZERAR VARIAÇÃO (dono, 18/12, Processo #) ─────────────────────────────────
@@ -543,7 +590,8 @@ def faixas_pausado(marcas, agora):
     for m in marcas:
         l, antes, res = m[:3]
         fora.append({"range": f"F{l}:G{l}",
-                     "values": [[antes, agora.strftime(FORMATO) if antes else ""]]})
+                     "values": [[antes, agora.strftime(FORMATO)
+                                 if antes and antes != FLEX_PENDENTE else ""]]})
         fora.append({"range": f"K{l}:K{l}", "values": [[res]]})
         if len(m) > 3 and str(m[3]) != "":
             fora.append({"range": f"{col_e}{l}:{col_e}{l}", "values": [[m[3]]]})
@@ -834,7 +882,8 @@ def pausar_agendados(regs, agora, log, simular=False, req=None, escrever=None, c
         fazer, tam = executor(conta, cred, "paused", req, escrever)
         for k in range(0, len(conf["pausar"]), tam):
             for r, ok, msg in fazer(conf["pausar"][k:k + tam]):
-                marcas.append((r["_linha"], r["status_antes"] if ok else "",
+                marcas.append((r["_linha"], r["status_antes"] if ok
+                               else FLEX_PENDENTE if r.get("acao") == "flex" else "",
                                ("pausado" if r.get("acao") != "flex" else msg) if ok else msg,
                                r.get("estoque_antes", "") if ok else ""))
                 oks += ok
@@ -1352,6 +1401,7 @@ if __name__ == "__main__":
         return None, "inesperado " + caminho
 
     globals()["FLEX_DISPONIVEL"] = True        # o Flex medido: a lógica pronta
+    _g_dormir = globals()["_dormir"]
     _ANDAMENTO.clear()
     _mem = []
     _its = [{"item": "F1", "titulo": "Caneca + Pires (2)  Full"}, {"item": "F2", "titulo": "Full sem Flex"},
@@ -1400,10 +1450,57 @@ if __name__ == "__main__":
        not _amb["pausar"] and "não mexi" in _amb["erros"][0][1])
     _flex["F1"] = True
     _teimoso.add("F1")
-    ok("reler depois: o ML aceita o DELETE e o GET ainda diz has_flex=true → falha",
+    _sonos = []
+    globals()["_dormir"] = _sonos.append
+    ok("reler depois: o ML aceita o DELETE e o GET segue has_flex=true → falha, depois de esperar",
        mudar_flex("ml1", "t", "F1", False, _req_f)
-       == (False, "o ML ainda mostra has_flex=true depois do pedido"))
+       == (False, "o ML aceitou o pedido, mas ainda mostra has_flex=true 11 s depois")
+       and _sonos == [3, 8])
     _teimoso.clear()
+    # O caso de 18/12: o ML confirma o DELETE com ATRASO (2 leituras depois).
+    _atraso = {"n": 0}
+
+    def _req_lento(m, c, t, cam, p=None, co=None):
+        if m == "GET" and "/flex/" in cam:
+            _atraso["n"] += 1
+            return {"has_flex": _atraso["n"] < 3}, ""
+        if m == "DELETE":
+            return {}, ""
+        return _req_f(m, c, t, cam, p, co)
+    ok("ML que confirma com atraso: a releitura espera e dá ok (antes: falha na hora)",
+       mudar_flex("ml1", "t", "F9", False, _req_lento)
+       == (True, "Flex removido (Full) · has_flex=false"))
+    _c409 = []
+
+    def _req_409(m, c, t, cam, p=None, co=None):
+        if m == "DELETE":
+            _c409.append(1)
+            return (None, "Mercado Livre respondeu 409: can't activate item") if len(_c409) == 1 else ({}, "")
+        return {"has_flex": len(_c409) < 2}, ""
+    ok("409 (conflito): tenta de novo uma vez e confirma",
+       mudar_flex("ml1", "t", "F8", False, _req_409)[0] and len(_c409) == 2)
+    ok("DELETE recusado, mas o Flex JÁ tinha saído: ok, e diz por quê",
+       mudar_flex("ml1", "t", "F7", False, lambda m, c, t, cam, p=None, co=None: (
+           (None, "Mercado Livre respondeu 403: item down") if m == "DELETE" else ({"has_flex": False}, "")))
+       [1].startswith("Flex já tinha saído"))
+    # Quem ficou com Flex vai para a memória e o «Tentar de novo» o acha.
+    _pend = [dict(zip(COLUNAS, linha_flex_pendente("Natal + (2)", "ml1", {"item": "F1", "titulo": "Caneca + Pires"},
+                                                    "Léo", datetime(2026, 12, 18, 15, 0), "", "o ML aceitou…")))]
+    _tent = flex_a_tentar(_pend)
+    ok("ficou com Flex: memória sem pausado_em, fora da Reativação, dentro do «Tentar de novo»",
+       _pend[0]["pausado_em"] == "" and _pend[0]["status_antes"] == FLEX_PENDENTE
+       and pendentes(_pend) == [] and a_reativar(_pend, datetime(2027, 1, 1)) == []
+       and [(x["item"], x["acao"], x["status_antes"], x["_linha"]) for x in _tent] == [("F1", "flex", "flex", 2)])
+    _flex["F1"] = True
+    _ft, _ = executor("ml1", "t", "paused", _req_f)
+    _rt = _ft(_tent)
+    ok("«Tentar de novo» pela cadeia: tira o Flex e a linha vira «flex» com hora (a reativação religa)",
+       _rt[0][1] and _flex["F1"] is False
+       and faixas_pausado([(2, _rt[0][0]["status_antes"], _rt[0][2])], datetime(2026, 12, 18, 16, 0))[0]
+       == {"range": "F2:G2", "values": [["flex", "18/12/2026 16:00"]]}
+       and faixas_pausado([(3, FLEX_PENDENTE, "x")], datetime(2026, 12, 18, 16, 0))[0]
+       == {"range": "F3:G3", "values": [[FLEX_PENDENTE, ""]]})
+    globals()["_dormir"] = _g_dormir
     ok("religar quem já tem Flex (400 «already in flex») conta como religado",
        mudar_flex("ml1", "t", "F1", True, _req_f)[0])
     ok("o endpoint é o da doc oficial", FLEX.format("MLB1") == "/flex/sites/MLB/items/MLB1/v2")
