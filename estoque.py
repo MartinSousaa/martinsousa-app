@@ -1444,6 +1444,69 @@ def _carregar_sem_cache():
             _ler(ABA_CODIGOS, COL_CODIGOS))
 
 
+# ── O BIPE NÃO RELÊ A PLANILHA (Triagem, 18/12: "bipe lento") ────────────────
+# Cada gravação jogava fora o cache inteiro, e a passada seguinte relia as três
+# abas (~1 s medido com a planilha real, metade do bipe). Agora a linha gravada
+# por ESTE processo entra numa lista, e `carregar` devolve a leitura em cache
+# MAIS o que foi gravado depois dela. A planilha continua sendo relida a cada
+# 2 min (TTL) e em `carregar_agora`, como antes.
+#
+# Quem decide se a linha já está na leitura é o IDENTIFICADOR (id / codigo), e
+# não a linha inteira: "12,5" lido de volta pode não ser o "12,5" gravado, e
+# um movimento contado duas vezes dobraria a saída no saldo.
+import threading as _threading
+import time as _time
+
+_TRAVA_ANEXO = _threading.Lock()
+_ANEXADAS = {}            # aba -> [(instante, linha)] gravadas por este processo
+FOLGA_ANEXO_S = 30        # a leitura que começou pouco antes da gravação pode já tê-la
+GUARDA_ANEXO_S = 900      # depois disso a releitura (TTL 2 min) já a trouxe
+
+
+def _chave_de_linha(linha, colunas):
+    for c in ("id", "codigo"):
+        if c in colunas and str(linha.get(c, "")).strip():
+            return (c, str(linha[c]).strip())
+    return ("linha", tuple(str(linha.get(c, "")) for c in colunas))
+
+
+def _registrar_anexadas(nome, cab, colunas, valores, instante):
+    """As linhas como `_ler` as devolveria (mesma função, mesmo cabeçalho)."""
+    novas = linhas_para_dicts([cab] + valores, colunas)
+    with _TRAVA_ANEXO:
+        velhas = [x for x in _ANEXADAS.get(nome, []) if x[0] >= instante - GUARDA_ANEXO_S]
+        _ANEXADAS[nome] = velhas + [(instante, l) for l in novas]
+
+
+def com_anexadas(nome, colunas, lidas, lido_em):
+    """A leitura + o que este processo gravou desde ela, sem repetir. Pura
+    sobre `_ANEXADAS` (que só se lê sob a trava)."""
+    with _TRAVA_ANEXO:
+        extra = [l for t, l in _ANEXADAS.get(nome, []) if t >= lido_em - FOLGA_ANEXO_S]
+    if not extra:
+        return lidas
+    ja = {_chave_de_linha(l, colunas) for l in lidas}
+    fora = list(lidas)
+    for l in extra:
+        k = _chave_de_linha(l, colunas)
+        if k not in ja:
+            ja.add(k)
+            fora.append(dict(l))
+    return fora
+
+
+def _carregar_lido():
+    lido_em = _time.time()
+    return lido_em, _carregar_sem_cache()
+
+
+def _carregar_somado(lido):
+    lido_em, (p, m, c) = lido
+    return (com_anexadas(ABA_PRODUTOS, COL_PRODUTOS, p, lido_em),
+            com_anexadas(ABA_MOV, COL_MOV, m, lido_em),
+            com_anexadas(ABA_CODIGOS, COL_CODIGOS, c, lido_em))
+
+
 def _compras_sem_cache():
     return _ler(ABA_COMPRAS, COL_COMPRAS)
 
@@ -1462,7 +1525,11 @@ def _skus_sem_cache():
 
 try:
     import streamlit as _st
-    carregar = _st.cache_data(ttl=120, show_spinner=False)(_carregar_sem_cache)
+    _carregar_cache = _st.cache_data(ttl=120, show_spinner=False)(_carregar_lido)
+
+    def carregar():
+        return _carregar_somado(_carregar_cache())
+    carregar.clear = _carregar_cache.clear
     compras = _st.cache_data(ttl=120, show_spinner=False)(_compras_sem_cache)
     trocas = _st.cache_data(ttl=120, show_spinner=False)(_trocas_sem_cache)
     # 20 s, e não 2 min: com várias pessoas contando, o fechamento precisa
@@ -1474,7 +1541,9 @@ try:
     tabela_de_sku_da_planilha = _st.cache_data(ttl=600, show_spinner=False)(_tabela_de_sku_sem_cache)
 except Exception:          # fora do Streamlit (auto-teste)
     tabela_de_sku_da_planilha = _tabela_de_sku_sem_cache
-    carregar = _carregar_sem_cache
+    def carregar():
+        return _carregar_somado(_carregar_lido())
+    carregar.clear = lambda: None
     compras = _compras_sem_cache
     trocas = _trocas_sem_cache
     contagem = _contagem_sem_cache
@@ -1487,6 +1556,24 @@ def _limpar_cache():
             f.clear()
         except Exception:
             pass
+    with _TRAVA_ANEXO:
+        _ANEXADAS.clear()     # a próxima leitura traz tudo, inclusive o editado
+
+
+def _limpar_cache_de(nome):
+    """Depois de ANEXAR em `nome`: as abas de `carregar` não se releem (a linha
+    entra por `com_anexadas`); as outras jogam fora só o cache delas."""
+    if nome in (ABA_PRODUTOS, ABA_MOV, ABA_CODIGOS):
+        return
+    f = {ABA_COMPRAS: compras, ABA_TROCAS: trocas, ABA_CONTAGENS: contagem,
+         ABA_CONTADOS: contagem, ABA_SKUS: skus}.get(nome)
+    if f is None:
+        _limpar_cache()
+        return
+    try:
+        f.clear()
+    except Exception:
+        pass
 
 
 def tabela_de_sku_agora():
@@ -1531,9 +1618,11 @@ def _anexar(nome, colunas, linhas):
         if a.col_count < len(cab):
             a.add_cols(len(cab) - a.col_count)
         a.update(values=[cab], range_name="A1", value_input_option="RAW")
-    a.append_rows([[str(l.get(c, "")) for c in cab] for l in linhas],
-                  value_input_option="RAW")
-    _limpar_cache()
+    valores = [[str(l.get(c, "")) for c in cab] for l in linhas]
+    instante = _time.time()
+    a.append_rows(valores, value_input_option="RAW")
+    _registrar_anexadas(nome, cab, colunas, valores, instante)
+    _limpar_cache_de(nome)
     return len(linhas)
 
 
@@ -2528,5 +2617,67 @@ if __name__ == "__main__":
        _vx[0] == colunas_do_excel() and _wbx["A1"].font.bold and _wbx.freeze_panes == "A2"
        and _wbx.auto_filter.ref == f"A1:{_oxx.utils.get_column_letter(len(colunas_do_excel()))}4"
        and any(r[1] == "Porta 2 Relógio + Jóias" and r[11] == 12 for r in _vx[1:]))
+    # O BIPE NÃO RELÊ A PLANILHA (18/12), pela cadeia: `_anexar` de verdade
+    # numa aba falsa → `carregar` de verdade. A aba guarda o que recebe, e a
+    # leitura conta quantas vezes a planilha foi lida.
+    class _AbaFalsa:
+        def __init__(self, cab):
+            self.vals, self.col_count = [cab], len(cab)
+
+        def row_values(self, i):
+            return list(self.vals[i - 1])
+
+        def append_rows(self, linhas, value_input_option="RAW"):
+            self.vals += [list(l) for l in linhas]
+
+        def get_all_values(self):
+            return [list(v) for v in self.vals]
+    _abas = {ABA_PRODUTOS: _AbaFalsa(COL_PRODUTOS), ABA_MOV: _AbaFalsa(COL_MOV),
+             ABA_CODIGOS: _AbaFalsa(COL_CODIGOS), ABA_COMPRAS: _AbaFalsa(COL_COMPRAS)}
+    _leituras = []
+    _orig_bipe = (_aba, _ler, carregar)
+    globals()["_aba"] = lambda nome, colunas: _abas[nome]
+    globals()["_ler"] = lambda nome, colunas: (_leituras.append(nome),
+                                               _orig_bipe[1](nome, colunas))[1]
+    _cache = {}
+
+    def _carregar_cacheado():          # o cache_data, sem Streamlit
+        if "v" not in _cache:
+            _cache["v"] = _carregar_lido()
+        return _carregar_somado(_cache["v"])
+    _carregar_cacheado.clear = lambda: _cache.clear()
+    globals()["carregar"] = _carregar_cacheado
+    try:
+        _ANEXADAS.clear()
+        carregar()
+        _n0 = len(_leituras)
+        _mv = {"id": "M1", "lote": "L1", "tipo": "saida", "produto_id": "P1", "qtd": "-1",
+               "custo_unit": "12,5", "obs": "Caneca + Pires (2)  Azul"}
+        _anexar(ABA_MOV, COL_MOV, [_mv])
+        _p, _m, _c = carregar()
+        ok("bipe: a saída gravada aparece SEM reler a planilha",
+           len(_leituras) == _n0 and [x["id"] for x in _m] == ["M1"])
+        ok("bipe: a linha somada tem a forma da lida (mesma função, todas as colunas)",
+           _m[0] == linhas_para_dicts(_abas[ABA_MOV].get_all_values(), COL_MOV)[0])
+        _anexar(ABA_MOV, COL_MOV, [{**_mv, "id": "M2"}])
+        ok("bipe: dois bipes, duas linhas", [x["id"] for x in carregar()[1]] == ["M1", "M2"])
+        _cache.clear()                   # o TTL venceu: a planilha já tem as duas
+        ok("releitura que já tem a linha não a conta duas vezes (o saldo não dobra)",
+           [x["id"] for x in carregar()[1]] == ["M1", "M2"])
+        _abas[ABA_MOV].vals[1][COL_MOV.index("custo_unit")] = "12.5"  # a planilha devolveu outro texto
+        _cache.clear()
+        ok("a chave é o id: texto relido diferente não duplica",
+           [x["id"] for x in carregar()[1]] == ["M1", "M2"])
+        _limpar_cache()
+        with _TRAVA_ANEXO:
+            ok("limpar o cache (edição de linha) esquece as gravadas", not _ANEXADAS)
+        carregar()                       # a releitura depois da limpeza
+        _n1 = len(_leituras)
+        _anexar(ABA_COMPRAS, COL_COMPRAS, [{"id": "C9"}])
+        carregar()
+        ok("gravar em outra aba não relê as três do bipe", len(_leituras) == _n1)
+    finally:
+        globals()["_aba"], globals()["_ler"], globals()["carregar"] = _orig_bipe
+        _ANEXADAS.clear()
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

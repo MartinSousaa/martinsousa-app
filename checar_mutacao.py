@@ -5498,8 +5498,8 @@ MUTACOES = [
     (
         'a aba de cabecalho velho volta a receber a linha pela ordem do codigo (11/11)',
         "estoque.py",
-        [("    a.append_rows([[str(l.get(c, \"\")) for c in cab] for l in linhas],",
-          "    a.append_rows([[str(l.get(c, \"\")) for c in colunas] for l in linhas],")],
+        [("    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
+          "    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
         None,
         ["python3", "estoque.py"],
     ),
@@ -6195,6 +6195,21 @@ MUTACOES = [
         '    if any("Não consegui ler" in str(a) for a in avisos or []):\n        raise RuntimeError("a planilha DEVOLUÇÕES não respondeu")\n',
         '',
         ["python3", "dre.py"],
+    ),
+    # ── O bipe nao rele a planilha (18/12) ──
+    (
+        'o bipe volta a jogar o cache inteiro fora e reler as tres abas a cada gravacao',
+        "estoque.py",
+        [("    _limpar_cache_de(nome)\n    return len(linhas)", "    _limpar_cache()\n    return len(linhas)")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a linha gravada volta a ser comparada pela linha inteira, e o saldo dobra',
+        "estoque.py",
+        [('    for c in ("id", "codigo"):', '    for c in ():')],
+        None,
+        ["python3", "estoque.py"],
     ),
 ]
 
