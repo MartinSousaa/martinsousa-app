@@ -38,7 +38,7 @@ COLS_ABA = 16                # A..P
 CONTAS = ("ml1", "ml2", "ml3", "ml4", "shp1", "shp2")
 NOME = {"ml1": "ML1", "ml2": "ML2", "ml3": "ML3", "ml4": "ML4", "shp1": "SHP1", "shp2": "SHP2"}
 ATRIB_ML = ("id,title,status,price,available_quantity,seller_custom_field,attributes,"
-            "variations,last_updated,thumbnail,secure_thumbnail,pictures")
+            "variations,last_updated,thumbnail,secure_thumbnail,pictures,shipping,inventory_id")
 STATUS_SHOPEE = ("NORMAL", "UNLIST", "BANNED", "REVIEWING")
 PAGINA_SHOPEE = 100
 FORMATO = "%d/%m/%Y %H:%M"
@@ -139,6 +139,41 @@ def linhas_shopee(conta, b, modelos, codigo_de, agora_txt):
         r[10] = codigo_de(r[6])
         fora.append(r)
     return fora
+
+
+def medida_full_ml(lidos):
+    """O que a API do ML devolveu sobre o Full, para o log (Triagem, 18/12:
+    «medir, não supor» — a doc não abre daqui). Só contagem e nome de campo.
+    Pura."""
+    full = inv_item = inv_var = 0
+    for b in (lidos or {}).values():
+        if str(((b or {}).get("shipping") or {}).get("logistic_type") or "") == "fulfillment":
+            full += 1
+            inv_item += bool(b.get("inventory_id"))
+            inv_var += any(v.get("inventory_id") for v in b.get("variations") or [])
+    return (f"Full ML: {full} anúncio(s) com logistic_type fulfillment — inventory_id no "
+            f"anúncio em {inv_item}, em alguma variação em {inv_var}")
+
+
+def medida_full_shopee(det):
+    """Idem, Shopee: que chaves o stock_info_v2 traz, e em quantos anúncios
+    cada uma vem com estoque. Pura."""
+    chaves = {}
+    for base, modelos in (det or {}).values():
+        partes = [base or {}] + list(((modelos or {}).get("model") or []))
+        vistas = set()
+        for x in partes:
+            for k, v in ((x.get("stock_info_v2") or {}) if isinstance(x, dict) else {}).items():
+                tem = any((isinstance(i, dict) and any(isinstance(n, (int, float)) and n > 0
+                                                       for n in i.values()))
+                          for i in (v if isinstance(v, list) else [v]))
+                if tem:
+                    vistas.add(k)
+                chaves.setdefault(k, 0)
+        for k in vistas:
+            chaves[k] += 1
+    corpo = ", ".join(f"{k} com estoque em {n}" for k, n in sorted(chaves.items())) or "nenhuma"
+    return f"Full Shopee: chaves do stock_info_v2 — {corpo}"
 
 
 def trocar_conta(linhas, conta, novas, so_itens=None, remover=()):
@@ -410,6 +445,7 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
                     _por_conta(conta, feitos=min(k + LOTE_ML, len(ler_ids)))
                 novas = [l for i in ler_ids if i in lidos
                          for l in linhas_ml(conta, lidos[i], codigo_de, agora_txt)]
+                log(f"Índice {nome}: " + medida_full_ml(lidos))
                 if falhas:
                     _por_conta(conta, erro=f"{len(falhas)} anúncio(s) não lidos "
                                            f"(ex.: {next(iter(falhas.values()))[:80]})")
@@ -432,6 +468,7 @@ def atualizar(completa=False, contas=CONTAS, log=None, acesso=None, req=None, ch
                                               lambda n: _por_conta(conta, feitos=n))
                 novas = [l for i in ler_ids if i in det
                          for l in linhas_shopee(conta, det[i][0], det[i][1], codigo_de, agora_txt)]
+                log(f"Índice {nome}: " + medida_full_shopee(det))
                 if falhas:
                     _por_conta(conta, erro=f"{len(falhas)} anúncio(s) com erro "
                                            f"(ex.: {next(iter(falhas.values()))[:80]})")
@@ -666,7 +703,9 @@ if __name__ == "__main__":
        logs[0] == "Índice (rápida, tela): começou"
        and logs[-1].startswith("Índice (rápida): TERMINOU em ")
        and logs[-1].endswith("1 novo(s), 1 conta(s) com erro"))
-    _l2 = next((l for l in logs if l.startswith("Índice ML2:")), "")
+    _l2 = next((l for l in logs if l.startswith("Índice ML2:") and "lido(s)" in l), "")
+    ok("log por conta: a medida do Full sai junto, antes do resumo",
+       any(l.startswith("Índice ML2: Full ML:") for l in logs))
     ok("log por conta: lidos, novos, relidos, fotos, saíram, falhas e tempo",
        all(x in _l2 for x in ("1 lido(s)", "1 novo(s)", "0 relido(s)", "com foto", "0 saíram",
                                "0 falha(s)", " s")))
@@ -832,5 +871,21 @@ if __name__ == "__main__":
     import inspect
     fonte = inspect.getsource(sys.modules[__name__]).split("# ── Conferência")[0]
     ok("o índice não lê session_state (roda em thread)", "session_state" not in fonte)
+    # O Full medido (18/12): o log diz o que veio, sem supor o formato.
+    ok("Full ML: conta fulfillment e onde está o inventory_id",
+       medida_full_ml({"A": {"shipping": {"logistic_type": "fulfillment"}, "inventory_id": "X1"},
+                       "B": {"shipping": {"logistic_type": "fulfillment"},
+                             "variations": [{"inventory_id": "V1"}]},
+                       "C": {"shipping": {"logistic_type": "cross_docking"}}, "D": None})
+       == "Full ML: 2 anúncio(s) com logistic_type fulfillment — inventory_id no anúncio em 1, "
+          "em alguma variação em 1")
+    ok("Full ML: os campos novos são pedidos ao ML", "shipping" in ATRIB_ML and "inventory_id" in ATRIB_ML)
+    ok("Full Shopee: as chaves que vieram, e em quantos anúncios com estoque",
+       medida_full_shopee({1: ({"stock_info_v2": {"summary_info": {"total_available_stock": 3},
+                                                  "seller_stock": [{"stock": 3}],
+                                                  "shopee_stock": [{"stock": 0}]}}, None),
+                           2: ({}, {"model": [{"stock_info_v2": {"shopee_stock": [{"stock": 5}]}}]})})
+       == "Full Shopee: chaves do stock_info_v2 — seller_stock com estoque em 1, "
+          "shopee_stock com estoque em 1, summary_info com estoque em 1")
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

@@ -316,6 +316,127 @@ def xlsx_da_operacao(linhas):
     return b.getvalue()
 
 
+# ── Baixar Excel dos anúncios (dono, 18/12) ──────────────────────────────────
+# Do ÍNDICE em memória: o clique não vai à rede (a primeira vez depois de um
+# deploy lê a aba, como a busca).
+FILTROS_BX = ("Ativos", "Inativos", "Todos")
+ROTULO_INATIVOS = "Inativos = pausados, inativos, fechados, UNLIST, em revisão e banidos"
+STATUS_ATIVO = {"Mercado Livre": "active", "Shopee": "NORMAL"}
+COLUNAS_BX = ("Plataforma", "Conta", "ID do anúncio", "ID da variação", "Título", "Variação",
+              "SKU", "Preço", "Estoque", "Estoque Full", "Status do anúncio")
+_CONTA_DO_INDICE = {"ML1": "ml1", "ML2": "ml2", "ML3": "ml3", "ML4": "ml4",
+                    "SHP1": "shp1", "SHP2": "shp2"}
+
+
+def _numero_ou_texto(v):
+    t = str(v if v is not None else "").strip()
+    try:
+        f = float(t)
+    except ValueError:
+        return t
+    return int(f) if f.is_integer() else f
+
+
+def linhas_para_baixar(indice, filtro, contas):
+    """As linhas do índice (`indice_anuncios.COLUNAS`) no formato do Excel,
+    na ordem do índice. `contas`: as chaves (ml1…shp2). Pura."""
+    import indice_anuncios as _ix
+    c = {n: i for i, n in enumerate(_ix.COLUNAS)}
+    fora = []
+    for r in indice:
+        r = list(r) + [""] * (len(_ix.COLUNAS) - len(r))
+        if _CONTA_DO_INDICE.get(str(r[c["Conta"]])) not in contas:
+            continue
+        ativo = str(r[c["Status"]]).strip() == STATUS_ATIVO.get(str(r[c["Plataforma"]]))
+        if (filtro == "Ativos" and not ativo) or (filtro == "Inativos" and ativo):
+            continue
+        fora.append([r[c["Plataforma"]],
+                     NOMES_CONTA.get(_CONTA_DO_INDICE.get(str(r[c["Conta"]]), ""), r[c["Conta"]]),
+                     str(r[c["ID do anúncio"]]), str(r[c["ID da variação"]]), r[c["Título"]],
+                     r[c["Variação"]], r[c["SKU da plataforma"]],
+                     _numero_ou_texto(r[c["Preço"]]), _numero_ou_texto(r[c["Estoque"]]),
+                     "",                                   # Estoque Full: etapa 2
+                     r[c["Status"]]])
+    return fora
+
+
+def xlsx_dos_anuncios(linhas):
+    """Bytes do .xlsx, em modo de escrita rápida (12 mil linhas ≈ 0,6 s).
+    Texto é texto: título que começa com = + - @ não vira fórmula."""
+    import openpyxl
+    from openpyxl.cell import WriteOnlyCell
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet("Anúncios")
+    ws.append(list(COLUNAS_BX))
+    for r in linhas:
+        cels = []
+        for v in r:
+            cel = WriteOnlyCell(ws, value=v)
+            if isinstance(v, str):
+                cel.data_type = "s"
+            cels.append(cel)
+        ws.append(cels)
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def nome_do_arquivo(filtro, contas, base_txt, ano):
+    """anuncios_ativos_ML1-Shopee-1_base-18-12-15h30.xlsx. Pura."""
+    nomes = "todas" if len(contas) == len(NOMES_CONTA) else "-".join(
+        NOMES_CONTA[c].replace(" ", "") for c in NOMES_CONTA if c in contas)
+    quando = (base_txt or "sem-data").replace("/", "-").replace(" ", "_").replace(":", "h")
+    return f"anuncios_{filtro.lower()}_{nomes}_base-{quando}-{ano}.xlsx"
+
+
+def _ao_gerar_excel():
+    import indice_anuncios as _ix
+    import placar_core as _pc
+    ss = st.session_state
+    filtro = ss.get("anu_bx_filtro") or FILTROS_BX[0]
+    contas = tuple(c for c in NOMES_CONTA if NOMES_CONTA[c] in (ss.get("anu_bx_contas") or []))
+    if not contas:
+        ss["anu_bx"] = {"erro": "marque ao menos uma conta"}
+        return
+    try:
+        ls = linhas_para_baixar(_ix.linhas(), filtro, contas)
+    except Exception as e:
+        ss["anu_bx"] = {"erro": f"não li o índice de anúncios: {type(e).__name__}"}
+        return
+    t = _ix.topo()
+    base_txt = t[1] if t else ""
+    ss["anu_bx"] = {"chave": (filtro, contas), "dados": xlsx_dos_anuncios(ls), "n": len(ls),
+                    "base": base_txt,
+                    "nome": nome_do_arquivo(filtro, contas, base_txt, _pc.agora_br().year)}
+
+
+def _baixar_excel():
+    """O bloco do topo. Desenhar não custa nada: o arquivo só se monta no
+    clique de «Baixar Excel», e fica na sessão até o filtro mudar."""
+    ss = st.session_state
+    c1, c2 = st.columns([2, 5])
+    c1.radio("Baixar anúncios:", FILTROS_BX, key="anu_bx_filtro", horizontal=True,
+             help=ROTULO_INATIVOS)
+    c2.pills("Contas", list(NOMES_CONTA.values()), selection_mode="multi",
+             default=list(NOMES_CONTA.values()), key="anu_bx_contas")
+    st.caption(ROTULO_INATIVOS + " · «Estoque Full» chega na próxima etapa (vazio por enquanto).")
+    b1, b2 = st.columns([1, 3])
+    b1.button("⬇ Baixar Excel", key="anu_bx_gerar", on_click=_ao_gerar_excel)
+    bx = ss.get("anu_bx")
+    if not bx:
+        return
+    if bx.get("erro"):
+        b2.warning(bx["erro"])
+        return
+    contas = tuple(c for c in NOMES_CONTA if NOMES_CONTA[c] in (ss.get("anu_bx_contas") or []))
+    if bx["chave"] != (ss.get("anu_bx_filtro") or FILTROS_BX[0], contas):
+        return                         # mudou o filtro: o arquivo pronto era de outro
+    b2.download_button(f"💾 Salvar o arquivo — {bx['n']} linha(s) · base de {bx['base'] or '—'}",
+                       data=bx["dados"], file_name=bx["nome"], key="anu_bx_salvar",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       on_click="ignore", type="primary")
+
+
 def separar(linhas, agora):
     """(agora, programadas, erros) das linhas MARCADAS com conta de ação."""
     ja, prog, erros = [], [], []
@@ -1111,6 +1232,8 @@ def pagina(usuario_logado=None):
               help="Relê todos os anúncios das seis contas (demora alguns minutos)")
     vivo = ao_vivo(_ix.estado(), _pa.andamento())
     st.fragment(_andamento, run_every="2s" if vivo else None)(vivo)
+    with st.container(border=True):
+        _baixar_excel()
     sub = st.radio("Sub-aba", SUBABAS, key="anu_sub", horizontal=True,
                    label_visibility="collapsed")
     if sub == "Desativação":
@@ -1357,5 +1480,47 @@ if __name__ == "__main__":
        and _vis[2] == "_exc.pagina(usuario_logado)")
     ok("sem st.tabs (checar_interacao)", "st.tabs" not in open(__file__, encoding="utf-8").read()
        .split("# ── Conferência")[0])
+    # BAIXAR EXCEL (18/12), pela cadeia: o índice montado pelas funções que
+    # leem a API (`indice_anuncios.linhas_ml/linhas_shopee`) → filtro → .xlsx
+    # → aberto de volta. Título real com símbolo e um que começa com "=".
+    import openpyxl as _opx
+    import indice_anuncios as _ixb
+    _cod = lambda sku: ""
+    _ind = (_ixb.linhas_ml("ml1", {"id": "MLB1", "title": "=Caneca + Pires (2)  Azul",
+                                   "status": "active", "price": 29.9, "available_quantity": 7,
+                                   "variations": [{"id": 11, "available_quantity": 3, "price": 29.9,
+                                                   "seller_custom_field": "MS-1",
+                                                   "attribute_combinations": [{"value_name": "Azul"}]},
+                                                  {"id": 12, "available_quantity": 4, "price": 31,
+                                                   "attribute_combinations": [{"value_name": "Rosa"}]}]},
+                                   _cod, "18/12/2026 15:30")
+            + _ixb.linhas_ml("ml2", {"id": "MLB2", "title": "Kit", "status": "paused",
+                                     "price": 10, "available_quantity": 0}, _cod, "18/12/2026 15:30")
+            + _ixb.linhas_shopee("shp1", {"item_id": 22912345678, "item_name": "Porta 2 Relógio + Jóias",
+                                          "item_status": "UNLIST", "item_sku": "MS-9",
+                                          "price_info": [{"current_price": 49.5}],
+                                          "stock_info_v2": {"summary_info": {"total_available_stock": 2}}},
+                                 None, _cod, "18/12/2026 15:30"))
+    _tod = tuple(NOMES_CONTA)
+    ok("baixar: Ativos = active/NORMAL, uma linha por variação",
+       [(r[2], r[3]) for r in linhas_para_baixar(_ind, "Ativos", _tod)] == [("MLB1", "11"), ("MLB1", "12")])
+    ok("baixar: Inativos = pausado e UNLIST",
+       [r[2] for r in linhas_para_baixar(_ind, "Inativos", _tod)] == ["MLB2", "22912345678"])
+    ok("baixar: contas filtram, e a conta sai com o nome da tela",
+       [r[1] for r in linhas_para_baixar(_ind, "Todos", ("shp1",))] == ["Shopee 1"])
+    _x = xlsx_dos_anuncios(linhas_para_baixar(_ind, "Todos", _tod))
+    _rows = list(_opx.load_workbook(io.BytesIO(_x)).active.iter_rows(values_only=True))
+    ok("baixar: as colunas do dono, nesta ordem", _rows[0] == COLUNAS_BX)
+    ok("baixar: título com = continua texto; preço e estoque são número",
+       _rows[1][4] == "=Caneca + Pires (2)  Azul" and _rows[1][6] == "MS-1"
+       and _rows[1][7] == 29.9 and _rows[1][8] == 3 and _rows[2][7] == 31)
+    ok("baixar: ID da Shopee vai como texto (não vira 2,29E+10)",
+       _rows[4][2] == "22912345678" and _rows[4][10] == "UNLIST")
+    ok("baixar: nome do arquivo com a data da base",
+       nome_do_arquivo("Ativos", ("ml1", "shp1"), "18/12 15:30", 2026)
+       == "anuncios_ativos_ML1-Shopee1_base-18-12_15h30-2026.xlsx")
+    _t = __import__("time").monotonic()
+    xlsx_dos_anuncios(linhas_para_baixar(_ind, "Todos", _tod) * 3000)
+    ok("baixar: 12 mil linhas em poucos segundos", __import__("time").monotonic() - _t < 8)
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
