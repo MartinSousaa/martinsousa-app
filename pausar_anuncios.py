@@ -1763,6 +1763,28 @@ if __name__ == "__main__":
        and fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB8", "12") == 0
        and fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB9") is None
        and fisico_do_anuncio(_ix_l, _prods, _movs, "ml2", "MLB7") is None)
+    # A LEITURA de verdade do estoque (Subida, 18/12): `_fisico_padrao` lê o
+    # índice e `estoque._carregar_sem_cache` — sem o cache de 2 min da tela
+    # nem as linhas anexadas pelo bipe (`lentidao-bipe`): a planilha de agora.
+    import estoque as _est
+    _orig_cs, _orig_la2 = _est._carregar_sem_cache, _ixt.ler_aba
+    _log_f = []
+    try:
+        _est._carregar_sem_cache = lambda: (_prods, _movs + [{"produto_id": "P1", "local": "fisico", "qtd": "1"}], [])
+        _ixt.ler_aba = lambda: _ix_l
+        _fp = _fisico_padrao(_log_f.append)
+        _ok_le = _fp("ml1", "MLB7", "") == 5 and _fp("ml1", "MLB9", "") is None
+
+        def _cai():
+            raise ConnectionError("planilha fora")
+        _est._carregar_sem_cache = _cai
+        _fp2 = _fisico_padrao(_log_f.append)
+        _ok_cai = _fp2("ml1", "MLB7", "") is None and "desconhecido" in _log_f[-1]
+    finally:
+        _est._carregar_sem_cache, _ixt.ler_aba = _orig_cs, _orig_la2
+    ok("_fisico_padrao lê estoque._carregar_sem_cache (a planilha de agora, com o bipe novo); "
+       "planilha fora = desconhecido, e diz",
+       _ok_le and _ok_cai)
     _post = []
 
     def _req_r(m, c, t, cam, p=None, co=None):
