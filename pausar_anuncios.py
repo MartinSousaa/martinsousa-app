@@ -198,18 +198,78 @@ def flex_ativo(b, conta, tok, req):
     return ler_flex(conta, tok, (b or {}).get("id"), req)
 
 
+# 18/12, a 1ª desativação do dono: dezenas de «has_flex=true depois do
+# pedido» — o DELETE tinha sido ACEITO (sem erro, `ml_api.requisitar` só
+# devolve erro fora do 2xx) e o GET veio logo em seguida. O ML confirma com
+# atraso: a releitura espera e tenta de novo antes de dar falha. E o 409
+# («não mande pedidos ao mesmo item ao mesmo tempo», doc) tenta uma vez mais.
+ESPERAS_FLEX = (3, 8)         # s entre as releituras do has_flex
+FLEX_PENDENTE = "flex_pendente"   # status_antes de quem ficou com Flex (o «Tentar de novo» lê)
+
+
+def _dormir(s):
+    import time as _time
+    _time.sleep(s)
+
+
 def mudar_flex(conta, tok, item, ligar, req):
-    """(ok, mensagem): DELETE tira, POST liga; depois RELÊ pelo GET e só diz
-    ok se o ML confirma (has_flex do lado pedido)."""
-    _r, erro = req("POST" if ligar else "DELETE", conta, tok, FLEX.format(item), None)
+    """(ok, mensagem): DELETE tira, POST liga; depois RELÊ pelo GET — com
+    espera — e só diz ok se o ML confirma (has_flex do lado pedido)."""
+    metodo = "POST" if ligar else "DELETE"
+    _r, erro = req(metodo, conta, tok, FLEX.format(item), None)
+    if erro and "respondeu 409" in erro:
+        _dormir(ESPERAS_FLEX[0])
+        _r, erro = req(metodo, conta, tok, FLEX.format(item), None)
     if erro and not (ligar and "already in flex" in erro.lower()):
+        ja, prova = ler_flex(conta, tok, item, req)
+        if ja is ligar:                    # recusou, mas já está como pedido
+            return True, ("Flex já tinha saído" if not ligar else "Flex já estava ligado") + \
+                f" · {prova} (o ML respondeu: {erro[:80]})"
         return False, f"Flex: {erro}"
     depois, prova = ler_flex(conta, tok, item, req)
+    for s in ESPERAS_FLEX:
+        if depois is ligar:
+            break
+        _dormir(s)
+        depois, prova = ler_flex(conta, tok, item, req)
     if depois is None:
         return False, f"pedi, mas não consegui conferir: {prova}"
     if depois != ligar:
-        return False, f"o ML ainda mostra {prova} depois do pedido"
+        return False, (f"o ML aceitou o pedido, mas ainda mostra {prova} "
+                       f"{sum(ESPERAS_FLEX)} s depois")
     return True, ("Flex religado (Full)" if ligar else "Flex removido (Full)") + f" · {prova}"
+
+
+def linha_flex_pendente(lote, conta, it, quem, agora, reativar_em, msg):
+    """Linha da memória de quem FICOU com Flex: não se reativa (o Flex não
+    saiu), e o «Tentar de novo» a encontra mesmo depois de um deploy."""
+    l = linha_da_memoria(lote, conta, {**it, "status_antes": FLEX_PENDENTE}, quem, agora,
+                         reativar_em)
+    l[COLUNAS.index("pausado_em")] = ""
+    l[COLUNAS.index("resultado")] = str(msg)[:200]
+    return l
+
+
+def linha_de_falha(lote, conta, it, quem, agora, reativar_em, msg):
+    """Toda linha que NÃO mudou vai para a memória (18/12: a tela mostrava
+    300 de 406). Full sem Flex ganha `full_sem_flex` — a reativação religa;
+    quem ficou com Flex, `flex_pendente`; o resto fica só com o motivo."""
+    if it.get("acao") == "flex":
+        return linha_flex_pendente(lote, conta, it, quem, agora, reativar_em, msg)
+    st_ = FULL_SEM_FLEX if str(msg).startswith(NADA_FULL) else ""
+    l = linha_da_memoria(lote, conta, {**it, "status_antes": st_}, quem, agora, reativar_em)
+    l[COLUNAS.index("pausado_em")] = agora.strftime(FORMATO) if st_ else ""
+    l[COLUNAS.index("resultado")] = str(msg)[:200]
+    return l
+
+
+def flex_a_tentar(registros):
+    """[registro + _linha] que ficaram com Flex e não foram resolvidos. Pura."""
+    return [{**r, "_linha": i, "item": str(r.get("item")), "acao": "flex",
+             "status_antes": ANTES_FLEX}
+            for i, r in enumerate(registros, 2)
+            if str(r.get("status_antes") or "") == FLEX_PENDENTE
+            and not str(r.get("reativado_em") or "").strip()]
 
 
 # ── ZERAR VARIAÇÃO (dono, 18/12, Processo #) ─────────────────────────────────
@@ -387,7 +447,14 @@ def mudar_ml(conta, tok, item, status, req):
 
 ANTES_NO_AR = ("active", "NORMAL")     # ML e Shopee: o que estava no ar
 # + o Full que perdeu só o Flex, e a variação zerada
-REATIVAVEIS = ANTES_NO_AR + (ANTES_FLEX, ANTES_ESTOQUE)
+# REGRA DO DONO (18/12): «todo anúncio do Full tem Flex, exceto quando o
+# estoque físico acaba». Na reativação, o Flex de TODO Full da operação é
+# religado — o que perdeu o Flex (flex), o que já estava sem (full_sem_flex)
+# e o que ficou com ele (flex_pendente: o POST responde «already», ok).
+FULL_SEM_FLEX = "full_sem_flex"
+RELIGA_FLEX = (ANTES_FLEX, FULL_SEM_FLEX, FLEX_PENDENTE)
+REATIVAVEIS = ANTES_NO_AR + (ANTES_ESTOQUE,) + RELIGA_FLEX
+SEM_FISICO = "sem estoque físico — Flex não religado"
 LOTE_SHOPEE = 50
 
 
@@ -543,7 +610,8 @@ def faixas_pausado(marcas, agora):
     for m in marcas:
         l, antes, res = m[:3]
         fora.append({"range": f"F{l}:G{l}",
-                     "values": [[antes, agora.strftime(FORMATO) if antes else ""]]})
+                     "values": [[antes, agora.strftime(FORMATO)
+                                 if antes and antes != FLEX_PENDENTE else ""]]})
         fora.append({"range": f"K{l}:K{l}", "values": [[res]]})
         if len(m) > 3 and str(m[3]) != "":
             fora.append({"range": f"{col_e}{l}:{col_e}{l}", "values": [[m[3]]]})
@@ -641,28 +709,83 @@ def req_de_fundo(conta, base=None):
     return _req
 
 
-def _mudar_um_ml(conta, tok, it, status, req):
+def _mudar_um_ml(conta, tok, it, status, req, fisico=None):
     """Pausa/reativa o anúncio, ou zera/devolve a variação, ou mexe no Flex —
     pelo que a conferência (ou a memória) diz que esta linha é."""
     antes = str(it.get("status_antes") or "")
     if it.get("acao") == "zerar" or (status == "active" and antes == ANTES_ESTOQUE):
         q = 0 if status == "paused" else int(float(it.get("estoque_antes") or 0))
         return mudar_estoque_variacao(conta, tok, it["item"], it.get("variacao"), q, req)
+    if status == "active" and antes in RELIGA_FLEX:
+        q = fisico(conta, it["item"], it.get("variacao")) if fisico else None
+        if q is not None and q <= 0:
+            return False, SEM_FISICO
+        okk, m = mudar_flex(conta, tok, it["item"], True, req)
+        return okk, m + (" · estoque físico desconhecido" if q is None else f" · estoque físico {q}")
     if it.get("acao") == "flex" or antes == ANTES_FLEX:
         return mudar_flex(conta, tok, it["item"], status == "active", req)
     return mudar_ml(conta, tok, it["item"], status, req)
 
 
-def executor(conta, credencial, status, req=None, escrever=None, chamar=None):
+def fisico_do_anuncio(indice, produtos, movs, conta, item, variacao=""):
+    """O estoque FÍSICO do produto do anúncio, pelo cadastro do estoque, ou
+    None quando o Studio não sabe. Pura. O anúncio vira produto pelo índice
+    (SKU da plataforma = sku do cadastro; senão o código do produto), e
+    anúncio sem variação na linha soma todas as variações dele."""
+    import estoque as _es
+    import indice_anuncios as _ix
+    nome = _ix.NOME.get(conta, conta.upper())
+    var = str(variacao or "").strip()
+    linhas = [l for l in indice if str(l[1]).strip().upper() == nome and str(l[2]) == str(item)
+              and (not var or str(l[3]) == var)]
+    if not linhas:
+        return None
+    vivos = _es.ativos(produtos)
+    saldo = _es.saldos(movs)
+    total = 0
+    for l in linhas:
+        sku = str(l[6] or "").strip().upper()
+        ps = [p for p in vivos if sku and str(p.get("sku") or "").strip().upper() == sku]
+        cod = _es.limpar_codigo(l[10])
+        if not ps and cod:
+            ps = [p for p in vivos if cod in _es.codigos_do_produto(p)]
+        if not ps:
+            return None
+        total += sum(saldo.get((str(p.get("id")), _es.FISICO), 0) for p in ps)
+    return total
+
+
+def _fisico_padrao(log=None):
+    """A função (conta, item, variação) → físico | None, lida UMA vez."""
+    try:
+        import estoque as _es
+        import indice_anuncios as _ix
+        ix = _ix.ler_aba()
+        prods, movs, _c = _es._carregar_sem_cache()
+    except Exception as e:
+        if log:
+            log(f"Flex: não li o estoque físico ({type(e).__name__}) — religo e digo «desconhecido».")
+        return lambda conta, item, var: None
+    return lambda conta, item, var: fisico_do_anuncio(ix, prods, movs, conta, item, var)
+
+
+def executor(conta, credencial, status, req=None, escrever=None, chamar=None, fisico=None):
     """A função que muda UM lote desta conta: [it] → [(it, ok, msg)]."""
     if conta.startswith("ml"):
         req = req or req_de_fundo(conta)
+
+        caixa = {}
+
+        def fis(c, i, v):                  # lido só se alguém religa Flex
+            if "f" not in caixa:
+                caixa["f"] = fisico or _fisico_padrao(log_railway)
+            return caixa["f"](c, i, v)
 
         def f(lote):
             import time as _tm
             if PAUSA_ITEM:
                 _tm.sleep(PAUSA_ITEM)
-            return [(it, *_mudar_um_ml(conta, credencial, it, status, req)) for it in lote]
+            return [(it, *_mudar_um_ml(conta, credencial, it, status, req, fis)) for it in lote]
         return f, 1
     import shopee_api as _sp
     escrever = escrever or _sp.escrever
@@ -718,10 +841,12 @@ def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None, log=N
                 a["feitos"] += 1
                 a["resultados"].append((it["item"], it.get("titulo", ""), False,
                                         "já estava desativado — o Studio não mexeu"))
+                buf.append((it, False, "já estava desativado — o Studio não mexeu"))
             for i, motivo in conf["erros"]:
                 a["feitos"] += 1
                 a["resultados"].append((i, por_id.get(str(i), {}).get("titulo", ""), False,
                                         motivo))
+                buf.append((por_id.get(str(i)) or {"item": str(i)}, False, motivo))
         itens = conf["pausar"]
     fazer, tam = executor(conta, tok, status, req, escrever)
     for k in range(0, len(itens), tam):
@@ -829,12 +954,14 @@ def pausar_agendados(regs, agora, log, simular=False, req=None, escrever=None, c
         marcas += [(r["_linha"], "paused" if conta.startswith("ml") else "UNLIST",
                     "já estava desativado") for r in conf["ja"]]
         por_id = {r["item"]: r for r in its}
-        marcas += [(por_id[str(i)]["_linha"], "", m) for i, m in conf["erros"] if str(i) in por_id]
+        marcas += [(por_id[str(i)]["_linha"], FULL_SEM_FLEX if str(m).startswith(NADA_FULL) else "", m)
+                   for i, m in conf["erros"] if str(i) in por_id]
         falhas += len(conf["erros"])
         fazer, tam = executor(conta, cred, "paused", req, escrever)
         for k in range(0, len(conf["pausar"]), tam):
             for r, ok, msg in fazer(conf["pausar"][k:k + tam]):
-                marcas.append((r["_linha"], r["status_antes"] if ok else "",
+                marcas.append((r["_linha"], r["status_antes"] if ok
+                               else FLEX_PENDENTE if r.get("acao") == "flex" else "",
                                ("pausado" if r.get("acao") != "flex" else msg) if ok else msg,
                                r.get("estoque_antes", "") if ok else ""))
                 oks += ok
@@ -1352,6 +1479,7 @@ if __name__ == "__main__":
         return None, "inesperado " + caminho
 
     globals()["FLEX_DISPONIVEL"] = True        # o Flex medido: a lógica pronta
+    _g_dormir = globals()["_dormir"]
     _ANDAMENTO.clear()
     _mem = []
     _its = [{"item": "F1", "titulo": "Caneca + Pires (2)  Full"}, {"item": "F2", "titulo": "Full sem Flex"},
@@ -1400,10 +1528,57 @@ if __name__ == "__main__":
        not _amb["pausar"] and "não mexi" in _amb["erros"][0][1])
     _flex["F1"] = True
     _teimoso.add("F1")
-    ok("reler depois: o ML aceita o DELETE e o GET ainda diz has_flex=true → falha",
+    _sonos = []
+    globals()["_dormir"] = _sonos.append
+    ok("reler depois: o ML aceita o DELETE e o GET segue has_flex=true → falha, depois de esperar",
        mudar_flex("ml1", "t", "F1", False, _req_f)
-       == (False, "o ML ainda mostra has_flex=true depois do pedido"))
+       == (False, "o ML aceitou o pedido, mas ainda mostra has_flex=true 11 s depois")
+       and _sonos == [3, 8])
     _teimoso.clear()
+    # O caso de 18/12: o ML confirma o DELETE com ATRASO (2 leituras depois).
+    _atraso = {"n": 0}
+
+    def _req_lento(m, c, t, cam, p=None, co=None):
+        if m == "GET" and "/flex/" in cam:
+            _atraso["n"] += 1
+            return {"has_flex": _atraso["n"] < 3}, ""
+        if m == "DELETE":
+            return {}, ""
+        return _req_f(m, c, t, cam, p, co)
+    ok("ML que confirma com atraso: a releitura espera e dá ok (antes: falha na hora)",
+       mudar_flex("ml1", "t", "F9", False, _req_lento)
+       == (True, "Flex removido (Full) · has_flex=false"))
+    _c409 = []
+
+    def _req_409(m, c, t, cam, p=None, co=None):
+        if m == "DELETE":
+            _c409.append(1)
+            return (None, "Mercado Livre respondeu 409: can't activate item") if len(_c409) == 1 else ({}, "")
+        return {"has_flex": len(_c409) < 2}, ""
+    ok("409 (conflito): tenta de novo uma vez e confirma",
+       mudar_flex("ml1", "t", "F8", False, _req_409)[0] and len(_c409) == 2)
+    ok("DELETE recusado, mas o Flex JÁ tinha saído: ok, e diz por quê",
+       mudar_flex("ml1", "t", "F7", False, lambda m, c, t, cam, p=None, co=None: (
+           (None, "Mercado Livre respondeu 403: item down") if m == "DELETE" else ({"has_flex": False}, "")))
+       [1].startswith("Flex já tinha saído"))
+    # Quem ficou com Flex vai para a memória e o «Tentar de novo» o acha.
+    _pend = [dict(zip(COLUNAS, linha_flex_pendente("Natal + (2)", "ml1", {"item": "F1", "titulo": "Caneca + Pires"},
+                                                    "Léo", datetime(2026, 12, 18, 15, 0), "", "o ML aceitou…")))]
+    _tent = flex_a_tentar(_pend)
+    ok("ficou com Flex: memória sem pausado_em, na Reativação (religa) e no «Tentar de novo»",
+       _pend[0]["pausado_em"] == "" and _pend[0]["status_antes"] == FLEX_PENDENTE
+       and [x["item"] for x in pendentes(_pend)] == ["F1"]     # 18/12: a reativação religa (regra do dono)
+       and [(x["item"], x["acao"], x["status_antes"], x["_linha"]) for x in _tent] == [("F1", "flex", "flex", 2)])
+    _flex["F1"] = True
+    _ft, _ = executor("ml1", "t", "paused", _req_f)
+    _rt = _ft(_tent)
+    ok("«Tentar de novo» pela cadeia: tira o Flex e a linha vira «flex» com hora (a reativação religa)",
+       _rt[0][1] and _flex["F1"] is False
+       and faixas_pausado([(2, _rt[0][0]["status_antes"], _rt[0][2])], datetime(2026, 12, 18, 16, 0))[0]
+       == {"range": "F2:G2", "values": [["flex", "18/12/2026 16:00"]]}
+       and faixas_pausado([(3, FLEX_PENDENTE, "x")], datetime(2026, 12, 18, 16, 0))[0]
+       == {"range": "F3:G3", "values": [[FLEX_PENDENTE, ""]]})
+    globals()["_dormir"] = _g_dormir
     ok("religar quem já tem Flex (400 «already in flex») conta como religado",
        mudar_flex("ml1", "t", "F1", True, _req_f)[0])
     ok("o endpoint é o da doc oficial", FLEX.format("MLB1") == "/flex/sites/MLB/items/MLB1/v2")
@@ -1566,6 +1741,58 @@ if __name__ == "__main__":
                      req=lambda m, c, t, cam, p=None, co=None: (
                          [{"code": 200, "body": _ml_z[i]} for i in p["ids"].split(",")], ""))
        == {("MV", "101"): 3, ("MV", "9"): None})
+
+    # REGRA DO DONO (18/12): reativar religa o Flex de TODO Full da operação,
+    # menos quando o estoque físico acabou.
+    import indice_anuncios as _ixt
+    _ix_l = []
+    for _it, _var, _sku in (("MLB7", "", "PRJ-2+J"), ("MLB8", "11", "CXR (5)"), ("MLB8", "12", "CXR (6)"),
+                            ("MLB9", "", "SEMCAD")):
+        _l = [""] * len(_ixt.COLUNAS)
+        _l[0], _l[1], _l[2], _l[3], _l[4], _l[6] = "Mercado Livre", "ML1", _it, _var, "Porta 2 Relógio + Jóias", _sku
+        _ix_l.append(_l)
+    _prods = [{"id": "P1", "sku": "prj-2+j ", "ean": "789", "ativo": "1"},
+              {"id": "P2", "sku": "CXR (5)", "ean": "790", "ativo": "1"},
+              {"id": "P3", "sku": "CXR (6)", "ean": "791", "ativo": "1"}]
+    _movs = [{"produto_id": "P1", "local": "fisico", "qtd": "4"}, {"produto_id": "P1", "local": "full_ml1", "qtd": "9"},
+             {"produto_id": "P2", "local": "fisico", "qtd": "0"}, {"produto_id": "P3", "local": "fisico", "qtd": "2"},
+             {"produto_id": "P3", "local": "fisico", "qtd": "-2"}]
+    ok("estoque físico pelo cadastro: SKU com símbolo e maiúscula; o Full não conta; sem cadastro = None",
+       fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB7") == 4
+       and fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB8") == 0
+       and fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB8", "12") == 0
+       and fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB9") is None
+       and fisico_do_anuncio(_ix_l, _prods, _movs, "ml2", "MLB7") is None)
+    _post = []
+
+    def _req_r(m, c, t, cam, p=None, co=None):
+        if m == "POST":
+            _post.append(cam.split("/")[5])
+            return {}, ""
+        return {"has_flex": cam.split("/")[5] in _post}, ""
+    _regs_r = [dict(zip(COLUNAS, linha_de_falha("Natal + (2)", "ml1", {"item": i, "titulo": "Porta 2 Relógio + Jóias"},
+                                                 "Léo", datetime(2026, 12, 18, 15, 0), "",
+                                                 f"{NADA_FULL} (has_flex=false)"))) for i in ("MLB7", "MLB8", "MLB9")]
+    _fr_r, _ = executor("ml1", "t", "active", _req_r,
+                        fisico=lambda c, i, v: fisico_do_anuncio(_ix_l, _prods, _movs, c, i, v))
+    _out_r = {it["item"]: (okk, m) for it, okk, m in _fr_r(pendentes(_regs_r))}
+    ok("reativar PELA MEMÓRIA: Full sem Flex religa; físico 0 não religa e diz; desconhecido religa e diz",
+       [r["status_antes"] for r in _regs_r] == [FULL_SEM_FLEX] * 3
+       and _out_r["MLB7"][0] and _out_r["MLB7"][1].endswith("estoque físico 4")
+       and _out_r["MLB8"] == (False, SEM_FISICO)
+       and _out_r["MLB9"][0] and _out_r["MLB9"][1].endswith("estoque físico desconhecido")
+       and sorted(_post) == ["MLB7", "MLB9"])
+    # A conferência dentro da thread: o que não mudou também chega à memória.
+    _ANDAMENTO.clear()
+    _chegou = []
+    for _t in disparar({"ml3": [{"item": "A1", "titulo": "Kit + (2)"}, {"item": "A2"}]}, {"ml3": "t"}, "paused",
+                       _chegou.extend, req=lambda *a, **k: ({"status": "paused"}, ""), log=lambda m: None,
+                       conferir={"ml3": lambda its: {"pausar": [], "ja": [its[0]],
+                                                     "erros": [("A2", f"{NADA_FULL} (has_flex=false)")]}}):
+        _t.join(5)
+    ok("toda falha da conferência chega à memória (antes: só a tela, cortada em 300)",
+       [(it["item"], okk) for it, okk, _m in _chegou] == [("A1", False), ("A2", False)]
+       and _chegou[1][2].startswith(NADA_FULL))
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
