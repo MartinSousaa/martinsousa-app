@@ -42,7 +42,7 @@ _CHAVE_MODELO = {"Plataforma": "plataforma", "Conta": "conta", "Nº do anúncio"
                  "ID da variação": "variacao", "Ação": "acao", "Data": "data", "Hora": "hora"}
 OBRIGATORIAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "Ação")
 ACOES = {"desativar": "paused", "reativar": "active", "excluir": "excluir"}
-SUBABAS = ("Desativação", "Reativação", "Exclusão")
+SUBABAS = ("Desativação", "Reativação", "Exclusão", "Histórico")
 # O cron do Fim de Expediente (Railway, mudado e lido de volta em 17/12, com
 # o sim do dono): «*/15 * * * *» = de 15 em 15 min, 24 h, todos os dias. Era
 # «*/15 12-23 * * 1-5» (9h–20h45 seg–sex); a trava dessa janela passou para
@@ -1353,6 +1353,9 @@ def pagina(usuario_logado=None):
         _desativacao(usuario_logado)
     elif sub == "Reativação":
         _reativacao(usuario_logado)
+    elif sub == "Histórico":
+        import anuncios_historico as _ah
+        _ah.secao()
     else:
         _exclusao(usuario_logado)
 
