@@ -4399,8 +4399,8 @@ MUTACOES = [
     (
         "o aviso de ociosidade volta a sair antes da folga entre cartoes",
         "alertas_trello.py",
-        "                  and agora - datetime.fromisoformat(desde) >= timedelta(minutes=espera)):\n",
-        "                  and True):\n",
+        "                  and agora - datetime.fromisoformat(desde) >= timedelta(minutes=espera)\n",
+        "                  and True\n",
         ["python3", "alertas_trello.py"],
     ),
     (
@@ -6027,6 +6027,66 @@ MUTACOES = [
         '        return nome, [], f"n\u00e3o medido: passou de {TETO_POR_MODULO}s"\n',
         '        return nome, [], ""\n',
         ["python3", "checar_autoteste.py", "--autoteste"],
+    ),
+    # ── A FOLGA DE OCIOSIDADE DO DIA (dono, 17/12) ───────────────────────────
+    #
+    # O defeito: parar 5 minutos para jogar o lixo fora fazia a tela gritar
+    # "Ociosidade detectada e sendo contabilizada!!!" e o celular tocar.
+    (
+        "o aviso da tela volta a gritar antes de a folga do dia acabar (17/12)",
+        "meu_desempenho.py",
+        "    usados, restam, estourou = folga\n    if estourou:\n",
+        "    usados, restam, estourou = folga\n    if True:\n",
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        "o aviso do Trello volta a tocar sem olhar a folga do dia (17/12)",
+        "alertas_trello.py",
+        "                  and u in ocio_hoje\n"
+        "                  and _pc_d.situacao_da_folga(ocio_hoje.get(u), folga)[2]):\n",
+        "                  ):\n",
+        ["python3", "alertas_trello.py"],
+    ),
+    (
+        "a linha do tempo volta a descontar a constante, e nao a folga do mes (17/12)",
+        "relogio_ponto.py",
+        "                ocio += max(_o - _folga_dia, 0.0)\n"
+        "                hd_reais += max(_bruto_dia - _folga_dia, 0.0)\n",
+        "                ocio += max(_o - _pc.PAUSA_PESSOAL_MIN, 0.0)\n"
+        "                hd_reais += max(_bruto_dia - _pc.PAUSA_PESSOAL_MIN, 0.0)\n",
+        ["python3", "relogio_ponto.py"],
+    ),
+    (
+        "o caminho de reserva volta a descontar a constante (17/12)",
+        "relogio_ponto.py",
+        "            hd = max(hd - _folga_dia * _dias, 0)\n",
+        "            hd = max(hd - _pc.PAUSA_PESSOAL_MIN * _dias, 0)\n",
+        ["python3", "relogio_ponto.py"],
+    ),
+    (
+        "a folga configurada volta a virar zero quando a planilha nao responde (17/12)",
+        "placar_core.py",
+        "        return _v if _v >= 0 else float(PAUSA_PESSOAL_MIN)\n",
+        "        return _v\n",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        # A CADEIA INTEIRA: o resumo leva a folga ate a tela. Sem ela a tela
+        # cai no aviso sem numero — e nunca mais mostra o vermelho a quem
+        # estourou de verdade.
+        "o resumo do mes volta a nao levar a folga do dia para a tela (17/12)",
+        "meu_desempenho.py",
+        '        "folga_dia": _pc.situacao_da_folga(\n',
+        '        "folga_dia": None and _pc.situacao_da_folga(\n',
+        ["python3", "checar_tela.py"],
+    ),
+    (
+        "o painel da meta volta a escrever '1h' fixo no lugar da folga do mes (17/12)",
+        "explicacao_metas.py",
+        "        pausa = _folga_escrita(_pc.folga_ocio_dia() if folga_min is None\n"
+        "                               else folga_min)\n",
+        "        pausa = _folga_escrita(60)\n",
+        ["python3", "explicacao_metas.py"],
     ),
 ]
 

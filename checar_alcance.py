@@ -784,6 +784,10 @@ def main():
         # conferencia e recusada enquanto a primeira roda.
         "excluir_anuncios_ml.py:_CONFERINDO": "conferencia das contas do ML, uma por processo, com a vez de quem pediu",
         "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",
+        # A folga de ociosidade do dia (17/12) e a CONFIGURACAO DO MES: o mesmo
+        # numero para a equipe inteira. Guardar uma copia por pessoa daria N
+        # leituras da mesma linha da planilha e nenhuma resposta diferente.
+        "placar_core.py:_folga_cache": "folga de ociosidade configurada no mes, igual para todos",
         # As abas prontas do Excel (06/12): o arquivo e o mesmo para todos, e
         # guardar uma copia por pessoa multiplicaria a memoria sem mudar o dado.
         "pre_carga.py:_ESTADO": "copia das abas do Excel vinda do servico da TV, igual para todos",

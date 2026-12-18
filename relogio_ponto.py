@@ -1244,6 +1244,10 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
         via_rhid = {}
 
     intervalos_por_user = intervalos_por_user or {}
+    # A FOLGA DO DIA vem da configuracao do mes e se le UMA VEZ. Dentro do laco
+    # (dia x pessoa) seria uma ida a planilha no meio da conta — e e a mesma
+    # resposta para o mes inteiro.
+    _folga_dia = _pc.folga_ocio_dia(ano, mes)
     resultado = {}
     for u in MEMBROS:
         hd = (via_rhid.get(u, {}).get("minutos_trabalhados", 0.0)
@@ -1302,8 +1306,8 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
                 _bruto_dia = sum((f - i).total_seconds() / 60 for i, f in _jans)
                 # A hora pessoal do dia sai dos DOIS lados: do tempo ocioso e do
                 # tempo cobrado. Das 8h no relogio, 7h sao de atividade.
-                ocio += max(_o - _pc.PAUSA_PESSOAL_MIN, 0.0)
-                hd_reais += max(_bruto_dia - _pc.PAUSA_PESSOAL_MIN, 0.0)
+                ocio += max(_o - _folga_dia, 0.0)
+                hd_reais += max(_bruto_dia - _folga_dia, 0.0)
                 # Hora abonada na RHiD sai daqui tambem, e SO daqui.
                 #
                 # Quem abona uma hora esta dizendo que a pessoa nao devia essa
@@ -1328,7 +1332,7 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
             # descontando a hora pessoal de cada dia trabalhado.
             _dias = (via_rhid.get(u, {}).get("dias_trabalhados")
                      or resumo[u]["dias_trabalhados"] or 0)
-            hd = max(hd - _pc.PAUSA_PESSOAL_MIN * _dias, 0)
+            hd = max(hd - _folga_dia * _dias, 0)
             # A hora abonada sai daqui tambem. Este e o caminho de reserva, e
             # ele existe para o mes que nao tem linha do tempo do Trello — se o
             # abono so valesse no caminho principal, a mesma hora seria perdoada
@@ -2600,6 +2604,10 @@ if __name__ == "__main__":
 
         globals()["calcular_resumo_mes"] = _resumo_ab
 
+        # A FOLGA DO DIA e configuravel: aqui ela fica presa no padrao, para o
+        # numero do teste nao depender da planilha de ninguem.
+        _pc._folga_cache[(2026, 10)] = (float("inf"), float(_pc.PAUSA_PESSOAL_MIN))
+
         # ── O CAMINHO DE RESERVA: sem linha do tempo, subtracao de totais ──
         #
         # 600 min no relogio, 1 dia, 120 min de abono, 200 min em cartao.
@@ -2608,7 +2616,7 @@ if __name__ == "__main__":
             _u_ab: {"minutos_trabalhados": 600.0, "dias_trabalhados": 1,
                     "janelas": [], "abono_min": {"2026-10-01": 120.0}}}, {})
         _r_ab = get_ociosidade_mes(2026, 10, {_u_ab: 200})[_u_ab]
-        _esperado_ab = 600.0 - _pc.PAUSA_PESSOAL_MIN - 120.0
+        _esperado_ab = 600.0 - _pc.folga_ocio_dia(2026, 10) - 120.0
         ok("sem linha do tempo, o abono sai do DENOMINADOR",
            abs(_r_ab["horas_disp_min"] - _esperado_ab) < 0.01)
         ok("e a ociosidade e o que sobra depois dos cartoes",
@@ -2630,7 +2638,22 @@ if __name__ == "__main__":
         # erro no lugar do numero de alguem.
         ok("e sem expediente o percentual e zero, e nao explode",
            _r2_ab["pct_ocioso"] == 0)
+
+        # ── A FOLGA DO DIA SAI DA CONFIGURACAO, E NAO DA CONSTANTE ────────
+        #
+        # Quem ler `PAUSA_PESSOAL_MIN` direto aqui dentro passa a discordar da
+        # tela no primeiro mes em que o gestor mudar o numero. Com 90 no lugar
+        # de 60, o denominador tem de cair 90.
+        globals()["_pontualidade_rhid"] = lambda a, m: ({
+            _u_ab: {"minutos_trabalhados": 600.0, "dias_trabalhados": 1,
+                    "janelas": [], "abono_min": {}}}, {})
+        _pc._folga_cache[(2026, 10)] = (float("inf"), 90.0)
+        _r3_ab = get_ociosidade_mes(2026, 10, {_u_ab: 0})[_u_ab]
+        ok("a folga do dia vem da configuracao do mes, nao da constante",
+           abs(_r3_ab["horas_disp_min"] - (600.0 - 90.0)) < 0.01)
+        _pc._folga_cache[(2026, 10)] = (float("inf"), float(_pc.PAUSA_PESSOAL_MIN))
     finally:
+        _pc._folga_cache.pop((2026, 10), None)
         (globals()["calcular_resumo_mes"],
          globals()["_pontualidade_rhid"]) = _g_ab[0], _g_ab[1]
         MEMBROS.clear()
@@ -2661,12 +2684,32 @@ if __name__ == "__main__":
         for x in MEMBROS}
     _pc.abonos_do_dia = lambda *a, **k: []
     try:
-        _bur_oc = get_ociosidade_mes(2026, 10, {}, {_u_oc: _at_oc})[_u_oc]["buracos"]
+        _pc._folga_cache[(2026, 10)] = (float("inf"), 60.0)
+        _res_oc = get_ociosidade_mes(2026, 10, {}, {_u_oc: _at_oc})[_u_oc]
+        _bur_oc = _res_oc["buracos"]
+        # A MESMA CHAMADA COM OUTRA FOLGA: e o que prova que a linha do tempo
+        # tambem le a configuracao, e nao a constante.
+        _pc._folga_cache[(2026, 10)] = (float("inf"), 0.0)
+        _res_oc0 = get_ociosidade_mes(2026, 10, {}, {_u_oc: _at_oc})[_u_oc]
     finally:
+        _pc._folga_cache.pop((2026, 10), None)
         (globals()["_pontualidade_rhid"], globals()["calcular_resumo_mes"],
          _pc.abonos_do_dia) = _g_oc
     ok(f"ociosidade: todos os trechos saem, sem teto ({len(_bur_oc)} de {_esperado_oc})",
        _esperado_oc > 60 and len(_bur_oc) == _esperado_oc)
+    # O TOTAL DO DIA, CRU, e a soma dos trechos que a propria conta devolveu —
+    # nao um numero escrito a mao (Forma 7).
+    _cru_oc = sum(b["minutos"] for b in _bur_oc)
+    ok("a folga do dia desconta do COBRADO: cru menos a folga",
+       abs(_res_oc["ociosidade_min"] - max(_cru_oc - 60.0, 0.0)) < 0.01
+       and _cru_oc > 60.0)
+    ok("e com folga 0 o cobrado e o cru inteiro (a linha do tempo le a config)",
+       abs(_res_oc0["ociosidade_min"] - _cru_oc) < 0.01)
+    # `ociosidade_de_hoje` recebe ESTES buracos, os de verdade: o dia pedido
+    # soma, qualquer outro dia nao.
+    ok("ociosidade_de_hoje soma o dia pedido a partir dos trechos reais",
+       abs(_pc.ociosidade_de_hoje(_bur_oc, _d_oc) - _cru_oc) < 0.01
+       and _pc.ociosidade_de_hoje(_bur_oc, date(2026, 10, 7)) == 0.0)
 
     # O DIA DE HOJE CONTA SO O QUE JA ACONTECEU (dono, 06/11). As 15:01 a
     # ociosidade mostrava 14:59 -> 18:00: tres horas que nao tinham passado.
