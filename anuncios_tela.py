@@ -682,10 +682,10 @@ def acao_prevista(l):
     """O que a Desativação vai fazer NESTA linha — escrito antes de confirmar.
     Pura. O Full só se sabe ao conferir no ML: aqui ele fica dito como regra."""
     var = str(l.get("variacao") or "")
-    if str(l.get("conta") or "").startswith("shp"):
-        return _pa.SHOPEE_VARIACAO if var else "Pausar"
     if var:
         return f"Zerar a variação {var} (guarda o estoque para reativar)"
+    if str(l.get("conta") or "").startswith("shp"):
+        return "Pausar · se for Shopee Full: não mexido"
     return ("Pausar · se for Full: não mexido — tirar Flex ainda não disponível"
             if not _pa.FLEX_DISPONIVEL else "Pausar · se for Full: tirar o Flex")
 
@@ -1131,7 +1131,8 @@ if __name__ == "__main__":
     ok("ação prevista: variação zera guardando estoque; Full não é pausado; Shopee com variação não mexe",
        "Zerar a variação 101" in acao_prevista(_v)
        and "Full: tirar o Flex" in acao_prevista(dict(_v, variacao=""))
-       and acao_prevista(dict(_v, conta="shp1")) == _pa.SHOPEE_VARIACAO
+       and "Zerar a variação 101" in acao_prevista(dict(_v, conta="shp1"))
+       and "Shopee Full" in acao_prevista(dict(_v, conta="shp1", variacao=""))
        and _id_linha(_v) != _id_linha(dict(_v, variacao="102")))
 
     # O modelo da tela, de ida e volta (cadeia: modelo_xlsx → ler_arquivo).
