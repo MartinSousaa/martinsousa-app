@@ -24,6 +24,21 @@ seguinte (`placar_core.GRACA_ENTRE_MIN`) — e uma vez só por episódio. As dua
 demandas avisam uma vez por par de cartões por dia. Sem isso o celular da
 equipe tocaria a cada 5 minutos.
 
+A FOLGA DO DIA (dono, 17/12)
+----------------------------
+Mesmo uma vez por episódio era demais: a equipe para 5 minutos para jogar o
+lixo fora, atender a portaria ou ir ao banheiro, e o celular tocava dizendo que
+havia ociosidade "sendo contabilizada". Numa jornada de 9h há 1h de almoço MAIS
+1h por dia de parada permitida (`placar_core.folga_ocio_dia`, configurável no
+mês) — e é só depois que a ociosidade SOMADA DO DIA passa dessa folga que o
+aviso sai. Antes disso não há nada a avisar: aquele tempo não derruba meta
+nenhuma.
+
+O total do dia vem de `placar_core.ociosidade_do_dia`, a mesma conta de sempre,
+sobre as janelas de ponto que esta rotina já monta. Quando ele não puder ser
+medido (board ou relógio sem resposta), NÃO se avisa — e o log diz por quê:
+voltar a avisar sem saber é exatamente o alarme falso que esta folga calou.
+
 Escreve no board real, então tem as travas do fechar_expediente: só produção
 e `--simular` para ver sem aplicar.
 """
@@ -41,15 +56,22 @@ def espera_min():
 
 
 # ── A decisão (pura) ─────────────────────────────────────────────────────────
-def decidir(agora, rodando, no_exp, estado, espera=5):
+def decidir(agora, rodando, no_exp, estado, espera=5, ocio_hoje=None, folga=None):
     """O que avisar agora. Pura.
 
-    rodando  {username: [(nome, coluna, id)]} dos cartões EM ANDAMENTO.
-    no_exp   {username: bool} — dentro do expediente batido agora.
-    estado   {username: {"ocioso_desde", "avisou_ocio", "duas"}} da rodada passada.
+    rodando    {username: [(nome, coluna, id)]} dos cartões EM ANDAMENTO.
+    no_exp     {username: bool} — dentro do expediente batido agora.
+    estado     {username: {"ocioso_desde", "avisou_ocio", "duas"}} da rodada passada.
+    ocio_hoje  {username: minutos ociosos já somados HOJE}. Sem a pessoa na
+               chave, a ociosidade dela não foi medida nesta rodada e NÃO se
+               avisa — ver a docstring do módulo.
+    folga      minutos de folga do dia (`placar_core.folga_ocio_dia`).
 
     Devolve ([{"tipo", "usuario", "card_id"|None, "texto"}], estado_novo).
     """
+    import placar_core as _pc_d
+    ocio_hoje = {} if ocio_hoje is None else ocio_hoje
+    folga = _pc_d.PAUSA_PESSOAL_MIN if folga is None else folga
     import meu_desempenho as _md
     acoes, novo = [], {}
     dia = agora.strftime("%Y-%m-%d")
@@ -72,12 +94,23 @@ def decidir(agora, rodando, no_exp, estado, espera=5):
             if not desde:
                 e["ocioso_desde"] = agora.isoformat()
             elif (not e.get("avisou_ocio")
-                  and agora - datetime.fromisoformat(desde) >= timedelta(minutes=espera)):
+                  and agora - datetime.fromisoformat(desde) >= timedelta(minutes=espera)
+                  # A FOLGA DO DIA: enquanto ela cobrir, não há o que avisar.
+                  # Quem não foi medido não entra na chave e não recebe aviso.
+                  and u in ocio_hoje
+                  and _pc_d.situacao_da_folga(ocio_hoje.get(u), folga)[2]):
                 _min = int((agora - datetime.fromisoformat(desde)).total_seconds() // 60)
+                # O TOTAL DO DIA NÃO VAI NO TEXTO de propósito: quem manda nele
+                # é a tela (`meu_desempenho`), que lê a apuração do mês. Dois
+                # lugares publicando o mesmo número passam a discordar — aqui
+                # vai o que esta rotina mede sozinha, os minutos do episódio.
+                _fg = int(round(float(folga)))
                 acoes.append({
                     "tipo": "ocio", "usuario": u, "card_id": None,
                     "texto": (f"⚠️ @{u} Ociosidade detectada e sendo contabilizada!!! "
-                              f"Nenhum cartão seu está EM ANDAMENTO há {_min} min.")})
+                              f"A folga de {_fg // 60}h{_fg % 60:02d} do dia já "
+                              f"acabou e nenhum cartão seu está EM ANDAMENTO há "
+                              f"{_min} min.")})
                 e["avisou_ocio"] = True
         else:
             # Voltou a trabalhar, ou saiu do expediente: o episódio acabou.
@@ -145,7 +178,18 @@ def main(simular=False, agora=None, log=print):
         log("Alertas: o board não respondeu.")
         return 0
     mapa = _bat.mapa() or {}
-    rodando, no_exp = {}, {}
+    # OS TRECHOS COM CARTÃO RODANDO, uma vez para o board inteiro: é o que a
+    # conta da ociosidade precisa além das janelas de ponto. Sem eles não se
+    # mede o dia, e sem o dia não se avisa (ver a docstring do módulo).
+    ativos, _erro_at = {}, ""
+    try:
+        ativos = _pc.intervalos_por_membro(
+            cards, _pc._buscar_acoes_board(_pc._desde_curto(3)),
+            membros_map, listas=listas)
+    except Exception as e:
+        _erro_at = f"{type(e).__name__}: {str(e)[:100]}"
+    folga = _pc.folga_ocio_dia(agora.year, agora.month)
+    rodando, no_exp, ocio_hoje = {}, {}, {}
     for u in _pc.MEMBROS_ATIVOS:
         rodando[u] = _md.cartoes_rodando(u, listas, cards, membros_map, com_id=True)
         try:
@@ -155,7 +199,18 @@ def main(simular=False, agora=None, log=print):
         except Exception:
             jan = []
         no_exp[u] = _md.no_expediente(jan, agora)
-    acoes, estado = decidir(agora, rodando, no_exp, _ler_estado(), espera_min())
+        # A MESMA CONTA DE SEMPRE (`placar_core.ociosidade_do_dia`), sobre o
+        # dia de hoje: as folgas de 10 e de 5 minutos já saem aqui dentro.
+        if jan and not _erro_at:
+            try:
+                ocio_hoje[u] = _pc.ociosidade_do_dia(jan, ativos.get(u) or [])[0]
+            except Exception as e:
+                _erro_at = _erro_at or f"{type(e).__name__}: {str(e)[:100]}"
+    if _erro_at:
+        log(f"Alertas: a ociosidade do dia não pôde ser medida ({_erro_at}) — "
+            "nenhum aviso de ociosidade nesta rodada.")
+    acoes, estado = decidir(agora, rodando, no_exp, _ler_estado(), espera_min(),
+                            ocio_hoje=ocio_hoje, folga=folga)
     fixo = cartao_de_alertas(cards)
     feitos = 0
     for a in acoes:
@@ -195,20 +250,49 @@ if __name__ == "__main__":
     ok("duas demandas: Desativar não conta",
        decidir(_t(10, 0), {"bia": [A, D]}, {"bia": True}, {})[0] == [])
 
-    _a, _e = decidir(_t(10, 0), {"bia": []}, {"bia": True}, {})
+    # A FOLGA DO DIA JA ESTOURADA: so assim o aviso volta a existir. Sem ela
+    # estes casos todos sairiam em silencio — que e o comportamento novo.
+    _EST = {"bia": 75.0}     # 75 min hoje, folga de 60: estourou
+    _DENTRO = {"bia": 25.0}  # 25 min hoje: ainda cabe
+    _a, _e = decidir(_t(10, 0), {"bia": []}, {"bia": True}, {}, 5, _EST, 60)
     ok("ociosidade: a primeira rodada sem cartão só marca o início", _a == [] and _e["bia"]["ocioso_desde"])
-    _a, _e = decidir(_t(10, 3), {"bia": []}, {"bia": True}, _e)
+    _a, _e = decidir(_t(10, 3), {"bia": []}, {"bia": True}, _e, 5, _EST, 60)
     ok("ociosidade: antes da folga de 5 min não avisa", _a == [])
-    _a, _e = decidir(_t(10, 6), {"bia": []}, {"bia": True}, _e)
+    _a, _e = decidir(_t(10, 6), {"bia": []}, {"bia": True}, _e, 5, _EST, 60)
     ok("ociosidade: passou a folga, avisa uma vez com a frase do dono",
        len(_a) == 1 and "Ociosidade detectada e sendo contabilizada!!!" in _a[0]["texto"]
        and _a[0]["card_id"] is None)
-    _a, _e = decidir(_t(10, 20), {"bia": []}, {"bia": True}, _e)
+    ok("e o aviso diz que a folga do dia acabou, com a folga configurada",
+       "folga de 1h00 do dia já acabou" in _a[0]["texto"])
+    _a, _e = decidir(_t(10, 20), {"bia": []}, {"bia": True}, _e, 5, _EST, 60)
     ok("ociosidade: o mesmo episódio não avisa de novo", _a == [])
-    _a, _e = decidir(_t(10, 25), {"bia": [A]}, {"bia": True}, _e)
+    _a, _e = decidir(_t(10, 25), {"bia": [A]}, {"bia": True}, _e, 5, _EST, 60)
     ok("ociosidade: voltou a trabalhar, o episódio fecha", "ocioso_desde" not in _e["bia"])
     ok("ociosidade: fora do expediente (almoço, depois da saída) não avisa",
-       decidir(_t(12, 30), {"bia": []}, {"bia": False}, {"bia": {"ocioso_desde": _t(12, 0).isoformat()}})[0] == [])
+       decidir(_t(12, 30), {"bia": []}, {"bia": False},
+               {"bia": {"ocioso_desde": _t(12, 0).isoformat()}}, 5, _EST, 60)[0] == [])
+
+    # ── A FOLGA DO DIA (dono, 17/12) ─────────────────────────────────────────
+    #
+    # O defeito que ela cala: 5 minutos parado faziam o celular tocar. Estes
+    # tres casos sao o aviso NAO saindo — e so o terceiro e silencio ruim.
+    _e_d = {"bia": {"ocioso_desde": _t(10, 0).isoformat()}}
+    ok("a folga do dia segura o aviso: 25 min de 60 usados, nada toca",
+       decidir(_t(10, 30), {"bia": []}, {"bia": True}, dict(_e_d), 5, _DENTRO, 60)[0] == [])
+    ok("e no minuto em que ela estoura, o aviso sai",
+       len(decidir(_t(10, 30), {"bia": []}, {"bia": True}, dict(_e_d), 5,
+                   {"bia": 60.5}, 60)[0]) == 1)
+    ok("exatamente na folga ainda não avisa (60 de 60)",
+       decidir(_t(10, 30), {"bia": []}, {"bia": True}, dict(_e_d), 5,
+               {"bia": 60.0}, 60)[0] == [])
+    ok("sem medição do dia (board ou relógio mudo) NÃO se avisa",
+       decidir(_t(10, 30), {"bia": []}, {"bia": True}, dict(_e_d), 5, {}, 60)[0] == [])
+    ok("a folga configurada manda: com 30 min de folga, 40 no dia já avisa",
+       len(decidir(_t(10, 30), {"bia": []}, {"bia": True}, dict(_e_d), 5,
+                   {"bia": 40.0}, 30)[0]) == 1)
+    ok("quem decide 'estourou' é placar_core.situacao_da_folga, e não esta rotina",
+       _pc_t.situacao_da_folga(75.0, 60.0)[2] is True
+       and _pc_t.situacao_da_folga(25.0, 60.0) == (25.0, 35.0, False))
     ok("cartão fixo: acha pelo nome com ALERTAS",
        cartao_de_alertas([{"id": "x", "name": "Caneca"}, {"id": "z", "name": "⚠️ Alertas da equipe"}]) == "z")
     ok("a folga é a mesma da conta da ociosidade", espera_min() == _pc_t.GRACA_ENTRE_MIN)

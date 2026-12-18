@@ -784,16 +784,10 @@ def main():
         # conferencia e recusada enquanto a primeira roda.
         "excluir_anuncios_ml.py:_CONFERINDO": "conferencia das contas do ML, uma por processo, com a vez de quem pediu",
         "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",
-        # SCRIPT DE CONFERÊNCIA, E NÃO TELA (17/12). Este arquivo roda sozinho,
-        # pela linha de comando (`sys.path.insert` + `os.environ.setdefault` no
-        # topo): não existe processo do Streamlit compartilhado, nem segunda
-        # pessoa. A pergunta do verificador — "dois colaboradores ao mesmo
-        # tempo trocam isto entre si?" — não se aplica: só há um, e ele é o
-        # próprio script. Reprovava desde o commit `ff1072b`, que subiu pelo
-        # Processo # (só a conferência rápida), e travava o @ de quem viesse
-        # depois.
-        "fechar_expediente_conferencia.py:AGENDA": "roteiro do script de conferência, que roda sozinho na linha de comando",
-        "fechar_expediente_conferencia.py:POSTS": "saída do script de conferência, que roda sozinho na linha de comando",
+        # A folga de ociosidade do dia (17/12) e a CONFIGURACAO DO MES: o mesmo
+        # numero para a equipe inteira. Guardar uma copia por pessoa daria N
+        # leituras da mesma linha da planilha e nenhuma resposta diferente.
+        "placar_core.py:_folga_cache": "folga de ociosidade configurada no mes, igual para todos",
         # As abas prontas do Excel (06/12): o arquivo e o mesmo para todos, e
         # guardar uma copia por pessoa multiplicaria a memoria sem mudar o dado.
         "pre_carga.py:_ESTADO": "copia das abas do Excel vinda do servico da TV, igual para todos",
@@ -849,6 +843,12 @@ def main():
         "metas_config.py:DEFAULTS": "padroes das metas",
         "metas_config.py:LABELS": "rotulos dos campos de meta",
         "cor_pedido.py:CORES": "registro de cores, montado no import",
+        # SCRIPT DE CONFERÊNCIA, E NÃO TELA (17/12). Este arquivo roda sozinho,
+        # pela linha de comando (`sys.path.insert` + `os.environ.setdefault` no
+        # topo): não existe processo do Streamlit compartilhado, nem segunda
+        # pessoa. A pergunta do verificador — "dois colaboradores ao mesmo
+        # tempo trocam isto entre si?" — não se aplica: só há um, e ele é o
+        # próprio script.
         "fechar_expediente_conferencia.py:POSTS": "registro de conferencias",
         "fechar_expediente_conferencia.py:AGENDA": "registro de conferencias: quando a rotina chamou os anuncios programados (17/12)",
         "placar.py:TV_STATUS": "estado da TV, que e uma tela so para todos",

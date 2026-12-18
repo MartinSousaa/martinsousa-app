@@ -102,18 +102,25 @@ def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos,
         teto_pc = float(_expl.OCIO_META_NORMAL)
         disp_fim = disp + restam * jornada
         cabe = teto_pc / 100.0 * disp_fim - parado
+        # A FOLGA DO DIA, DITA EM VOZ ALTA (dono, 17/12): a equipe lia
+        # "3h20 parado" sem saber que a primeira hora de cada dia já tinha
+        # saído da conta — e achava que cada ida ao banheiro contava.
+        _folga_d = _pc.folga_ocio_dia(cfg=cfg)
+        _fr_folga = (f" Nesta conta a folga de <b>{_hm(_folga_d)}</b> de cada "
+                     "dia já está descontada." if _folga_d > 0 else "")
         if cabe > 0:
             saida["OCIOSIDADE"] = (
-                f"Você já ficou <b>{_hm(parado)}</b> sem cartão rodando. Até o "
-                f"fim do mês ainda cabem no máximo <b>{_hm(cabe)}</b> parado — "
-                f"passou disso, o mês fecha acima dos {teto_pc:.0f}%."
+                f"Você já ficou <b>{_hm(parado)}</b> sem cartão rodando." + _fr_folga
+                + f" Até o fim do mês ainda cabem no máximo <b>{_hm(cabe)}</b> "
+                f"parado — passou disso, o mês fecha acima dos {teto_pc:.0f}%."
                 + (f" São cerca de <b>{_hm(cabe / restam)}</b> por dia útil "
                    f"nos <b>{restam}</b> dias úteis que faltam ({SEM_HOJE})."
                    if restam else ""))
         else:
             _pc_fim = parado / disp_fim * 100 if disp_fim else 0.0
             saida["OCIOSIDADE"] = (
-                f"Você já ficou <b>{_hm(parado)}</b> sem cartão rodando. Mesmo "
+                f"Você já ficou <b>{_hm(parado)}</b> sem cartão rodando."
+                + _fr_folga + " Mesmo "
                 "sem parar nenhum minuto daqui até o fim do mês, o mês fecha "
                 f"em <b>{_pc_fim:.0f}%</b> — acima do teto de "
                 f"{teto_pc:.0f}%. Este critério não volta neste mês.")
@@ -234,6 +241,18 @@ def resumo_da_pessoa(u, dados, bonus, pont, hoje, ocio=None, ocorr_nj=None):
         # O QUE FAZER PARA VOLTAR À META, em unidade de ação (dono, 11/12).
         "acoes": acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, dec,
                                       ocorr_nj),
+        # A FOLGA DE OCIOSIDADE DO DIA (dono, 17/12): «numa jornada de 9h há 1h
+        # de almoço mais 1h por dia de parada permitida; o alerta só aparece
+        # quando a ociosidade SOMADA do dia passa de 1h».
+        #
+        # Os três números saem da MESMA conta que a meta usa: os trechos
+        # ociosos que `relogio_ponto.get_ociosidade_mes` já mediu
+        # (`ocio[u]["buracos"]`), somados só no dia de hoje. Nada é medido de
+        # novo aqui, e nada é recalculado na tela.
+        "folga_dia": _pc.situacao_da_folga(
+            _pc.ociosidade_de_hoje((ocio or {}).get(u, {}).get("buracos"),
+                                   hoje.date() if hasattr(hoje, "date") else hoje),
+            _pc.folga_ocio_dia(cfg=(r.get("cfg") or {}))),
         "sit": dict(sit),
         # A PORTA DA META DO TIME, de `_elegibilidade` (analise_metas:1005):
         # pts, meta e o piso de cada nível, para a tela dizer quanto falta
@@ -365,8 +384,46 @@ def _n(v):
     return f"{v:,.0f}".replace(",", ".")
 
 
-def _alertas_do_instante(u):
-    """Os dois avisos do agora: ociosidade correndo e duas demandas."""
+def aviso_de_ociosidade(folga):
+    """(nivel, texto) do aviso de ociosidade do instante. Pura.
+
+    A FOLGA DO DIA (dono, 17/12): «eles param 5 minutos para jogar o lixo fora
+    e o sistema grita». Numa jornada de 9h há 1h de almoço MAIS 1h por dia de
+    parada permitida; enquanto a ociosidade SOMADA do dia couber nela, o aviso
+    é discreto e diz quanto ainda cabe. O vermelho — a frase do dono — só volta
+    quando a folga acaba.
+
+    `folga` é o `(usados, restam, estourou)` de `placar_core.situacao_da_folga`,
+    e `None` quando a apuração do mês não respondeu: aí o aviso sai sem número
+    e NUNCA em vermelho. Dizer "está sendo contabilizada" sem saber se a folga
+    acabou é exatamente o alarme falso que esta folga existe para calar.
+    """
+    if folga is None:
+        return "info", (
+            "💤 **Nenhum cartão seu está EM ANDAMENTO agora.** Enquanto a "
+            "ociosidade do dia couber na folga diária, ela não derruba a sua "
+            "meta.")
+    usados, restam, estourou = folga
+    if estourou:
+        return "error", (
+            "⚠️ **Ociosidade detectada e sendo contabilizada!!!** A folga do "
+            f"dia acabou — você já soma **{_hm(usados)}** parado hoje, e "
+            "nenhum cartão seu está EM ANDAMENTO agora.")
+    return "info", (
+        f"💤 **Folga do dia:** usados **{_hm(usados)}** · restam "
+        f"**{_hm(restam)}**. Nenhum cartão seu está EM ANDAMENTO agora — "
+        "dentro da folga isso não derruba a sua meta.")
+
+
+def _alertas_do_instante(u, folga=None):
+    """Os dois avisos do agora: ociosidade correndo e duas demandas.
+
+    `folga` e o `(usados, restam, estourou)` de `placar_core.situacao_da_folga`
+    para HOJE — vem do resumo do mes, que ja mediu os trechos ociosos. Sem ele
+    (apuracao que nao respondeu) o aviso sai sem numero, e nunca em vermelho:
+    dizer "esta sendo contabilizada" sem saber se a folga acabou e exatamente
+    o alarme falso que esta folga existe para calar.
+    """
     try:
         listas, cards, membros_map, *_ = _pc._buscar_board()
     except Exception:
@@ -392,9 +449,13 @@ def _alertas_do_instante(u):
                                   fim_contrato=_pc.horario_de(u)["fim"])
     except Exception:
         return
-    if no_expediente(jan, agora):
-        st.error("⚠️ **Ociosidade detectada e sendo contabilizada!!!** "
-                 "Nenhum cartão seu está EM ANDAMENTO agora.")
+    if not no_expediente(jan, agora):
+        return
+    _nivel, _txt = aviso_de_ociosidade(folga)
+    if _nivel == "error":
+        st.error(_txt)
+    else:
+        st.info(_txt)
 
 
 def aparece_para(usuario_logado):
@@ -1540,15 +1601,23 @@ def pagina(usuario_logado):
         agora = DATA_EXEMPLO
         res = exemplo(agora)
     else:
-        _alertas_do_instante(u)
-
+        # O AVISO DO INSTANTE FICA NO TOPO, mas o NÚMERO dele (a folga do dia)
+        # vem do resumo do mês, que é lido logo abaixo. O Streamlit desenha na
+        # ordem em que se chama, então o lugar é reservado antes e preenchido
+        # depois — em vez de uma segunda leitura do board só para o aviso.
+        _slot_alerta = st.container()
         agora = _pc.agora_br()
+        _erro_res = ""
         with st.spinner("Lendo o seu mês…"):
             try:
                 res = (resumo_do_mes(agora.year, agora.month) or {}).get(u)
             except Exception as e:
-                st.error(f"Não consegui montar o seu resumo: {str(e)[:160]}")
-                return
+                res, _erro_res = None, str(e)[:160]
+        with _slot_alerta:
+            _alertas_do_instante(u, (res or {}).get("folga_dia"))
+        if _erro_res:
+            st.error(f"Não consegui montar o seu resumo: {_erro_res}")
+            return
         if not res:
             st.warning("Ainda não há dado do mês para mostrar.")
             return
@@ -1788,6 +1857,65 @@ if __name__ == "__main__":
     ok("expediente: dentro da janela batida, sim; no almoço, não",
        no_expediente([(_a.replace(hour=9), _a.replace(hour=12))], _a)
        and not no_expediente([(_a.replace(hour=8), _a.replace(hour=9))], _a))
+
+    # ── A FOLGA DE OCIOSIDADE DO DIA (dono, 17/12) ───────────────────────────
+    #
+    # O defeito: parar 5 minutos para jogar o lixo fora fazia a tela gritar
+    # "Ociosidade detectada e sendo contabilizada!!!". A entrada vem de
+    # `placar_core.situacao_da_folga`, que é quem decide — e não esta tela.
+    _fg_dentro = _pc.situacao_da_folga(25.0, 60.0)
+    _nv_d, _tx_d = aviso_de_ociosidade(_fg_dentro)
+    ok("dentro da folga: aviso discreto, com o usado e o que resta",
+       _nv_d == "info" and "1h00" not in _tx_d
+       and "usados **0h25**" in _tx_d and "restam **0h35**" in _tx_d)
+    ok("e dentro da folga a frase do vermelho NÃO aparece",
+       "sendo contabilizada" not in _tx_d)
+    _nv_e, _tx_e = aviso_de_ociosidade(_pc.situacao_da_folga(72.0, 60.0))
+    ok("estourou a folga: volta o vermelho, com a frase do dono e o total",
+       _nv_e == "error" and "Ociosidade detectada e sendo contabilizada!!!" in _tx_e
+       and "1h12" in _tx_e)
+    _nv_n, _tx_n = aviso_de_ociosidade(None)
+    ok("sem apuração do mês: avisa sem número e NUNCA em vermelho",
+       _nv_n == "info" and "sendo contabilizada" not in _tx_n)
+
+    # O CAMINHO INTEIRO, e não só a função pura (Forma 6): `_alertas_do_instante`
+    # com o board, o relógio e o `st` dublados — é o que prova que a tela
+    # DESENHA o que a decisão devolveu, e no nível certo.
+    class _StAl:
+        def __init__(self):
+            self.saiu = []
+
+        def error(self, t, *a, **k):
+            self.saiu.append(("error", t))
+
+        def info(self, t, *a, **k):
+            self.saiu.append(("info", t))
+
+        def warning(self, t, *a, **k):
+            self.saiu.append(("warning", t))
+    import batidas as _bat_t
+    from datetime import time as _time_al
+    _g_al = (globals()["st"], _pc._buscar_board, _bat_t.mapa,
+             _bat_t.janelas_do_dia, _pc.horario_de)
+    _hoje_al = _pc.agora_br().date()
+    try:
+        _pc._buscar_board = lambda: ({}, [], {}, None, None, None)
+        _bat_t.mapa = lambda *a, **k: {"beatriz51": {_hoje_al: {}}}
+        _bat_t.janelas_do_dia = lambda *a, **k: [
+            (datetime.combine(_hoje_al, _time_al(0, 1), tzinfo=_pc.FUSO),
+             datetime.combine(_hoje_al, _time_al(23, 59), tzinfo=_pc.FUSO))]
+        _pc.horario_de = lambda *a, **k: {"inicio": "08:00", "fim": "18:00"}
+        for _fg_al, _esp_al in ((_fg_dentro, "info"),
+                                (_pc.situacao_da_folga(72.0, 60.0), "error"),
+                                (None, "info")):
+            _d_al = _StAl()
+            globals()["st"] = _d_al
+            _alertas_do_instante("beatriz51", _fg_al)
+            ok(f"a tela desenha o aviso da folga como {_esp_al} (sem cartão rodando)",
+               [n for n, _t in _d_al.saiu] == [_esp_al])
+    finally:
+        (globals()["st"], _pc._buscar_board, _bat_t.mapa,
+         _bat_t.janelas_do_dia, _pc.horario_de) = _g_al
 
     # resumo_da_pessoa pela forma REAL de `apuracao_bonus` (analise_metas):
     # crit_n é [(rotulo, True|False|None)], el traz entra_col e motivos_col.

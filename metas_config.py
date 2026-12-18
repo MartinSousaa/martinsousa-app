@@ -46,6 +46,11 @@ COLUNAS = [
     # coluna e nunca é gravada — some sem erro nenhum.
     "max_faltas_nj_normal",
     "max_faltas_nj_maxx",
+    # A FOLGA DE OCIOSIDADE POR DIA (dono, 17/12): numa jornada de 9h ha 1h de
+    # almoco MAIS 1h por dia de parada permitida — banheiro, agua, portaria. O
+    # alerta da equipe so aparece quando a ociosidade SOMADA do dia passa
+    # disto. Em minutos. Quem le e `placar_core.folga_ocio_dia`.
+    "folga_ocio_dia_min",
 ]
 
 DEFAULTS = {
@@ -81,6 +86,9 @@ DEFAULTS = {
     # 0 na MAXX (a 1ª já tira), e os dois são alteráveis na tela.
     "max_faltas_nj_normal": 1,
     "max_faltas_nj_maxx":   0,
+    # 60 min: o padrao e o mesmo numero de placar_core.PAUSA_PESSOAL_MIN, que
+    # e a rede de seguranca quando a planilha nao responde.
+    "folga_ocio_dia_min":  60,
 }
 
 # Rótulos legíveis para exibição na UI
@@ -109,6 +117,7 @@ LABELS = {
     "max_adv_maxx":        "Máx. advertências (Meta MAXX)",
     "max_faltas_nj_normal": "Máx. faltas/atrasos não justificáveis (Meta Normal)",
     "max_faltas_nj_maxx":   "Máx. faltas/atrasos não justificáveis (Meta MAXX)",
+    "folga_ocio_dia_min":  "Folga de ociosidade por dia (min)",
 }
 
 

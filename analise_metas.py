@@ -1643,7 +1643,8 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
     # tabela nao caberia, entao para ele vai uma copia so, aqui em cima.
     if eh_master:
         _expl.render(min_contrib_n=_min_contrib_n, min_contrib_x=_min_contrib_x,
-                     max_adv_n=_max_adv_n, max_adv_x=_max_adv_x)
+                     max_adv_n=_max_adv_n, max_adv_x=_max_adv_x,
+                     folga_min=_pc.folga_ocio_dia(cfg=_cfg_mes))
 
     # Monitoramento em tempo real: os dados têm cache curto (30s a 5min) para não
     # bater na API a cada clique; este botão descarta tudo e relê na hora.
@@ -1736,7 +1737,8 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
             _expl.render(chave_salario=_chave_sal,
                          min_contrib_n=_min_contrib_n,
                          min_contrib_x=_min_contrib_x,
-                         max_adv_n=_max_adv_n, max_adv_x=_max_adv_x)
+                         max_adv_n=_max_adv_n, max_adv_x=_max_adv_x,
+                         folga_min=_pc.folga_ocio_dia(cfg=_cfg_mes))
 
         o = _ocio.get(username, {"disp": 0.0, "cards": 0.0})
         p = _pont.get(username, {"tol": 0, "tol_ent": 0, "tol_alm": 0,
@@ -1808,7 +1810,8 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
                         f"cartão EM ANDAMENTO no seu nome. Já vêm descontados "
                         f"{_pc.GRACA_INICIO_MIN} min no começo do dia, "
                         f"{_pc.GRACA_ENTRE_MIN} min a cada troca de cartão e "
-                        f"{_pc.PAUSA_PESSOAL_MIN} min de pausa por dia."
+                        f"{_pc.folga_ocio_dia(cfg=_cfg_mes):.0f} min de folga "
+                        f"por dia."
                     )
                     import pandas as _pd_b
                     st.dataframe(
@@ -3408,7 +3411,10 @@ def _ponto_por_membro(dados, users):
             "buracos_mb": _bur_mb}
 
 
-LIMITE_OCIOSIDADE_PCT = 10.0   # teto de ocio do expediente, em %
+# O TETO DE OCIOSIDADE TEM UMA RESPOSTA SO (Forma 5). Este numero era 10.0
+# escrito aqui e 10 escrito em `explicacao_metas.OCIO_META_NORMAL`: duas vozes
+# para a mesma regra, esperando para discordar no dia em que uma mudasse.
+LIMITE_OCIOSIDADE_PCT = float(OCIO_META_NORMAL)   # teto de ocio do expediente, em %
 
 
 def _barra_ociosidade(ponto, username, rotulo="", limite=LIMITE_OCIOSIDADE_PCT):
@@ -4317,6 +4323,9 @@ def _chart_linha_do_tempo(dados, username, ponto=None):
            f'<b>{_fmt_hm(min_analise)}</b> em {n_analise} trecho(s) · '
            f'fora da média</span>' if n_analise else "")
         + '</div>')
+    # A folga do dia vem da configuracao do mes que este grafico desenha, e nao
+    # da constante: `folga_ocio_dia` e quem responde (placar_core).
+    _folga_lt = _pc.folga_ocio_dia(cfg=((dados[-1].get("cfg") or {}) if dados else {}))
     leg = (f'<div style="font-size:9px;color:var(--ms-texto-sec);margin-top:3px;">'
            f'cor do bloco = estado do cartão no dia · '
            f'<span style="color:{COR_ANDAMENTO};font-weight:700;">■</span> '
@@ -4331,7 +4340,7 @@ def _chart_linha_do_tempo(dados, username, ponto=None):
            + (f'<br><span style="color:{COR_OCIO};font-weight:700;">▨</span> '
               f'ociosidade: expediente batido sem cartão EM ANDAMENTO, já sem a '
               f'folga de {_pc.GRACA_INICIO_MIN} min no início e {_pc.GRACA_ENTRE_MIN} '
-              f'min entre cartões · a pausa pessoal de {_pc.PAUSA_PESSOAL_MIN} min '
+              f'min entre cartões · a folga de {_folga_lt:.0f} min '
               f'do dia e o abono da RHiD saem do total, e não de um trecho'
               if n_ocio else "")
            + f'<br>as três linhas embaixo contam CARTÕES, nas mesmas cores, e '
@@ -7231,6 +7240,19 @@ def _secao_configuracao(dados=None, carregar_periodo=None):
             mc.LABELS["min_contrib_maxx"], min_value=0, max_value=200,
             value=int(cfg_atual.get("min_contrib_maxx", 100) or 0), step=5,
             key=f"cfg_min_contrib_maxx_{ano_cfg}_{mes_cfg_num}")
+
+        st.markdown("##### 💤 Ociosidade")
+        st.caption(
+            "**A folga do dia.** Numa jornada de 9h há 1h de almoço **mais** "
+            "uma parada permitida por dia — banheiro, água, portaria, conversa "
+            "rápida. Enquanto a ociosidade somada do dia couber nela, a tela da "
+            "equipe não acusa nada e o aviso no Trello não sai. Ela também já "
+            "sai da ociosidade cobrada no mês, de cada dia trabalhado."
+        )
+        nova_cfg["folga_ocio_dia_min"] = st.number_input(
+            mc.LABELS["folga_ocio_dia_min"], min_value=0, max_value=480,
+            value=int(cfg_atual.get("folga_ocio_dia_min", 60) or 0), step=5,
+            key=f"cfg_folga_ocio_dia_min_{ano_cfg}_{mes_cfg_num}")
 
         st.markdown("##### 🔧 Outros Critérios")
         c1, c2, c3 = st.columns(3)

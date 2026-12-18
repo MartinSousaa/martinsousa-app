@@ -131,3 +131,21 @@ que voltem ao padrão a cada visita, outros não, e isso é escolha do dono,
 tela por tela. Mexer nos 11 do `estoque_tela.py` agora também colide com a
 frente de Estoque, que subiu duas branches em 15/12. Fica mapeado para o
 dono decidir quais devem sobreviver à recarga.
+
+
+### O teto mensal de ociosidade continua em %, e não em minutos (17/12)
+ONDE: explicacao_metas.py:56 (`OCIO_META_NORMAL = 10`), analise_metas.py:3382
+(`LIMITE_OCIOSIDADE_PCT`, agora lendo de lá) · a folga do dia em
+placar_core.py:1955 e `folga_ocio_dia`
+POR QUE AINDA NÃO: a demanda pedia trocar o teto de 10% por "60 min × dias
+cobrados no mês". Abrindo o código, a folga de 1h por dia JÁ EXISTE e JÁ é
+descontada, dia a dia, dos dois lados da conta (`relogio_ponto.py:1309-1310`,
+desde que a pausa pessoal nasceu) — é exatamente a regra que o dono ditou. Os
+dois caminhos possíveis MUDAM quem passa na meta: aplicar o teto em minutos
+POR CIMA do desconto dá 60 min de folga + 60 min de teto = 2h por dia (afrouxa);
+tirar o desconto e deixar só o teto de 60 min × dias aperta de ~102 para 60 min
+por dia. E a MAXX, que hoje tem 5%, não tem equivalente em minutos na demanda.
+Mexer em número que decide bônus sem o dono saber é o que esta regra existe
+para impedir, então a folga ficou configurável e visível (tela, Trello, textos)
+e o TETO ficou como estava. Sai daqui quando o dono disser qual dos dois ele
+quer — e com quanto na MAXX.
