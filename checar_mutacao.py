@@ -5339,9 +5339,19 @@ MUTACOES = [
     (
         'a seta sem registro volta a abrir expander vazio (10/12)',
         "meu_desempenho.py",
-        [('    if seta and not seta_vazia:\n', '    if seta:\n')],
+        # A LINHA GANHOU UM RAMO ACIMA (11/12): quando o cartão recebe a lista
+        # de ocorrências, a seta abre o registro de verdade. A âncora
+        # acompanha — entrada com âncora velha não reprova, ela para de medir.
+        [('    elif seta and not seta_vazia:\n', '    elif seta:\n')],
         None,
         ["python3", "meu_desempenho.py"],
+    ),
+    (
+        "o duplo da tela deixa de cobrir a explicacao oficial das metas (17/12)",
+        "checar_tela.py",
+        "        _expl_md.st = f\n",
+        "",
+        ["python3", "checar_tela.py"],
     ),
     (
         "a Analise de Metas volta a escrever a URL so na troca de sub-aba (15/12)",
@@ -5488,8 +5498,8 @@ MUTACOES = [
     (
         'a aba de cabecalho velho volta a receber a linha pela ordem do codigo (11/11)',
         "estoque.py",
-        [("    a.append_rows([[str(l.get(c, \"\")) for c in cab] for l in linhas],",
-          "    a.append_rows([[str(l.get(c, \"\")) for c in colunas] for l in linhas],")],
+        [("    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
+          "    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
         None,
         ["python3", "estoque.py"],
     ),
@@ -6081,12 +6091,125 @@ MUTACOES = [
         ["python3", "checar_tela.py"],
     ),
     (
+        # A tela ja tem o cfg do mes: deixar `explicacao_metas` ir buscar a
+        # folga na planilha poe rede dentro do desenho — e o auto-teste passa a
+        # depender do container (foi assim que esta branch reprovou).
+        "a tela volta a deixar o painel buscar a folga na planilha (17/12)",
+        "meu_desempenho.py",
+        "        folga_min=_pc.folga_ocio_dia(cfg=_cfg),\n",
+        "",
+        ["python3", "checar_autoteste.py"],
+    ),
+    (
         "o painel da meta volta a escrever '1h' fixo no lugar da folga do mes (17/12)",
         "explicacao_metas.py",
         "        pausa = _folga_escrita(_pc.folga_ocio_dia() if folga_min is None\n"
         "                               else folga_min)\n",
         "        pausa = _folga_escrita(60)\n",
         ["python3", "explicacao_metas.py"],
+    ),
+    (
+        "o juro que o extrato ja marcou como custo fixo volta a entrar de novo no financeiro (18/12)",
+        "dre.py",
+        "        elif v < 0 and _RX_JUROS.search(d) and fin not in _JA_NA_DRE:\n",
+        "        elif v < 0 and _RX_JUROS.search(d):\n",
+        ["python3", "dre.py"],
+    ),
+    (
+        "o lucro do resumo volta a ser uma conta separada da do funil (18/12)",
+        "dre.py",
+        '        ("Lucro líquido", etapas[5]["valor"]),\n',
+        '        ("Lucro líquido", etapas[4]["valor"]),\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "a chave repetida no ESTADO_DE_PROCESSO volta a passar calada (18/12)",
+        "checar_alcance.py",
+        '        "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",\n',
+        ('        "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",\n'
+         '        "bling_api.py:_ABA_CACHE": "aba da planilha (outra branch, outro texto)",\n'),
+        ["python3", "checar_alcance.py"],
+    ),
+    # ── BASE DE VENDAS gravada pelo Studio (18/12) ──
+    (
+        'o pedido de 16 digitos que o Excel cortou volta a entrar de novo na BASE',
+        "base_vendas_gravar.py",
+        [('return f"{t[:15]}~{len(t)}" if t.isdigit() and len(t) > 15 else t', 'return t')],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        'a venda sem SKU volta a sumir calada (dono, 18/12: entra com G vazio)',
+        "base_vendas_gravar.py",
+        [('        fora["novas"].append(nova)\n        if not sku:',
+          '        if sku:\n            fora["novas"].append(nova)\n        if not sku:')],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        'o pedido que ja esta na BASE com outro nome de item volta a ser gravado',
+        "base_vendas_gravar.py",
+        [('            fora["ja_na_base" if k in base["chaves"] else "outro_item"].append(l)\n            continue\n',
+          '')],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        'o produto com dois SKUs na HISTORICO SKU volta a receber um deles no chute',
+        "base_vendas_gravar.py",
+        [("for k, v in vistos.items() if len(v) == 1}", "for k, v in vistos.items()}")],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        'a gravacao volta a escrever sem conferir que as linhas de baixo estao vazias',
+        "base_vendas_gravar.py",
+        [('any(\n                str(c if c is not None else "").strip() for c in col[1:])', 'False')],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
+        "o informativo (arrependimento) volta a somar no total das torneiras (18/12)",
+        "torneiras.py",
+        '    vs = [t["valor"] for t in lista or [] if t["valor"] is not None and not t["informativo"]]\n',
+        '    vs = [t["valor"] for t in lista or [] if t["valor"] is not None]\n',
+        ["python3", "torneiras.py"],
+    ),
+    (
+        "a devolucao COM NF volta a contar como imposto perdido (18/12)",
+        "torneiras.py",
+        '        if not _no_periodo(d, periodo) or str(d.get("nf_devolucao") or "").strip():\n',
+        '        if not _no_periodo(d, periodo):\n',
+        ["python3", "torneiras.py"],
+    ),
+    (
+        "torneira sem fonte volta a aparecer como zero na DRE (18/12)",
+        "dre.py",
+        '        if t["valor"] is None:\n            val = f\'<span style="color:#f0c060">{_h.escape(t["falta"])}</span>\'\n',
+        '        if False:\n            val = ""\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "as torneiras voltam a somar as poucas devolucoes do Studio quando o Controle MS nao responde (18/12)",
+        "dre.py",
+        '    if any("Não consegui ler" in str(a) for a in avisos or []):\n        raise RuntimeError("a planilha DEVOLUÇÕES não respondeu")\n',
+        '',
+        ["python3", "dre.py"],
+    ),
+    # ── O bipe nao rele a planilha (18/12) ──
+    (
+        'o bipe volta a jogar o cache inteiro fora e reler as tres abas a cada gravacao',
+        "estoque.py",
+        [("    _limpar_cache_de(nome)\n    return len(linhas)", "    _limpar_cache()\n    return len(linhas)")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a linha gravada volta a ser comparada pela linha inteira, e o saldo dobra',
+        "estoque.py",
+        [('    for c in ("id", "codigo"):', '    for c in ():')],
+        None,
+        ["python3", "estoque.py"],
     ),
 ]
 
