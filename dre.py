@@ -30,8 +30,16 @@ NADA CONTADO DUAS VEZES
 - A etapa 5 traz só o que o C.O. não tem — folha, custo fixo e assinaturas
   (`composicao.entra_no_lpv` os tira do C.O.), pelas MESMAS funções do
   previsto (`previsto._custo_fixo`, `_folha`, `custo_real.total_assinaturas`).
-- O financeiro é o Não operacional (as parcelas do PRONAMP), inteiro — juros
-  e principal juntos, decisão do dono (09/11).
+- O RESULTADO FINANCEIRO fica abaixo do EBIT (dono, 18/12): (+) rendimento
+  de aplicação e (−) juros, multas e IOF, lidos no extrato pela descrição, e
+  (−) as parcelas do PRONAMP. O que o extrato marcou como custo fixo, tarifa,
+  folha ou não operacional NÃO entra aqui: já está numa linha acima.
+- O PRONAMP ainda sai INTEIRO, juros e principal juntos. O principal não é
+  despesa, mas o Studio não tem como separá-lo: guarda só a parcela, o saldo de
+  hoje e uma taxa que não reproduz as parcelas (`nao_operacional.py:37`), e o
+  extrato traz "PARCELA GIRO 15/48" numa linha só. Separar seria estimar. Falta
+  a TABELA DE AMORTIZAÇÃO de cada contrato; até ela chegar, a tela diz que o
+  lucro líquido está MENOR que o real pelo valor do principal.
 
 A CONFERÊNCIA
 -------------
@@ -39,6 +47,9 @@ A margem de contribuição é a conta das linhas acima dela, e a coluna
 MARGEM C. da planilha é conferida contra ela: diferença maior que R$ 1 vira
 linha à vista ("diferença para a MARGEM C."), e não ajuste escondido.
 """
+import re
+import unicodedata
+
 import streamlit as st
 
 MESES = ("JAN", "FEV", "MAR", "ABR", "MAI", "JUN",
@@ -104,26 +115,150 @@ def fixos(ano, meses, fontes=None):
     return {k: _r2(v) for k, v in fora.items()}, erros
 
 
+# O RESULTADO FINANCEIRO QUE O EXTRATO TRAZ (18/12). Pela descrição, porque o
+# Studio não tem finalidade de juros nem de rendimento: em novembro de 2026 o
+# rendimento veio como "RENDIMENTOS REND PAGO APLIC AUT MAIS" (finalidade
+# APLICACAO) e o IOF como "IOF" (finalidade OUTROS).
+_RX_RENDIMENTO = re.compile(r"RENDIMENT")
+_RX_JUROS = re.compile(r"\bJUROS\b|\bMULTA\b|\bENCARGO|\bIOF\b|\bMORA\b")
+# Já contados numa linha de cima da DRE — somá-los aqui pagaria duas vezes.
+_JA_NA_DRE = ("CUSTO FIXO", "TARIFA BANCARIA", "FOLHA", "SERVICO", "SERVICOS",
+              "PAGINA DO ML", "NAO OPERACIONAL")
+
+
+def _chave(txt):
+    t = unicodedata.normalize("NFKD", str(txt or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", t.upper()).strip()
+
+
+def financeiro(lancamentos):
+    """{"rendimento", "juros", "n_rendimento", "n_juros", "itens"} do extrato. Pura.
+
+    Rendimento é ENTRADA com "RENDIMENT" na descrição; juros é SAÍDA com
+    juros, multa, encargo, mora ou IOF — fora o que o extrato já marcou com uma
+    finalidade que a DRE conta em outra linha (`_JA_NA_DRE`)."""
+    rend = juros = 0.0
+    n_r = n_j = 0
+    itens = []
+    for l in lancamentos or []:
+        try:
+            v = float(l.get("valor") or 0)
+        except (TypeError, ValueError):
+            continue
+        d = _chave(l.get("descricao"))
+        fin = _chave(l.get("finalidade"))
+        if v > 0 and _RX_RENDIMENTO.search(d):
+            rend += v
+            n_r += 1
+            itens.append(("rendimento", l))
+        elif v < 0 and _RX_JUROS.search(d) and fin not in _JA_NA_DRE:
+            juros += -v
+            n_j += 1
+            itens.append(("juros", l))
+    return {"rendimento": _r2(rend), "juros": _r2(juros), "n_rendimento": n_r,
+            "n_juros": n_j, "itens": itens}
+
+
+def aliquota_por_mes(registros, colunas):
+    """{(ano, mês): NF ÷ FAT TOTAL} da BASE, numa passada só. Pura.
+
+    A alíquota do Simples do mês — a torneira 1 cobra o imposto da venda
+    devolvida por ela. Mês sem faturamento fica de fora (e não vira 0%)."""
+    import base_vendas as _bv
+    import produtos_analise as _pa
+    m = _pa._mapa(colunas)
+    col_data, col_ma = m.get("data"), m.get("mes_ano")
+    fat, nf = {}, {}
+    for r in registros or []:
+        a, mes = _bv._mes_da_linha(r, col_data, col_ma)
+        if not a or not mes:
+            continue
+        g = lambda k: r.get(m[k]) if k in m else None
+        fat[(a, mes)] = fat.get((a, mes), 0.0) + _bv._num(g("fat"))
+        nf[(a, mes)] = nf.get((a, mes), 0.0) + _bv._num(g("nf"))
+    return {k: nf.get(k, 0.0) / v for k, v in fat.items() if v > 0}
+
+
+def _devolucoes():
+    """As devoluções do Controle MS. Levanta quando a planilha não respondeu:
+    o `carregar` cai, calado, para as poucas linhas gravadas no Studio (18/12:
+    3 linhas, contra o mês inteiro), e uma torneira somada sobre isso pareceria
+    o mês todo (Regra 11)."""
+    import devolucoes as _dv
+    linhas, _so, avisos = _dv.carregar_tudo()
+    if any("Não consegui ler" in str(a) for a in avisos or []):
+        raise RuntimeError("a planilha DEVOLUÇÕES não respondeu")
+    return linhas
+
+
+def _movs_estoque():
+    import estoque as _es
+    return _es.carregar()[1]
+
+
+def torneiras_do_periodo(regs, cols, ano, meses, lancs_ant, fin):
+    """(atual, total do período anterior, erros). As fontes leem aqui."""
+    import estoque as _es
+    import torneiras as _tn
+    erros = []
+    try:
+        devs = _devolucoes()
+    except Exception as e:
+        devs = None
+        erros.append(f"Devoluções: {e}")
+    try:
+        movs = _movs_estoque()
+    except Exception as e:
+        movs, _ = None, erros.append(f"Estoque: {type(e).__name__}")
+    aliq = aliquota_por_mes(regs, cols)
+    per = {(int(ano), m) for m in meses}
+    ant = set(_tn.periodo_anterior(int(ano), min(meses), max(meses)))
+    bx = (lambda p: [_es.baixas_do_mes(movs, a, m) for a, m in sorted(p)]) if movs is not None else None
+    # Fonte que não leu: as torneiras dela viram falta, e não a soma de nada.
+    sem = {}
+    if bx is None:
+        sem[6] = "não li o Estoque"
+    if devs is None:
+        sem.update({n: "não li as Devoluções (Controle MS)" for n in (1, 2, 9)})
+
+    def _faltas(lista):
+        return [dict(t, valor=None, falta=sem[t["n"]]) if t["n"] in sem else t for t in lista]
+    atual = _faltas(_tn.montar(devs or [], per, aliq, bx(per) if bx else None,
+                               None if fin is None else fin["juros"]))
+    f_ant = financeiro(lancs_ant) if lancs_ant is not None else None
+    anterior = _faltas(_tn.montar(devs or [], ant, aliq, bx(ant) if bx else None,
+                                  None if f_ant is None else f_ant["juros"]))
+    return atual, _tn.total(anterior), erros
+
+
+def _lancamentos(ano, meses):
+    """Os lançamentos dos Extratos nos meses, com o cadastro aplicado."""
+    import lancamentos as _lc
+    return [l for m in meses for l in _lc.do_mes(int(ano), int(m))]
+
+
 def _assinaturas(ano, mes):
     import assinaturas as _as
     import custo_real as _cr
     return _cr.total_assinaturas(_as.carregar() or [], ano, mes, _cr.carregar())
 
 
-def montar(v, fx):
+def montar(v, fx, fin=None):
     """As seis etapas do funil e o que saiu entre elas. Pura.
 
     [{"n", "nome", "valor", "deducoes": [(rótulo, valor, fonte)]}] — cada
     etapa é a anterior menos as suas deduções, e o auto-teste confere que o
-    funil fecha. As margens são calculadas na tela (`margem`).
+    funil fecha. Dedução NEGATIVA soma (o rendimento). As margens são
+    calculadas na tela (`margem`). `fin` é o de `financeiro`; sem ele, zero.
     """
+    fin = fin or {"rendimento": 0.0, "juros": 0.0}
     rb = v["fat"]
     rl = _r2(rb - v["dev"] - v["nf"])
     lb = _r2(rl - v["ct"])
     mc = _r2(lb - v["com"] - v["fr"] - v["co"])
     desp = _r2(fx["folha"] + fx["custo_fixo"] + fx["assinaturas"])
     lo = _r2(mc - desp)
-    ll = _r2(lo - fx["nao_operacional"])
+    ll = _r2(lo + fin["rendimento"] - fin["juros"] - fx["nao_operacional"])
     dif_mc = _r2(v["mc"] - mc)
     return [
         {"n": 1, "nome": "Receita bruta", "valor": rb, "deducoes": []},
@@ -145,10 +280,114 @@ def montar(v, fx):
              "Studio · Custo fixo (cadastro + real do extrato)"),
             ("Despesa operacional fixa — assinaturas", fx["assinaturas"], "Studio · Assinaturas")]},
         {"n": 6, "nome": "Lucro líquido", "valor": ll, "deducoes": [
-            ("Resultado financeiro — parcelas do PRONAMP (juros e principal)",
-             fx["nao_operacional"], "Studio · Não operacional"),
+            ("Resultado financeiro — rendimento de aplicação", -fin["rendimento"],
+             "Extratos · RENDIMENTOS"),
+            ("Resultado financeiro — juros, multas e IOF", fin["juros"],
+             "Extratos · JUROS / MULTA / IOF (fora do que já é custo fixo)"),
+            ("Resultado financeiro — PRONAMP: parcela inteira, juros e principal juntos",
+             fx["nao_operacional"], "Studio · Não operacional — falta a tabela de amortização"),
             ("IRPJ / CSLL — no Simples já estão na NF", 0.0, "não desconta de novo")]},
     ]
+
+
+# ── O resumo do topo (dono, 18/12) ──────────────────────────────────────────
+#
+# UM LUCRO, UMA CONTA: tudo aqui sai das etapas de `montar`. O cartão, as
+# barras e o funil mostram o mesmo lucro líquido porque leem a mesma etapa —
+# e o auto-teste confere que as barras somam a receita bruta inteira.
+
+def cada_100(etapas):
+    """[(rótulo, R$, % da bruta)] — para onde foi cada R$ 100 vendidos. Pura.
+
+    As seis partes somam a receita bruta: a última é o lucro líquido da etapa
+    6, e não uma conta à parte."""
+    rb = etapas[0]["valor"]
+    por = {x["n"]: {r: v for r, v, _f in x["deducoes"]} for x in etapas}
+
+    def soma(n, *chaves):
+        return _r2(sum(v for r, v in por[n].items() if any(c in r for c in chaves)))
+    partes = [
+        ("Impostos e devoluções", soma(2, "Devoluções", "Tributos")),
+        ("CMV", soma(3, "CMV")),
+        ("Plataformas, frete e ADS", soma(4, "variável")),
+        ("Folha e custo fixo", soma(5, "fixa")),
+        ("Financeiro", soma(6, "Resultado financeiro")),
+        ("Lucro líquido", etapas[5]["valor"]),
+    ]
+    return [(r, v, (v / rb * 100) if rb else None) for r, v in partes]
+
+
+def atencao(etapas, info=None, fin=None, erros=()):
+    """Até 4 frases do que merece atenção, a mais grave primeiro. Pura."""
+    rb = etapas[0]["valor"]
+    fora = []
+    pron = next((v for r, v, _f in etapas[5]["deducoes"] if "PRONAMP" in r), 0.0)
+    if pron:
+        fora.append(f"O lucro líquido está MENOR que o real: o PRONAMP sai inteiro ({_r(pron)}), "
+                    "e o principal não é despesa. Falta a tabela de amortização para separar.")
+    if info and info.get("sem_custo"):
+        fora.append(f"{info['sem_custo']} venda(s) sem custo na planilha: o CMV está menor do que "
+                    "será, e o lucro, maior.")
+    if rb:
+        maiores = sorted(((r, v) for r, v, _p in cada_100(etapas)[:5] if r != "CMV"),
+                         key=lambda x: -x[1])
+        if maiores and maiores[0][1] > 0:
+            r, v = maiores[0]
+            fora.append(f"Depois do CMV, o que mais pesa é «{r}»: {_pct(v / rb * 100)} de "
+                        "cada venda.")
+    if fin is None:
+        fora.append("Não li os Extratos: o resultado financeiro está sem rendimento e sem juros.")
+    elif erros:
+        fora.append(f"Uma fonte não foi lida ({erros[0]}): o número abaixo está incompleto.")
+    return fora[:4]
+
+
+def resumo_html(etapas, info=None, fin=None, erros=(), torn=None, torn_ant=None):
+    """Os cartões, o «De cada R$ 100 vendidos» e o que merece atenção. Pura."""
+    import html as _h
+    import visao_faturamento as _vf
+    V, SEC, BOR, BOM, RUIM = _vf.VIDRO, _vf.SEC, _vf.BORDA, _vf.BOM, _vf.RUIM
+    rb, rl, ll = etapas[0]["valor"], etapas[1]["valor"], etapas[5]["valor"]
+
+    def cartao(titulo, valor, sub, cor="#E8EAED"):
+        return (f'<div style="{V};padding:14px 16px;flex:1;min-width:200px">'
+                f'<div style="font-size:12px;color:{SEC};font-weight:700">{titulo}</div>'
+                f'<div style="font-size:26px;font-weight:800;color:{cor};margin-top:4px">{valor}</div>'
+                f'<div style="font-size:12px;color:{SEC};margin-top:2px">{sub}</div></div>')
+    cartoes = (cartao("Faturou", _r(rb), "Receita bruta do período")
+               + cartao("Lucro líquido", _r(ll), f"{_pct(margem(ll, rl))} da receita líquida",
+                        RUIM if ll < 0 else BOM))
+    if torn is not None:
+        import torneiras as _tn
+        tt = _tn.total(torn)
+        if tt is None:
+            cartoes += cartao("🚰 Torneiras abertas", "falta fonte", "Nenhuma torneira medida")
+        else:
+            sub = (f"{_pct(tt / ll * 100)} do lucro" if ll > 0 else "Lucro zero ou negativo")
+            if torn_ant is not None:
+                d = tt - torn_ant
+                sub += f" · {'+' if d >= 0 else '−'} {_r(abs(d))} vs período anterior"
+            cartoes += cartao("🚰 Torneiras abertas", _r(tt), sub, RUIM if tt > 0 else BOM)
+    barras = ""
+    for rot, v, p in cada_100(etapas):
+        lucro = rot == "Lucro líquido"
+        cor = (RUIM if v < 0 else BOM) if lucro else "#2aa3ad"
+        larg = min(max(abs(p or 0), 1), 100)
+        barras += (f'<div style="display:grid;grid-template-columns:200px 1fr 90px;gap:10px;'
+                   f'align-items:center;padding:3px 0"><span style="font-size:13px;color:#E8EAED;'
+                   f'font-weight:{800 if lucro else 400}">{rot}</span><div><div style="width:{larg:.1f}%;'
+                   f'height:16px;background:{cor};border-radius:4px"></div></div><span style="text-align:'
+                   f'right;font-size:13px;font-weight:800;color:{cor if lucro else "#E8EAED"}">'
+                   f'R$ {("%.2f" % ((p or 0))).replace(".", ",")}</span></div>')
+    alertas = "".join(f'<div style="font-size:13px;color:#f0c060;padding:3px 0">⚠️ {_h.escape(t)}</div>'
+                      for t in atencao(etapas, info, fin, erros))
+    return (f'<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px">{cartoes}</div>'
+            f'<div style="{V};padding:14px 18px;margin-bottom:12px"><div style="font-size:12px;'
+            f'font-weight:800;letter-spacing:.1em;color:{SEC};margin-bottom:6px">De cada R$ 100 vendidos'
+            f'</div>{barras}</div>'
+            + (f'<div style="{V};padding:12px 18px;margin-bottom:12px;border:1px solid {BOR}">'
+               f'<div style="font-size:12px;font-weight:800;letter-spacing:.1em;color:{SEC};'
+               f'margin-bottom:4px">O que merece atenção</div>{alertas}</div>' if alertas else ""))
 
 
 def margem(valor, receita_liquida):
@@ -171,9 +410,22 @@ def dados(ano, m_ini, m_fim):
     regs, cols = df.to_dict("records"), list(df.columns)
     v, plat, info = vendas(regs, cols, ano, meses)
     fx, erros = fixos(ano, meses)
+    try:
+        fin = financeiro(_lancamentos(ano, meses))
+    except Exception as e:
+        fin = None
+        erros = list(erros) + [f"Extratos (resultado financeiro): {type(e).__name__}"]
+    import torneiras as _tn
+    try:
+        _ant = _tn.periodo_anterior(int(ano), min(meses), max(meses))
+        lancs_ant = [l for a_, m_ in _ant for l in _lancamentos(a_, [m_])]
+    except Exception:
+        lancs_ant = None
+    torn, torn_ant, erros_t = torneiras_do_periodo(regs, cols, ano, meses, lancs_ant, fin)
     fat_mes = {m: vendas(regs, cols, ano, [m])[0]["fat"] for m in meses}
     return {"vendas": v, "plataformas": plat, "info": info, "fixos": fx, "erros": erros,
-            "fat_por_mes": fat_mes}
+            "fat_por_mes": fat_mes, "financeiro": fin,
+            "torneiras": torn, "torneiras_anterior": torn_ant, "erros_torneiras": erros_t}
 
 
 # A BASE ATRASADA (dono, 09/11: "ainda não tinha colocado o restante das
@@ -254,8 +506,9 @@ def html(etapas, titulo, plataformas=None, info=None, erros=()):
                 f'{_r(x)}</span><span style="font-size:11px;color:{MUT}">{_pct(x / rb * 100) if rb else "—"} da bruta'
                 f'</span></div>' for p, x in sorted(plataformas.items(), key=lambda kv: -kv[1]))
         for rot, x, fonte in e["deducoes"]:
+            sinal = "(+)" if x < 0 else "(−)"
             lins += (f'<div style="display:grid;grid-template-columns:1fr 130px 1fr;gap:10px;padding:4px 0 4px 22px;'
-                     f'font-size:13px;color:#c9ced4"><span>(−) {rot}</span><span style="text-align:right">'
+                     f'font-size:13px;color:#c9ced4"><span>{sinal} {rot}</span><span style="text-align:right">'
                      f'{_r(-x) if x else "R$ 0"}</span><span style="font-size:11px;color:{MUT}">{fonte}</span></div>')
         if abs(e.get("dif_mc") or 0) > TOLERANCIA_MC:
             lins += (f'<div style="padding:4px 0 4px 22px;font-size:12px;color:{AMB}">⚠️ A coluna MARGEM C. da '
@@ -285,6 +538,43 @@ def html(etapas, titulo, plataformas=None, info=None, erros=()):
             f'lucro operacional: as VARIÁVEIS (crescem com a venda) saem antes da margem de contribuição, e as '
             f'FIXAS depois dela. O financeiro e o imposto sobre o lucro ficam fora do operacional. O imposto '
             f'pago no extrato é a NF da venda e não entra de novo.</div></div>')
+
+
+def torneiras_html(lista, torn_ant=None):
+    """A aba 🚰 Torneiras abertas: maior primeiro, «O que fecha», e o que falta
+    fonte escrito como falta — nunca R$ 0. Pura."""
+    import html as _h
+    import torneiras as _tn
+    import visao_faturamento as _vf
+    V, SEC, BOR, RUIM = _vf.VIDRO, _vf.SEC, _vf.BORDA, _vf.RUIM
+    tt = _tn.total(lista)
+    lin = ""
+    for t in lista:
+        if t["valor"] is None:
+            val = f'<span style="color:#f0c060">{_h.escape(t["falta"])}</span>'
+        else:
+            val = (f'<b style="color:{"#9aa0a6" if t["informativo"] else RUIM}">{_r(t["valor"])}</b>'
+                   + (f'<div style="font-size:11px;color:#f0c060">{_h.escape(t["falta"])}</div>'
+                      if t["falta"] else ""))
+        det = ""
+        d = t.get("detalhe")
+        if isinstance(d, dict) and d:
+            det = "".join(f'<div style="padding-left:18px;font-size:12px;color:#c9ced4">'
+                          f'{_h.escape(str(k))}: {_r(v)}</div>' for k, v in d.items() if v)
+        elif isinstance(d, list) and d:
+            det = "".join(f'<div style="padding-left:18px;font-size:12px;color:#c9ced4">'
+                          f'Pedido {_h.escape(p)} · {_h.escape(pr[:40])} · {_r(v)} × '
+                          f'{_pct(a * 100)} = {_r(i)}</div>' for p, pr, v, a, i in d)
+        lin += (f'<details style="border-top:1px solid {BOR};padding:8px 0"><summary style="cursor:'
+                f'pointer;display:grid;grid-template-columns:1fr 260px;gap:12px;font-size:14px;'
+                f'color:#E8EAED">{t["n"]}. {_h.escape(t["nome"])}<span style="text-align:right">'
+                f'{val}</span></summary><div style="font-size:12px;color:{SEC};padding:4px 0 4px 18px">'
+                f'O que fecha: {_h.escape(t["fecha"])}</div>{det}</details>')
+    topo = ("Nenhuma torneira medida" if tt is None else
+            f"Total medido: {_r(tt)}" + ("" if torn_ant is None else f" · período anterior: {_r(torn_ant)}"))
+    return (f'<div style="{V};padding:16px 20px"><div style="font-size:12px;font-weight:800;'
+            f'letter-spacing:.1em;color:{SEC};margin-bottom:6px">🚰 Torneiras abertas · o que foi '
+            f'gasto e podia ser evitado · {topo}</div>{lin}</div>')
 
 
 def pagina(ano, hoje):
@@ -317,8 +607,23 @@ def pagina(ano, hoje):
             st.caption(f"Não conferi a BASE com o Bling: {type(e).__name__}")
     else:
         st.caption(f"A conferência com o Bling roda para até {MAX_MESES_BLING} meses de uma vez.")
-    st.markdown(html(montar(d["vendas"], d["fixos"]), titulo, d["plataformas"], d["info"],
-                     d["erros"]), unsafe_allow_html=True)
+    etapas = montar(d["vendas"], d["fixos"], d.get("financeiro"))
+    erros = list(d["erros"]) + list(d.get("erros_torneiras") or [])
+    st.markdown(resumo_html(etapas, d["info"], d.get("financeiro"), erros, d.get("torneiras"),
+                            d.get("torneiras_anterior")), unsafe_allow_html=True)
+    # O seletor de sub-aba do Studio, e não st.tabs: as abas do st.tabs rodam
+    # todas a cada clique e a escolhida volta para a primeira (checar_interacao).
+    aba = st.radio("Detalhe", ["DRE detalhada", "🚰 Torneiras abertas"], horizontal=True,
+                   key="dre_aba", label_visibility="collapsed")
+    if aba == "🚰 Torneiras abertas":
+        st.markdown(torneiras_html(d.get("torneiras") or [], d.get("torneiras_anterior")),
+                    unsafe_allow_html=True)
+    else:
+        st.markdown(html(etapas, titulo, d["plataformas"], d["info"], erros),
+                    unsafe_allow_html=True)
+    st.caption("Ainda não entram: a taxa de antecipação do Mercado Pago (o Studio não lê) e a "
+               "retirada dos sócios (os Extratos não têm finalidade para ela). Sem elas, o lucro "
+               "líquido não é o lucro que ficou na empresa.")
 
 
 # ── Conferência ──────────────────────────────────────────────────────────────
@@ -414,5 +719,124 @@ if __name__ == "__main__":
     ok("o faturamento por mês sai da MESMA leitura das vendas",
        "vendas(regs, cols, ano, [m])" in _insp.getsource(dados))
     ok("nome de plataforma vai escapado", "&lt;b&gt;" in html(_e, "X", {"<b>": 1.0}))
+    # ── RESULTADO FINANCEIRO (18/12), com lançamentos REAIS de novembro/2026 ──
+    # Campos e valores copiados dos Extratos (lancamentos.do_mes(2026, 11)),
+    # e não escritos à mão (Forma 7): o rendimento vem como entrada com
+    # finalidade APLICACAO, o IOF da conta como OUTROS, o IOF do cartão já
+    # marcado CUSTO FIXO, e o PRONAMP como "PARCELA GIRO" em NÃO OPERACIONAL.
+    _NOV = [
+        {"conta": "itau-0099659-5", "data": "2026-11-30", "valor": 0.66,
+         "descricao": "RENDIMENTOS REND PAGO APLIC AUT MAIS", "finalidade": "APLICACAO"},
+        {"conta": "itau-0099659-5", "data": "2026-11-25", "valor": 0.33,
+         "descricao": "RENDIMENTOS REND PAGO APLIC AUT MAIS", "finalidade": "APLICACAO"},
+        {"conta": "itau-0099275-0", "data": "2026-11-04", "valor": -10.07,
+         "descricao": "IOF", "finalidade": "OUTROS"},
+        {"conta": "itau-0099659-5", "data": "2026-11-04", "valor": -9.73,
+         "descricao": "IOF", "finalidade": "OUTROS"},
+        {"conta": "cartão · FaturacartaoBusiness_031120260935.pdf", "data": "10-15", "valor": -20.52,
+         "descricao": "IOF COMPRA INTERNACIONA", "finalidade": "CUSTO FIXO"},
+        {"conta": "itau-0099659-5", "data": "2026-11-09", "valor": -4980.36,
+         "descricao": "PARCELA GIRO 15/48", "finalidade": "NÃO OPERACIONAL"},
+        {"conta": "itau-0099659-5", "data": "2026-11-04", "valor": 40.99,
+         "descricao": "SISPAG ELO CD0004058194", "finalidade": "OUTROS"},
+        {"conta": "itau-0099659-5", "data": "2026-11-10", "valor": 98017.32,
+         "descricao": "RESGATE APLIC AUT MAIS", "finalidade": "APLICACAO"},
+    ]
+    _fin = financeiro(_NOV)
+    ok("rendimento: só a ENTRADA com RENDIMENT na descrição (o resgate não é rendimento)",
+       _fin["rendimento"] == 0.99 and _fin["n_rendimento"] == 2)
+    ok("juros e IOF: o da conta entra; o do cartão já está no custo fixo e NÃO entra de novo",
+       _fin["juros"] == 19.80 and _fin["n_juros"] == 2)
+    ok("a parcela do PRONAMP no extrato não vira juros (ela vem pelo Não operacional)",
+       all(l["descricao"] != "PARCELA GIRO 15/48" for _k, l in _fin["itens"]))
+    _ef = montar(_v, _fx, _fin)
+    ok("com o financeiro, o funil continua fechando (o rendimento soma)", _fecha(_ef))
+    ok("lucro líquido = EBIT + rendimento − juros − PRONAMP",
+       _ef[5]["valor"] == round(_ef[4]["valor"] + 0.99 - 19.80 - _fx["nao_operacional"], 2))
+    ok("sem financeiro, o lucro é o de antes (nada muda para quem não lê o extrato)",
+       montar(_v, _fx)[5]["valor"] == _e[5]["valor"])
+    _hf = html(_ef, "NOV 2026")
+    ok("o rendimento aparece como (+), e o PRONAMP diz que vai inteiro",
+       "(+) Resultado financeiro — rendimento" in _hf and "falta a tabela de amortização" in _hf)
+    # UM LUCRO, UMA CONTA: o resumo lê as mesmas etapas do funil.
+    _c100 = cada_100(_ef)
+    ok("De cada R$ 100: as seis partes somam a receita bruta inteira",
+       abs(sum(v for _r_, v, _p in _c100) - _ef[0]["valor"]) < 0.02
+       and abs(sum(p for _r_, _v_, p in _c100) - 100) < 0.01)
+    ok("e a última parte É o lucro líquido do funil", _c100[-1][1] == _ef[5]["valor"])
+    _rh = resumo_html(_ef, _info, _fin)
+    ok("o cartão do lucro mostra o MESMO número do funil",
+       _r(_ef[5]["valor"]) in _rh and _r(_ef[5]["valor"]) in _hf)
+    _at = atencao(_ef, _info, _fin, ["folha 10/2026: KeyError"])
+    ok("o que merece atenção: no máximo 4, e o PRONAMP inteiro é o primeiro",
+       len(_at) <= 4 and "PRONAMP" in _at[0])
+    ok("extrato não lido vira alerta, e não financeiro zero calado",
+       any("Não li os Extratos" in t for t in atencao(_ef, _info, None)))
+    ok("o resumo não tem linha só de espaço e nada navega (Regra 12)",
+       all(l.strip() for l in _rh.split("\n")) and "<a " not in _rh and "href" not in _rh)
+
+    # ── TORNEIRAS (18/12, fase 2a) ─────────────────────────────────────────
+    # A alíquota sai da MESMA BASE das vendas, mês a mês, numa passada.
+    _alq = aliquota_por_mes(_reg, _cols)
+    ok("alíquota do mês = NF ÷ FAT TOTAL da BASE (out/26: 24,6 ÷ 410)",
+       abs(_alq[(2026, 10)] - 24.6 / 410.0) < 1e-9 and (2026, 9) in _alq)
+    _g_t = (_devolucoes, _movs_estoque)
+    try:
+        # Devolução na forma de `devolucoes.normalizar`; movimento na de estoque.
+        globals()["_devolucoes"] = lambda: [
+            {"data_solic": "2026-10-20", "data_venda": "2026-10-03", "valor": 200.0, "frete": 25.0,
+             "nf_devolucao": "", "motivo": "PRODUTO DANIFICADO", "pedido": "2000014591099729",
+             "produto": "Porta 2 Relógio + Jóias"}]
+        globals()["_movs_estoque"] = lambda: [
+            {"lote": "L1", "tipo": "quebra", "qtd": "-2", "custo_unit": "15.00",
+             "quando": "12/10/2026 10:00"}]
+        _tor, _tor_ant, _er_t = torneiras_do_periodo(_reg, _cols, 2026, [10], [], _fin)
+    finally:
+        globals()["_devolucoes"], globals()["_movs_estoque"] = _g_t
+    _n = {t["n"]: t for t in _tor}
+    ok("pela cadeia: imposto da devolução sem NF pela alíquota de out/26",
+       abs(_n[1]["valor"] - round(200.0 * 24.6 / 410.0, 2)) < 0.005)
+    ok("pela cadeia: culpa nossa é o frete, perda de estoque é a quebra a custo",
+       _n[2]["valor"] == 25.0 and _n[6]["valor"] == 30.0 and not _er_t)
+    ok("a torneira 7 é o MESMO juro do resultado financeiro", _n[7]["valor"] == _fin["juros"])
+    _ht = torneiras_html(_tor, _tor_ant)
+    ok("torneira sem fonte aparece como falta, nunca R$ 0",
+       "falta fonte" in _ht and "chega na fase 2b" in _ht)
+    ok("o informativo aparece, e o total não o soma",
+       "Informativo" in _ht and "Total medido" in _ht)
+    _rt = resumo_html(_ef, _info, _fin, (), _tor, _tor_ant)
+    ok("o cartão 🚰 mostra o total medido", "🚰 Torneiras abertas" in _rt)
+    ok("a aba de torneiras não navega e não tem linha só de espaço",
+       all(l.strip() for l in _ht.split("\n")) and "<a " not in _ht)
+    _g_t2 = _movs_estoque
+    try:
+        # As DUAS fontes trocadas: a que não muda vai ao duplo, e não à
+        # planilha (checar_autoteste, 18/12).
+        globals()["_movs_estoque"] = lambda: 1 / 0
+        globals()["_devolucoes"] = lambda: []
+        _tor2, _a2, _er2 = torneiras_do_periodo(_reg, _cols, 2026, [10], [], _fin)
+    finally:
+        globals()["_movs_estoque"] = _g_t2
+        globals()["_devolucoes"] = _g_t[0]
+    ok("Estoque que não lê: a perda é falta, e não zero, e o erro aparece",
+       {t["n"]: t for t in _tor2}[6]["valor"] is None and any("Estoque" in e for e in _er2))
+    # 18/12, medido: com o Controle MS fora, `devolucoes.carregar` devolveu 3
+    # linhas (as do Studio) em vez do mês. As torneiras de devolução viram falta.
+    import devolucoes as _dv_t
+    _g_ct = _dv_t.carregar_tudo
+    _g_me = _movs_estoque
+    try:
+        globals()["_movs_estoque"] = lambda: []
+        _dv_t.carregar_tudo = lambda: ([{"data_solic": "2026-10-20", "valor": 9.0}], [],
+                                       ["Não consegui ler a aba DEVOLUÇÕES 2026: x",
+                                        "Mostrando o que está gravado no Studio até a planilha responder."])
+        _tor3, _a3, _er3 = torneiras_do_periodo(_reg, _cols, 2026, [10], [], _fin)
+    finally:
+        _dv_t.carregar_tudo = _g_ct
+        globals()["_movs_estoque"] = _g_me
+    _n3 = {t["n"]: t for t in _tor3}
+    ok("Controle MS fora: as torneiras de devolução são falta, e não a soma das linhas do Studio",
+       all(_n3[k]["valor"] is None for k in (1, 2, 9)) and any("Devoluções" in e for e in _er3))
+
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)

@@ -6088,6 +6088,48 @@ MUTACOES = [
         "        pausa = _folga_escrita(60)\n",
         ["python3", "explicacao_metas.py"],
     ),
+    (
+        "o juro que o extrato ja marcou como custo fixo volta a entrar de novo no financeiro (18/12)",
+        "dre.py",
+        "        elif v < 0 and _RX_JUROS.search(d) and fin not in _JA_NA_DRE:\n",
+        "        elif v < 0 and _RX_JUROS.search(d):\n",
+        ["python3", "dre.py"],
+    ),
+    (
+        "o lucro do resumo volta a ser uma conta separada da do funil (18/12)",
+        "dre.py",
+        '        ("Lucro líquido", etapas[5]["valor"]),\n',
+        '        ("Lucro líquido", etapas[4]["valor"]),\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "o informativo (arrependimento) volta a somar no total das torneiras (18/12)",
+        "torneiras.py",
+        '    vs = [t["valor"] for t in lista or [] if t["valor"] is not None and not t["informativo"]]\n',
+        '    vs = [t["valor"] for t in lista or [] if t["valor"] is not None]\n',
+        ["python3", "torneiras.py"],
+    ),
+    (
+        "a devolucao COM NF volta a contar como imposto perdido (18/12)",
+        "torneiras.py",
+        '        if not _no_periodo(d, periodo) or str(d.get("nf_devolucao") or "").strip():\n',
+        '        if not _no_periodo(d, periodo):\n',
+        ["python3", "torneiras.py"],
+    ),
+    (
+        "torneira sem fonte volta a aparecer como zero na DRE (18/12)",
+        "dre.py",
+        '        if t["valor"] is None:\n            val = f\'<span style="color:#f0c060">{_h.escape(t["falta"])}</span>\'\n',
+        '        if False:\n            val = ""\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "as torneiras voltam a somar as poucas devolucoes do Studio quando o Controle MS nao responde (18/12)",
+        "dre.py",
+        '    if any("Não consegui ler" in str(a) for a in avisos or []):\n        raise RuntimeError("a planilha DEVOLUÇÕES não respondeu")\n',
+        '',
+        ["python3", "dre.py"],
+    ),
 ]
 
 
