@@ -6088,6 +6088,14 @@ MUTACOES = [
         "        pausa = _folga_escrita(60)\n",
         ["python3", "explicacao_metas.py"],
     ),
+    (
+        "a chave repetida no ESTADO_DE_PROCESSO volta a passar calada (18/12)",
+        "checar_alcance.py",
+        '        "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",\n',
+        ('        "bling_api.py:_ABA_CACHE": "aba da planilha, uma por processo",\n'
+         '        "bling_api.py:_ABA_CACHE": "aba da planilha (outra branch, outro texto)",\n'),
+        ["python3", "checar_alcance.py"],
+    ),
 ]
 
 
