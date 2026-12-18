@@ -5141,6 +5141,22 @@ def _meu_desempenho(conta):
         _g_ag_md, _g_as_md = _pc_md.agora_br, _md._assinaturas_guardadas
         _pc_md.agora_br = lambda: _dt_md(2026, 10, 26, 10, tzinfo=_pc_md.FUSO)
         _md._assinaturas_guardadas = lambda a, m: {}
+        # A TELA DESENHA PELO `st` DE OUTRO MÓDULO, E O DUPLO SÓ TROCA O DELA.
+        #
+        # As sub-abas Individual e Coletivo chamam `explicacao_metas.render()`
+        # — a explicação OFICIAL das metas, a mesma da Análise de Metas, em vez
+        # de um resumo escrito duas vezes. Esse módulo tem o `import streamlit`
+        # dele, e trocar só `meu_desempenho.st` deixava o Streamlit DE VERDADE
+        # desenhar no meio do teste: ele estoura em `_maybe_print_use_warning`
+        # com «'function' object has no attribute '_config_options'», porque
+        # fora do servidor não existe sessão nenhuma.
+        #
+        # É o mesmo cuidado que este cenário já tem com `analise_metas` e
+        # `abonos`, duas linhas abaixo. Duplo mais raso que a realidade não
+        # mede a tela: ele quebra nela.
+        import explicacao_metas as _expl_md
+        _g_expl_st = _expl_md.st
+        _expl_md.st = f
         try:
             # AS QUATRO SUB-ABAS, UMA A UMA (10/12). A tela virou Desempenho
             # com Visão Geral, Individual, Coletivo e Holerite, e cada uma
@@ -5302,6 +5318,12 @@ def _meu_desempenho(conta):
     finally:
         if "_fuso_md" in locals():
             _pc_md.FUSO = _fuso_md
+        # O `st` da explicação volta aqui, e não no meio: a tela é desenhada
+        # mais de uma vez neste cenário, e devolver cedo deixava o Streamlit
+        # de verdade à espreita para o próximo desenho que chamasse a
+        # explicação. Quem empresta devolve no fim.
+        if "_g_expl_st" in locals():
+            _expl_md.st = _g_expl_st
         (_md.st, _md.resumo_do_mes, _pc_md._buscar_board, _bat_md.mapa,
          _pc_md.username_do_login, _m) = _g
         _pc_md.MEMBROS_ATIVOS.clear()

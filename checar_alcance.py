@@ -843,6 +843,12 @@ def main():
         "metas_config.py:DEFAULTS": "padroes das metas",
         "metas_config.py:LABELS": "rotulos dos campos de meta",
         "cor_pedido.py:CORES": "registro de cores, montado no import",
+        # SCRIPT DE CONFERÊNCIA, E NÃO TELA (17/12). Este arquivo roda sozinho,
+        # pela linha de comando (`sys.path.insert` + `os.environ.setdefault` no
+        # topo): não existe processo do Streamlit compartilhado, nem segunda
+        # pessoa. A pergunta do verificador — "dois colaboradores ao mesmo
+        # tempo trocam isto entre si?" — não se aplica: só há um, e ele é o
+        # próprio script.
         "fechar_expediente_conferencia.py:POSTS": "registro de conferencias",
         "fechar_expediente_conferencia.py:AGENDA": "registro de conferencias: quando a rotina chamou os anuncios programados (17/12)",
         "placar.py:TV_STATUS": "estado da TV, que e uma tela so para todos",
