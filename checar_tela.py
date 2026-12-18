@@ -5259,8 +5259,37 @@ def _meu_desempenho(conta):
         _md.st = f2
         _md.pagina("Beatriz")
         _j2 = " ".join(_txt)
-        conta("Meu desempenho: no expediente e sem cartão rodando, a ociosidade avisa",
-              "Ociosidade detectada e sendo contabilizada" in _j2, _j2[:200])
+        # A FOLGA DO DIA (dono, 17/12): sem ociosidade somada hoje, o aviso é
+        # DISCRETO — o vermelho era o alarme falso de quem parou 5 minutos.
+        conta("Meu desempenho: sem cartão rodando e dentro da folga, aviso discreto",
+              "Folga do dia:" in _j2
+              and "Ociosidade detectada e sendo contabilizada" not in _j2, _j2[:300])
+        # E COM A FOLGA ESTOURADA o vermelho volta, pela MESMA tela: só o dado
+        # muda. `resumo_da_pessoa` recebe os trechos ociosos no formato real —
+        # os que `relogio_ponto.get_ociosidade_mes` devolve, com "data".
+        _txt.clear()
+        _ocio_est = {"beatriz51": {"disp": 9240.0, "ocio": 1290.0, "cards": 7950.0,
+                                   "buracos": [{"data": "2026-10-26", "minutos": 50.0,
+                                                "ini": None, "fim": None, "folga": 10},
+                                               {"data": "2026-10-26", "minutos": 25.0,
+                                                "ini": None, "fim": None, "folga": 5},
+                                               {"data": "2026-10-25", "minutos": 900.0,
+                                                "ini": None, "fim": None, "folga": 5}]}}
+        _res_est = {"beatriz51": _md.resumo_da_pessoa(
+            "beatriz51", _dados, _bon, _pont,
+            _dt_md(2026, 10, 26, 10, tzinfo=_pc_md.FUSO), _ocio_est)}
+        _res_est["beatriz51"]["dinheiro"] = _din["beatriz51"]
+        _md.resumo_do_mes = lambda a, m: _res_est
+        f3 = instalar()
+        for _k in ("markdown", "error", "warning", "success", "caption", "info"):
+            setattr(f3, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
+        _md.st = f3
+        _md.pagina("Beatriz")
+        _j3 = " ".join(_txt)
+        conta("Meu desempenho: estourada a folga do dia, volta a frase do dono",
+              "Ociosidade detectada e sendo contabilizada" in _j3
+              # 50+25 do dia 26; os 900 do dia 25 NÃO entram.
+              and "1h15" in _j3, _j3[:300])
     except Exception as e:
         conta("Meu desempenho: a tela monta", False, f"{type(e).__name__}: {e}")
     finally:

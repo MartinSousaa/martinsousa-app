@@ -1952,7 +1952,94 @@ GRACA_ENTRE_MIN = 5     # de um cartao ao seguinte
 # Alem das folgas por troca de tarefa, uma hora por dia trabalhado: banheiro,
 # cafe, agua, conversa rapida. A jornada e de 9h, menos 1h de almoco dao 8h no
 # relogio de ponto, e destas 8h so 7h sao cobradas como tempo de atividade.
+#
+# ESTE E O PADRAO, nao a resposta. A FOLGA DO DIA e configuravel por mes
+# (`metas_config.folga_ocio_dia_min`) e se le por `folga_ocio_dia()` — uma
+# pergunta, uma resposta (Forma 5). Quem ler a constante direto passa a
+# discordar da tela no primeiro mes em que o gestor mudar o numero.
 PAUSA_PESSOAL_MIN = 60
+
+# Memoria por (ano, mes) da folga ja lida. `ociosidade_do_dia` roda por dia e
+# por pessoa; ler a planilha dentro desse laco seria rede no meio da conta.
+#
+# COM PRAZO, e nao para sempre: o gestor muda a folga na configuracao de metas
+# e precisa ver o efeito, nao esperar um deploy. `metas_config.carregar_todas`
+# ja tem o seu proprio prazo (600s) e e limpa quando se salva; este so evita
+# refazer o filtro do dataframe a cada desenho.
+_folga_cache = {}
+FOLGA_CACHE_SEG = 120
+
+
+def folga_ocio_dia(ano=None, mes=None, cfg=None):
+    """Minutos de ociosidade permitidos POR DIA, no mes pedido.
+
+    Vem da configuracao de metas; `PAUSA_PESSOAL_MIN` e o padrao e tambem a
+    rede de seguranca — planilha fora do ar devolve o padrao, nunca zero (zero
+    faria o alerta voltar a disparar aos 5 minutos, que e o defeito que esta
+    folga existe para resolver).
+
+    `cfg` e a configuracao do mes JA LIDA (as telas carregam uma por apuracao).
+    Com ela nao se le a planilha de novo — e e a mesma chave, entao a resposta
+    e a mesma.
+    """
+    if cfg is not None:
+        try:
+            _v = float(cfg.get("folga_ocio_dia_min", PAUSA_PESSOAL_MIN))
+        except Exception:
+            _v = float(PAUSA_PESSOAL_MIN)
+        return _v if _v >= 0 else float(PAUSA_PESSOAL_MIN)
+    if ano is None or mes is None:
+        _ag = agora_br()
+        ano, mes = (ano if ano is not None else _ag.year,
+                    mes if mes is not None else _ag.month)
+    # `time` AQUI DENTRO, com apelido: no topo deste modulo `time` e a CLASSE
+    # do datetime (linha 9), e um `import time` de modulo a sobrescreveria.
+    import time as _t_fg
+    chave = (int(ano), int(mes))
+    _ja = _folga_cache.get(chave)
+    if _ja and (_t_fg.time() - _ja[0]) < FOLGA_CACHE_SEG:
+        return _ja[1]
+    valor = float(PAUSA_PESSOAL_MIN)
+    try:
+        import metas_config as _mc
+        _v = float((_mc.carregar_config(int(ano), int(mes)) or {})
+                   .get("folga_ocio_dia_min", PAUSA_PESSOAL_MIN))
+        if _v >= 0:
+            valor = _v
+    except Exception:
+        pass
+    _folga_cache[chave] = (_t_fg.time(), valor)
+    return valor
+
+
+def ociosidade_de_hoje(buracos, dia=None):
+    """Minutos ociosos ACUMULADOS no dia, a partir dos trechos ja medidos. Pura.
+
+    `buracos` e a lista que `relogio_ponto.get_ociosidade_mes` devolve — cada
+    item com "data" e "minutos", e cada "minutos" ja descontado das folgas de
+    10 e 5 minutos de `ociosidade_do_dia`. Somar aqui e a MESMA conta de
+    sempre: nao se mede nada de novo, so se separa o dia de hoje.
+
+    A data do buraco vem como texto "AAAA-MM-DD" (`relogio_ponto:130`), e o
+    auto-teste de la usa `date`: por isso os dois lados passam por `str`.
+    """
+    if dia is None:
+        dia = agora_br().date()
+    alvo = str(dia)[:10]
+    return float(sum(float(b.get("minutos") or 0) for b in (buracos or [])
+                     if str(b.get("data") or "")[:10] == alvo))
+
+
+def situacao_da_folga(ocio_hoje_min, folga_min=None):
+    """(usados, restam, estourou) da folga do dia. Pura.
+
+    Uma resposta so para a tela da equipe (`meu_desempenho`) e para o aviso no
+    Trello (`alertas_trello`): dois avisos que dizem a mesma coisa nao podem
+    decidir cada um pelo seu lado.
+    """
+    folga = float(PAUSA_PESSOAL_MIN if folga_min is None else folga_min)
+    usados = max(float(ocio_hoje_min or 0.0), 0.0)
+    return usados, max(folga - usados, 0.0), usados > folga
 
 
 def _unir(intervalos):
@@ -3834,6 +3921,39 @@ if __name__ == "__main__":
     _br = agora_br()
 
     ok("agora_br devolve datetime", isinstance(_br, datetime))
+
+    # ── A FOLGA DE OCIOSIDADE DO DIA (dono, 17/12) ───────────────────────────
+    #
+    # Uma pergunta, uma resposta: a tela da equipe, o aviso no Trello e a conta
+    # do mes leem DAQUI. Tres respostas para "quanto se pode parar por dia"
+    # passariam a discordar — a questao seria so quando.
+    ok("sem planilha, a folga do dia cai no padrao, e nunca em zero",
+       folga_ocio_dia(2026, 12) == float(PAUSA_PESSOAL_MIN)
+       and PAUSA_PESSOAL_MIN > 0)
+    ok("a configuracao do mes manda, quando vem junto",
+       folga_ocio_dia(cfg={"folga_ocio_dia_min": 90}) == 90.0
+       # Valor sujo na planilha nao vira folga zero: zero devolveria o alerta
+       # aos 5 minutos, que e o defeito que esta folga calou.
+       and folga_ocio_dia(cfg={"folga_ocio_dia_min": "x"}) == float(PAUSA_PESSOAL_MIN)
+       and folga_ocio_dia(cfg={}) == float(PAUSA_PESSOAL_MIN)
+       # Numero NEGATIVO gravado a mao tambem cai no padrao: folga negativa
+       # faria `situacao_da_folga` dizer "estourou" no primeiro minuto parado.
+       and folga_ocio_dia(cfg={"folga_ocio_dia_min": -5}) == float(PAUSA_PESSOAL_MIN)
+       and folga_ocio_dia(cfg={"folga_ocio_dia_min": 0}) == 0.0)
+    _bur_t = [{"data": "2026-12-17", "minutos": 20.0},
+              {"data": "2026-12-17", "minutos": 5.5},
+              {"data": "2026-12-16", "minutos": 99.0}]
+    ok("ociosidade_de_hoje soma so o dia pedido",
+       ociosidade_de_hoje(_bur_t, date(2026, 12, 17)) == 25.5
+       and ociosidade_de_hoje(_bur_t, "2026-12-16") == 99.0
+       and ociosidade_de_hoje(_bur_t, date(2026, 12, 15)) == 0.0
+       and ociosidade_de_hoje(None, date(2026, 12, 17)) == 0.0)
+    ok("situacao_da_folga: usados, restam e se estourou",
+       situacao_da_folga(25.0, 60.0) == (25.0, 35.0, False)
+       # NA folga ainda nao estourou: o alerta volta DEPOIS dela, nao nela.
+       and situacao_da_folga(60.0, 60.0) == (60.0, 0.0, False)
+       and situacao_da_folga(60.5, 60.0)[2] is True
+       and situacao_da_folga(None, 60.0) == (0.0, 60.0, False))
 
     # A ORDEM AQUI IMPORTA, e custou uma mutação para descobrir.
     #
