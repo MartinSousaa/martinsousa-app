@@ -779,6 +779,10 @@ def main():
         # atualizacao por processo (`em_fundo` recusa a segunda).
         "indice_anuncios.py:_ESTADO": "andamento da atualizacao do indice das contas, que sao de todos",
         "indice_anuncios.py:_INDICE": "copia em memoria do indice de anuncios, igual para todos",
+        # A gravacao da BASE DE VENDAS (18/12) e do dono, e UMA por processo
+        # (`iniciar` recusa a segunda): a BASE e uma so, e duas gravando juntas
+        # escreveriam na mesma linha.
+        "base_vendas_gravar.py:_ESTADO": "leitura/gravacao da BASE DE VENDAS, que e uma so para todos",
         # A conferencia (15/12) roda em Thread e e UMA por processo: a `vez`
         # diz de que sessao e o resultado (`adotar_conferencia`), e a segunda
         # conferencia e recusada enquanto a primeira roda.

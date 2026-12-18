@@ -539,6 +539,162 @@ def comparar(base, lidas, plataformas):
             "pedidos": len(b)}
 
 
+# ── Gravação na BASE (dono, 15/12) ───────────────────────────────────────────
+# Onde cada coluna da venda mora na BASE DE VENDAS 2026. As demais colunas
+# (A, B, Q–AF, AH, AJ–AR, e K, M, AG, AI se a última linha tiver fórmula
+# nelas) recebem a fórmula da última linha preenchida, em R1C1.
+LETRA = {"data": "C", "situacao": "D", "plataforma": "E", "pedido": "F",
+         "sku": "G", "produto": "H", "qtd": "I", "preco": "J", "total": "K",
+         "desconto": "L", "comissao": "N", "frete": "O", "reembolso_flex": "P"}
+ULTIMA_COLUNA = "AR"
+# Fora das listas do dono: fórmula na última linha estende; valor fica vazio,
+# e a prévia avisa. K é a exceção: "Total dos Produtos" é coluna da venda
+# (01/12, no topo deste arquivo) — sem fórmula, recebe o total lido.
+FORA_DAS_LISTAS = ("K", "M", "AG", "AI")
+DIAS_POR_BLOCO = 7
+
+
+def _indice(letra):
+    n = 0
+    for ch in letra:
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def _letra(i):
+    s, i = "", i + 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+N_COLUNAS = _indice(ULTIMA_COLUNA) + 1
+
+
+def _norm_txt(t):
+    """Chave de texto: sem espaço duplo, sem caixa. O nome com '+' e '()'
+    passa como está — é texto, não padrão."""
+    return " ".join(str(t if t is not None else "").split()).casefold()
+
+
+def chave_venda(plataforma, pedido, produto):
+    """Plataforma + Pedido + Produto: o que diz que a venda JÁ está na BASE."""
+    return (_norm_txt(plataforma), _norm_txt(_pedido_txt(pedido)), _norm_txt(produto))
+
+
+def ultima_linha_com_pedido(coluna, primeira=1):
+    """Número da linha (1-based) da última célula de Pedido preenchida.
+
+    `coluna`: a matriz de uma coluna que a Graph devolve ([[v], [v], ...]),
+    começando na linha `primeira`. O tamanho declarado não conta (Forma 10):
+    vale a última célula que TEM pedido."""
+    ult = 0
+    for i, cel in enumerate(coluna or []):
+        v = cel[0] if isinstance(cel, (list, tuple)) and cel else cel
+        if str(v if v is not None else "").strip():
+            ult = i
+    return primeira + ult if coluna else 0
+
+
+def chaves_existentes(linhas):
+    """{chave} das linhas da BASE. `linhas`: [[plataforma, pedido, sku, produto]]
+    (as colunas E:H como a Graph devolve)."""
+    return {chave_venda(l[0], l[1], l[3]) for l in linhas or []
+            if len(l) >= 4 and str(l[1] if l[1] is not None else "").strip()}
+
+
+def vendas_novas(lidas, existentes):
+    """As vendas lidas que a BASE não tem, sem repetir dentro da própria
+    leitura, na ordem data → plataforma → pedido. Itens do mesmo pedido saem
+    em linhas seguidas."""
+    vistas, fora = set(existentes), []
+    for l in sorted(lidas, key=lambda x: (str(x.get("data") or ""), x["plataforma"],
+                                           x["pedido"])):
+        k = chave_venda(l["plataforma"], l["pedido"], l["produto"])
+        if k in vistas:
+            continue
+        vistas.add(k)
+        fora.append(l)
+    return fora
+
+
+def data_serial(d):
+    """date → número de série do Excel (o que a célula de data guarda)."""
+    from datetime import date
+    return (d - date(1899, 12, 30)).days
+
+
+def modelo_da_linha(formulas_r1c1, formatos):
+    """Do que a última linha preenchida tem, o que cada linha nova recebe.
+
+    {"formulas": {i: "=..."}, "formatos": [..], "avisos": [...]}. Pura."""
+    f = list(formulas_r1c1 or [])[:N_COLUNAS] + [""] * N_COLUNAS
+    fmt = list(formatos or [])[:N_COLUNAS] + ["General"] * N_COLUNAS
+    venda = {_indice(x) for x in LETRA.values()}
+    formulas, avisos = {}, []
+    for i in range(N_COLUNAS):
+        txt = f[i] if isinstance(f[i], str) else ""
+        letra = _letra(i)
+        if txt.startswith("="):
+            if i in venda and letra != "K":
+                avisos.append(f"{letra} tem fórmula na última linha, mas é coluna da "
+                              "venda: o Studio grava o valor.")
+                continue
+            formulas[i] = txt
+        elif i not in venda and str(f[i] if f[i] is not None else "").strip():
+            avisos.append(f"{letra} tem VALOR (não fórmula) na última linha: fica vazia "
+                          "nas linhas novas.")
+    return {"formulas": formulas, "formatos": fmt[:N_COLUNAS], "avisos": avisos}
+
+
+def _texto_celula(v):
+    """Texto que a Graph não pode reinterpretar. Pedido de 16 dígitos virando
+    número perde o último (o Excel guarda 15); nome começando com = + - @
+    virando fórmula quebra a linha. O apóstrofo diz "é texto" ao Excel."""
+    t = str(v if v is not None else "")
+    if t[:1] in ("=", "+", "-", "@") or (t.strip().isdigit() and len(t.strip()) > 15):
+        return "'" + t
+    return t
+
+
+def linha_da_base(venda, modelo, sku=""):
+    """A linha da matriz (A..AR) de uma venda: valor nas colunas da venda,
+    fórmula onde o modelo tem, "" no resto. Pura."""
+    lin = [""] * N_COLUNAS
+    for i, txt in modelo["formulas"].items():
+        lin[i] = txt
+    for campo, letra in LETRA.items():
+        i = _indice(letra)
+        if campo == "total" and i in modelo["formulas"]:
+            continue
+        if campo == "sku":
+            v = sku or ""
+        elif campo == "data":
+            v = data_serial(venda["data"]) if venda.get("data") else ""
+        else:
+            v = venda.get(campo)
+        if campo in ("situacao", "plataforma", "pedido", "sku", "produto"):
+            v = _texto_celula(v)
+        lin[i] = "" if v is None else v
+    return lin
+
+
+def blocos_de_dias(inicio, fim, dias=DIAS_POR_BLOCO):
+    """[(ini, fim)] de no máximo `dias` dias, de `inicio` a `fim`."""
+    fora, d = [], inicio
+    while d <= fim:
+        f = min(d + timedelta(days=dias - 1), fim)
+        fora.append((d, f))
+        d = f + timedelta(days=1)
+    return fora
+
+
+def texto_previa(novas, inicio, fim, sem_sku):
+    return (f"{len(novas)} venda(s) nova(s) de {inicio:%d/%m} a {fim:%d/%m} · "
+            f"{len(sem_sku)} sem SKU no histórico")
+
+
 # ── Conferência ──────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import sys
@@ -740,6 +896,70 @@ if __name__ == "__main__":
        "/pedidos/vendas/1" in _gets and "/pedidos/vendas/2" not in _gets)
     ok("cadeia Bling: o pedido Shein vira linha Shein1",
        [l["plataforma"] for l in linhas_bling("lg", _lb["detalhes"], _canais)] == ["Shein1"])
+
+    # ── Gravação na BASE: a entrada vem da cadeia (linhas_ml / linhas_shopee).
+    ok("ULTIMA_COLUNA: a BASE vai até AR, 44 colunas",
+       ULTIMA_COLUNA == "AR" and _indice(ULTIMA_COLUNA) + 1 == N_COLUNAS == 44)
+    ok("_norm_txt: espaço duplo e caixa não contam; + ( ) seguem como texto",
+       _norm_txt("Carimbo  Para + KIT (2)") == "carimbo para + kit (2)"
+       and _norm_txt(None) == "" and _norm_txt(" A ") == "a")
+    ok("letras: A=0, P=15, AR=43", _indice("A") == 0 and _indice("P") == 15
+       and _indice("AR") == 43 and _letra(43) == "AR" and N_COLUNAS == 44)
+    _colF = [["Pedido"], ["1"], [2000011032061653], [""], ["X9"], [None], [""]]
+    ok("última linha com Pedido ignora o vazio do fim (Forma 10)",
+       ultima_linha_com_pedido(_colF, 1) == 5)
+    ok("coluna vazia: linha 0", ultima_linha_com_pedido([], 1) == 0)
+    _exist = chaves_existentes([["Shopee1", "261105FRBRY195", "MS-624",
+                                 "Carimbo Para Chá De Bebê  Revelação + KIT (2)"],
+                                ["MercadoLivre4", 2000011032061653.0, "", "Kit A"]])
+    _lidas = _sh2 + _cadeia
+    _nv = vendas_novas(_lidas, _exist)
+    ok("já na BASE não volta: o nome real com + ( ) e espaço duplo casa",
+       [l["produto"] for l in _nv] == ["Kit B"])
+    ok("rodar de novo não grava nada",
+       vendas_novas(_lidas, _exist | {chave_venda(l["plataforma"], l["pedido"], l["produto"])
+                                      for l in _nv}) == [])
+    ok("a mesma venda lida duas vezes entra uma vez",
+       len(vendas_novas(_cadeia + _cadeia, set())) == 2)
+    ok("data em número de série do Excel", data_serial(date(2026, 11, 5)) == 46331)
+    _mod_f = [""] * 44
+    _mod_f[0] = "=MONTH(RC[2])"
+    _mod_f[10] = "=RC[-2]*RC[-1]"
+    _mod_f[12] = "=IFERROR(VLOOKUP(RC[-6],'PREÇO DE CUSTO.'!C2:C5,4,0),0)"
+    _mod_f[32] = "123"
+    _mod_f[16] = "=RC[-6]-RC[-5]"
+    _mod_f[2] = "=TODAY()"
+    _mod = modelo_da_linha(_mod_f, ["dd/mm/yyyy"] * 44)
+    ok("modelo: fórmula de A, K, M e Q estende",
+       set(_mod["formulas"]) == {0, 10, 12, 16})
+    ok("modelo: valor em AG e fórmula em coluna da venda (C) viram aviso",
+       any(a.startswith("AG ") for a in _mod["avisos"])
+       and any(a.startswith("C ") for a in _mod["avisos"]))
+    _lin = linha_da_base(_nv[0], _mod, sku="MS-220")
+    ok("linha: valores da venda nas letras da BASE",
+       _lin[_indice("E")] == "MercadoLivre4" and _lin[_indice("G")] == "MS-220"
+       and _lin[_indice("H")] == "Kit B" and _lin[_indice("I")] == 1.0
+       and _lin[_indice("C")] == 46331 and _lin[_indice("P")] == 3.21)
+    ok("linha: pedido de 16 dígitos vai como TEXTO (o Excel guarda 15)",
+       _lin[_indice("F")] == "'2000011032061653")
+    ok("linha: K com fórmula fica com a fórmula; sem fórmula recebe o total",
+       _lin[10] == "=RC[-2]*RC[-1]"
+       and linha_da_base(_nv[0], modelo_da_linha([""] * 44, None))[10] == 24.99)
+    ok("linha: produto que começa com + ou = não vira fórmula",
+       linha_da_base({**_nv[0], "produto": "+ KIT (2)"}, _mod)[7] == "'+ KIT (2)"
+       and linha_da_base({**_nv[0], "produto": "= X"}, _mod)[7] == "'= X")
+    ok("linha: SKU não achado fica vazio, frete não lido fica vazio",
+       linha_da_base({**_nv[0], "frete": None}, _mod)[_indice("G")] == ""
+       and linha_da_base({**_nv[0], "frete": None}, _mod)[_indice("O")] == "")
+    ok("linha: 44 colunas, coluna sem fórmula nem venda fica vazia",
+       len(_lin) == 44 and _lin[_indice("AI")] == "" and _lin[_indice("AG")] == "")
+    ok("blocos de 7 dias cobrem o período sem buraco",
+       blocos_de_dias(date(2026, 11, 5), date(2026, 11, 20))
+       == [(date(2026, 11, 5), date(2026, 11, 11)), (date(2026, 11, 12), date(2026, 11, 18)),
+           (date(2026, 11, 19), date(2026, 11, 20))])
+    ok("prévia no formato do dono",
+       texto_previa([1, 2], date(2026, 11, 5), date(2026, 11, 6), [1])
+       == "2 venda(s) nova(s) de 05/11 a 06/11 · 1 sem SKU no histórico")
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
