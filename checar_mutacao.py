@@ -5488,8 +5488,8 @@ MUTACOES = [
     (
         'a aba de cabecalho velho volta a receber a linha pela ordem do codigo (11/11)',
         "estoque.py",
-        [("    a.append_rows([[str(l.get(c, \"\")) for c in cab] for l in linhas],",
-          "    a.append_rows([[str(l.get(c, \"\")) for c in colunas] for l in linhas],")],
+        [("    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
+          "    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
         None,
         ["python3", "estoque.py"],
     ),
