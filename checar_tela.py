@@ -4239,7 +4239,7 @@ def _visao_dre(conta):
                             "Porta 2 Relógio + Jóias", 1, 200.0, 80.0, 30.0, 10.0, 5.0, 12.0, 8.0,
                             0, 55.0]], columns=_cols)
     _g = (_cms_d.ler, _pv_d._folha, _pv_d._custo_fixo, _pv_d._nao_operacional, _dre._assinaturas,
-          _au_d.eh_dono, _dre._bling)
+          _au_d.eh_dono, _dre._bling, _dre._lancamentos, _dre._devolucoes, _dre._movs_estoque)
     _textos = []
     _falso = instalar()
     _falso.markdown = lambda t, *a, **k: _textos.append(str(t))
@@ -4255,6 +4255,16 @@ def _visao_dre(conta):
         _pv_d._custo_fixo = lambda a, m: 20.0
         _pv_d._nao_operacional = lambda a, m: 5.0
         _dre._assinaturas = lambda a, m: 3.0
+        # Os Extratos na forma de `lancamentos.do_mes` (18/12): rendimento e IOF.
+        _dre._lancamentos = lambda a, ms: [
+            {"valor": 0.66, "descricao": "RENDIMENTOS REND PAGO APLIC AUT MAIS", "finalidade": "APLICACAO"},
+            {"valor": -10.07, "descricao": "IOF", "finalidade": "OUTROS"}]
+        # Devoluções e estoque na forma real (18/12, torneiras).
+        _dre._devolucoes = lambda: [{"data_solic": f"{_hoje.year}-{_m:02d}-10",
+                                     "data_venda": f"{_hoje.year}-{_m:02d}-03", "valor": 200.0,
+                                     "frete": 25.0, "nf_devolucao": "", "motivo": "PRODUTO DANIFICADO",
+                                     "pedido": "2000014591099729", "produto": "Porta 2 Relógio + Jóias"}]
+        _dre._movs_estoque = lambda: []
         # O Bling faturou muito mais que a BASE: a DRE avisa (09/11).
         _dre._bling = lambda a, ms: {m: 100000.0 for m in ms}
         _au_d.eh_dono = lambda u: True
@@ -4268,13 +4278,18 @@ def _visao_dre(conta):
               "diferença de" not in _j, "")
         conta("DRE: BASE com menos vendas que o Bling vira aviso de mês incompleto",
               "o Bling faturou" in _j and "está incompleta" in _j, _j[:200])
+        conta("DRE: o resumo do topo desenha o lucro, o «De cada R$ 100» e o PRONAMP inteiro",
+              all(t in _j for t in ("Lucro líquido", "De cada R$ 100 vendidos", "O que merece atenção",
+                                    "(+) Resultado financeiro — rendimento")), _j[:300])
+        conta("DRE: o cartão 🚰 Torneiras abertas aparece no resumo",
+              "🚰 Torneiras abertas" in _j, _j[:300])
     except (_Rerun, _Parou):
         conta("DRE: a tela monta", True, "")
     except Exception as e:
         conta("DRE: a tela monta", False, f"{type(e).__name__}: {e}")
     finally:
         (_cms_d.ler, _pv_d._folha, _pv_d._custo_fixo, _pv_d._nao_operacional, _dre._assinaturas,
-         _au_d.eh_dono, _dre._bling) = _g
+         _au_d.eh_dono, _dre._bling, _dre._lancamentos, _dre._devolucoes, _dre._movs_estoque) = _g
         _dre.dados.clear()
 
 
@@ -5134,6 +5149,22 @@ def _meu_desempenho(conta):
         _g_ag_md, _g_as_md = _pc_md.agora_br, _md._assinaturas_guardadas
         _pc_md.agora_br = lambda: _dt_md(2026, 10, 26, 10, tzinfo=_pc_md.FUSO)
         _md._assinaturas_guardadas = lambda a, m: {}
+        # A TELA DESENHA PELO `st` DE OUTRO MÓDULO, E O DUPLO SÓ TROCA O DELA.
+        #
+        # As sub-abas Individual e Coletivo chamam `explicacao_metas.render()`
+        # — a explicação OFICIAL das metas, a mesma da Análise de Metas, em vez
+        # de um resumo escrito duas vezes. Esse módulo tem o `import streamlit`
+        # dele, e trocar só `meu_desempenho.st` deixava o Streamlit DE VERDADE
+        # desenhar no meio do teste: ele estoura em `_maybe_print_use_warning`
+        # com «'function' object has no attribute '_config_options'», porque
+        # fora do servidor não existe sessão nenhuma.
+        #
+        # É o mesmo cuidado que este cenário já tem com `analise_metas` e
+        # `abonos`, duas linhas abaixo. Duplo mais raso que a realidade não
+        # mede a tela: ele quebra nela.
+        import explicacao_metas as _expl_md
+        _g_expl_st = _expl_md.st
+        _expl_md.st = f
         try:
             # AS QUATRO SUB-ABAS, UMA A UMA (10/12). A tela virou Desempenho
             # com Visão Geral, Individual, Coletivo e Holerite, e cada uma
@@ -5295,6 +5326,12 @@ def _meu_desempenho(conta):
     finally:
         if "_fuso_md" in locals():
             _pc_md.FUSO = _fuso_md
+        # O `st` da explicação volta aqui, e não no meio: a tela é desenhada
+        # mais de uma vez neste cenário, e devolver cedo deixava o Streamlit
+        # de verdade à espreita para o próximo desenho que chamasse a
+        # explicação. Quem empresta devolve no fim.
+        if "_g_expl_st" in locals():
+            _expl_md.st = _g_expl_st
         (_md.st, _md.resumo_do_mes, _pc_md._buscar_board, _bat_md.mapa,
          _pc_md.username_do_login, _m) = _g
         _pc_md.MEMBROS_ATIVOS.clear()

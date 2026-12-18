@@ -779,6 +779,14 @@ def main():
         # atualizacao por processo (`em_fundo` recusa a segunda).
         "indice_anuncios.py:_ESTADO": "andamento da atualizacao do indice das contas, que sao de todos",
         "indice_anuncios.py:_INDICE": "copia em memoria do indice de anuncios, igual para todos",
+        # A gravacao da BASE DE VENDAS (18/12) e do dono, e UMA por processo
+        # (`iniciar` recusa a segunda): a BASE e uma so, e duas gravando juntas
+        # escreveriam na mesma linha.
+        "base_vendas_gravar.py:_ESTADO": "leitura/gravacao da BASE DE VENDAS, que e uma so para todos",
+        # O bipe (18/12): as linhas que ESTE processo gravou desde a ultima
+        # leitura do estoque. Sao de todos, como o cache de `carregar` que
+        # elas completam; `_limpar_cache` as esquece.
+        "estoque.py:_ANEXADAS": "linhas gravadas desde a leitura em cache do estoque, que e de todos",
         # A conferencia (15/12) roda em Thread e e UMA por processo: a `vez`
         # diz de que sessao e o resultado (`adotar_conferencia`), e a segunda
         # conferencia e recusada enquanto a primeira roda.
@@ -843,6 +851,12 @@ def main():
         "metas_config.py:DEFAULTS": "padroes das metas",
         "metas_config.py:LABELS": "rotulos dos campos de meta",
         "cor_pedido.py:CORES": "registro de cores, montado no import",
+        # SCRIPT DE CONFERÊNCIA, E NÃO TELA (17/12). Este arquivo roda sozinho,
+        # pela linha de comando (`sys.path.insert` + `os.environ.setdefault` no
+        # topo): não existe processo do Streamlit compartilhado, nem segunda
+        # pessoa. A pergunta do verificador — "dois colaboradores ao mesmo
+        # tempo trocam isto entre si?" — não se aplica: só há um, e ele é o
+        # próprio script.
         "fechar_expediente_conferencia.py:POSTS": "registro de conferencias",
         "fechar_expediente_conferencia.py:AGENDA": "registro de conferencias: quando a rotina chamou os anuncios programados (17/12)",
         "placar.py:TV_STATUS": "estado da TV, que e uma tela so para todos",
@@ -1175,6 +1189,71 @@ def main():
                     f"existe. Foi a triagem \"Porta 2 Relógio + Jóias\" "
                     f"(30/10).")
     print(f"ok    {_vistas_rx} busca(s) de texto do pandas varrida(s)")
+
+    # ── CHAVE REPETIDA EM LITERAL DE DICIONARIO (18/12) ────────────────────
+    #
+    # Em 17/12 TRES conversas corrigiram a mesma linha no mesmo dia, cada uma
+    # na sua branch, e a `homologacao` chegou a carregar a chave
+    # "fechar_expediente_conferencia.py:AGENDA" DUAS vezes dentro do
+    # ESTADO_DE_PROCESSO deste arquivo, com textos diferentes. Nenhum
+    # verificador reclamou: chave repetida em literal de dicionario e legal
+    # em Python, e a SEGUNDA vence calada.
+    #
+    # E a Forma 5 no sentido literal — a mesma pergunta com duas respostas —
+    # e ela nasce sozinha do fluxo de branches paralelas, sem ninguem errar.
+    #
+    # A VARREDURA E DE TODO LITERAL, e nao so do ESTADO_DE_PROCESSO: parar no
+    # dicionario onde o sintoma apareceu e a Forma 1. Medido em 18/12: zero
+    # repetidas no repositorio inteiro, entao ela nasce sem divida herdada.
+    #
+    # POR AST, E COMPARANDO CHAVE COM CHAVE. Por texto a guarda se acharia a
+    # si mesma; e em tempo de execucao nao adianta olhar, porque o dicionario
+    # JA colapsou a duplicata — `len()` nao ve o que se perdeu.
+    #
+    # O que ela NAO pega, dito em voz alta: chave que vem de variavel ou
+    # f-string (nao da para saber aqui, e chutar seria alarme falso) e a
+    # colisao entre tipos que o Python junta, como `True` e `1` — ali ela
+    # trata como chaves diferentes, de proposito, para nao acusar inocente.
+    #
+    # E ELA LE OS `checar_*.py` TAMBEM. `_arquivos()` pula todo verificador,
+    # e o ESTADO_DE_PROCESSO vive DENTRO deste arquivo: a primeira versao
+    # desta guarda ficou verde com a chave duplicada de volta, porque nao
+    # lia o dicionario para o qual foi escrita (Forma 3). Quem achou foi a
+    # mutacao. O risco que justifica aquele `pula` e a guarda de TEXTO se
+    # achar a si mesma; aqui a comparacao e chave com chave, entao nao ha.
+    _vistas_ch = 0
+    _alvos_ch = list(_arquivos()) + sorted(
+        _n for _n in os.listdir(".")
+        if _n.startswith("checar_") and _n.endswith(".py"))
+    for _nome_ch in _alvos_ch:
+        try:
+            _arv_ch = ast.parse(open(_nome_ch, encoding="utf-8").read())
+        except (SyntaxError, OSError):
+            continue
+        for _no_ch in ast.walk(_arv_ch):
+            if not isinstance(_no_ch, ast.Dict):
+                continue
+            _vistas_ch += 1
+            _vistos_ch = {}
+            for _k_ch in _no_ch.keys:
+                if not (isinstance(_k_ch, ast.Constant)
+                        and isinstance(_k_ch.value,
+                                       (str, int, float, bool, type(None)))):
+                    continue
+                _ass_ch = (type(_k_ch.value).__name__, _k_ch.value)
+                if _ass_ch in _vistos_ch:
+                    reprova(
+                        f"{_nome_ch}:{_k_ch.lineno} — a chave "
+                        f"{_k_ch.value!r} ja aparece na linha "
+                        f"{_vistos_ch[_ass_ch]} do mesmo dicionario. Em "
+                        f"Python isso nao da erro: a SEGUNDA vence, e a "
+                        f"primeira some calada. Uma pergunta, uma resposta — "
+                        f"apague a que sobra ou junte as duas. (Em 17/12 tres "
+                        f"branches escreveram a mesma isencao e a "
+                        f"`homologacao` ficou com ela duas vezes.)")
+                else:
+                    _vistos_ch[_ass_ch] = _k_ch.lineno
+    print(f"ok    {_vistas_ch} literal(is) de dicionario varrido(s)")
 
     # ── CABEÇALHO DE TABELA ALINHADO COM O VALOR (30/10) ──────────────────
     #

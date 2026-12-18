@@ -263,15 +263,6 @@ def linha_de_falha(lote, conta, it, quem, agora, reativar_em, msg):
     return l
 
 
-def flex_a_tentar(registros):
-    """[registro + _linha] que ficaram com Flex e não foram resolvidos. Pura."""
-    return [{**r, "_linha": i, "item": str(r.get("item")), "acao": "flex",
-             "status_antes": ANTES_FLEX}
-            for i, r in enumerate(registros, 2)
-            if str(r.get("status_antes") or "") == FLEX_PENDENTE
-            and not str(r.get("reativado_em") or "").strip()]
-
-
 # ── ZERAR VARIAÇÃO (dono, 18/12, Processo #) ─────────────────────────────────
 # O ML não pausa uma variação: pausa o anúncio inteiro. Linha com «ID da
 # variação» ZERA o estoque daquela variação, e guarda o que ela tinha.
@@ -1072,6 +1063,38 @@ def marcar_resultado(marcas):
                         value_input_option="RAW")
 
 
+# ── REFAZER SÓ OS QUE DERAM ERRO (dono, 18/12) ───────────────────────────────
+# O motivo vem gravado na memória (`resultado`). O que não adianta repetir
+# fica de fora — repetir só gastaria chamada e encheria a lista.
+NAO_REPETE = ("under_review", "closed", "já estava desativado", "já estava com estoque 0",
+              "not_modifiable", "não existe", "não é da", "não tem este anúncio", NADA_FULL,
+              "não mexido", "não mexo", "situação «", SEM_FISICO, "nada mudou", ESTOQUE_VOLTOU)
+
+
+def adianta_repetir(motivo):
+    m = str(motivo or "").strip().lower()
+    return bool(m) and not any(p.lower() in m for p in NAO_REPETE)
+
+
+def erros_da_desativacao(registros):
+    """(nome da última operação com erro, [registro + _linha]) — as linhas que
+    NÃO mudaram ao desativar (tela ou programado) e que adianta repetir. Pura."""
+    fora = [{**r, "_linha": i, "item": str(r.get("item"))} for i, r in enumerate(registros, 2)
+            if str(r.get("status_antes") or "") in ("", FLEX_PENDENTE)
+            and not str(r.get("pausado_em") or "").strip()
+            and not str(r.get("reativado_em") or "").strip()
+            and adianta_repetir(r.get("resultado"))]
+    if not fora:
+        return "", []
+    ultima = str(fora[-1].get("lote") or "")
+    return ultima, [r for r in fora if str(r.get("lote") or "") == ultima]
+
+
+def erros_da_reativacao(pendentes_):
+    """As pendentes cuja última tentativa de reativar falhou e adianta repetir. Pura."""
+    return [r for r in pendentes_ if adianta_repetir(r.get("resultado"))]
+
+
 def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
     """Desativa e reativa o que venceu. Síncrono: roda fora do Studio.
     Devolve (ok, falhas) da reativação."""
@@ -1605,12 +1628,13 @@ if __name__ == "__main__":
     # Quem ficou com Flex vai para a memória e o «Tentar de novo» o acha.
     _pend = [dict(zip(COLUNAS, linha_flex_pendente("Natal + (2)", "ml1", {"item": "F1", "titulo": "Caneca + Pires"},
                                                     "Léo", datetime(2026, 12, 18, 15, 0), "", "o ML aceitou…")))]
-    _tent = flex_a_tentar(_pend)
+    _nome_t, _tent0 = erros_da_desativacao(_pend)
     ok("ficou com Flex: memória sem pausado_em, na Reativação (religa) e no «Tentar de novo»",
        _pend[0]["pausado_em"] == "" and _pend[0]["status_antes"] == FLEX_PENDENTE
        and [x["item"] for x in pendentes(_pend)] == ["F1"]     # 18/12: a reativação religa (regra do dono)
-       and [(x["item"], x["acao"], x["status_antes"], x["_linha"]) for x in _tent] == [("F1", "flex", "flex", 2)])
+       and _nome_t == "Natal + (2)" and [(x["item"], x["_linha"]) for x in _tent0] == [("F1", 2)])
     _flex["F1"] = True
+    _tent = conferir_ml("ml1", "t", "55", _tent0, _req_f)["pausar"]   # o «Tentar de novo» confere de novo
     _ft, _ = executor("ml1", "t", "paused", _req_f)
     _rt = _ft(_tent)
     ok("«Tentar de novo» pela cadeia: tira o Flex e a linha vira «flex» com hora (a reativação religa)",
@@ -1856,6 +1880,28 @@ if __name__ == "__main__":
     ok("toda falha da conferência chega à memória (antes: só a tela, cortada em 300)",
        [(it["item"], okk) for it, okk, _m in _chegou] == [("A1", False), ("A2", False)]
        and _chegou[1][2].startswith(NADA_FULL))
+
+    # «Tentar de novo os que deram erro» (18/12): só o que adianta repetir, da
+    # última operação com erro.
+    _ag_e = datetime(2026, 12, 18, 15, 0)
+    _mem_e = [dict(zip(COLUNAS, linha_de_falha(n, c, {"item": i, "titulo": "Porta 2 Relógio + Jóias"}, "Léo",
+                                               _ag_e, "", m)))
+              for n, c, i, m in (("Antiga", "ml1", "A0", "Mercado Livre respondeu 429: x"),
+                                 ("Natal + (2)", "ml1", "B1", "Mercado Livre respondeu 409: can't"),
+                                 ("Natal + (2)", "ml2", "B2", "situação «under_review» — não mexo"),
+                                 ("Natal + (2)", "ml2", "B3", "já estava desativado — o Studio não mexeu"),
+                                 ("Natal + (2)", "shp1", "B4", "variação 7: a Shopee recusou — error_busi"),
+                                 ("Natal + (2)", "ml1", "B5", f"{NADA_FULL} (has_flex=false)"),
+                                 ("Natal + (2)", "ml3", "B6", "variação 9 já estava com estoque 0 — não mexi"))]
+    _mem_e.append(dict(zip(COLUNAS, linha_da_memoria("Natal + (2)", "ml1", {"item": "B7", "status_antes": "active"},
+                                                     "Léo", _ag_e, ""))))
+    _ne, _ee = erros_da_desativacao(_mem_e)
+    ok("refazer: só a última operação, e só o que adianta repetir (409, Shopee recusou)",
+       _ne == "Natal + (2)" and [r["item"] for r in _ee] == ["B1", "B4"])
+    ok("refazer na reativação: falha de reativar repete; sem estoque físico não",
+       [r["item"] for r in erros_da_reativacao([{"item": "R1", "resultado": "Mercado Livre respondeu 500: x"},
+                                                {"item": "R2", "resultado": SEM_FISICO},
+                                                {"item": "R3", "resultado": ""}])] == ["R1"])
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
