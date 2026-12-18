@@ -1779,7 +1779,7 @@ if __name__ == "__main__":
             raise ConnectionError("planilha fora")
         _est._carregar_sem_cache = _cai
         _fp2 = _fisico_padrao(_log_f.append)
-        _ok_cai = _fp2("ml1", "MLB7", "") is None and "desconhecido" in _log_f[-1]
+        _ok_cai = _fp2("ml1", "MLB7", "") is None and "desconhecido" in (_log_f[-1] if _log_f else "")
     finally:
         _est._carregar_sem_cache, _ixt.ler_aba = _orig_cs, _orig_la2
     ok("_fisico_padrao lê estoque._carregar_sem_cache (a planilha de agora, com o bipe novo); "
