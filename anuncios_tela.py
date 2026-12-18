@@ -484,8 +484,7 @@ def _ao_desativar(qual, quem):
 
     def _anota(conta):
         def f(res):
-            _pa.anotar([_pa.linha_da_memoria(nome, conta, it, quem, agora, reativar_em)
-                        for it, okk, _m in res if okk])
+            _pa.anotar(linhas_para_memoria(nome, conta, res, quem, agora, reativar_em))
         return f
     for c, its in por_conta.items():
         if c in tokens:
@@ -496,6 +495,46 @@ def _ao_desativar(qual, quem):
     st.session_state["anu_linhas"] = [l for l in st.session_state.get("anu_linhas") or []
                                       if _id_linha(l) not in feitos]
     _versao()
+
+
+def linhas_para_memoria(nome, conta, res, quem, agora, reativar_em):
+    """O que a Desativação grava: o que mudou, e o Full que FICOU com Flex
+    (18/12) — este para o «Tentar de novo», que sobrevive a um deploy."""
+    return ([_pa.linha_da_memoria(nome, conta, it, quem, agora, reativar_em)
+             for it, okk, _m in res if okk]
+            + [_pa.linha_flex_pendente(nome, conta, it, quem, agora, reativar_em, m)
+               for it, okk, m in res if not okk and it.get("acao") == "flex"])
+
+
+def _ao_tentar_flex():
+    """Relê a memória e tenta de novo o Flex de quem ficou com ele."""
+    import placar_core as _pc
+    agora = _pc.agora_br()
+    try:
+        pend = _pa.flex_a_tentar(_pa.memoria())
+    except Exception as e:
+        st.session_state["anu_aviso"] = f"não li a memória: {type(e).__name__}"
+        return
+    if not pend:
+        st.session_state["anu_aviso"] = "Nenhum anúncio do Full ficou com Flex."
+        return
+    por_conta = {}
+    for r in pend:
+        por_conta.setdefault(str(r.get("conta")), []).append(r)
+    tokens = {}
+    for c, its in por_conta.items():
+        cred, erro = _pa.acesso(c)
+        if erro:
+            _pa.sem_acesso(c, its, erro)
+        else:
+            tokens[c] = cred
+
+    def _marca(res):
+        _pa.marcar_pausados([(it["_linha"], "flex" if okk else _pa.FLEX_PENDENTE, m)
+                             for it, okk, m in res], agora)
+    _pa.disparar({c: v for c, v in por_conta.items() if c in tokens}, tokens, "paused", _marca)
+    st.session_state["anu_aviso"] = f"Tentando de novo o Flex de {len(pend)} anúncio(s) do Full."
+    st.session_state["anu_disparou"] = True
 
 
 def _ao_carregar_operacoes():
@@ -661,6 +700,9 @@ def _andamento(vivo=False):
 
 
 def _desativacao(usuario_logado):
+    st.button("🔁 Tentar de novo o Flex dos que ficaram", key="anu_flex_de_novo",
+              on_click=_ao_tentar_flex,
+              help="Full que continuou com Flex depois de desativar: lê a memória e tenta de novo")
     c1, c2 = st.columns([3, 1])
     c1.text_input("Buscar no Studio", key="anu_busca",
                   placeholder="título, palavra-chave, SKU, nº do anúncio ou código do produto")
@@ -1176,6 +1218,14 @@ if __name__ == "__main__":
     ok("reativação PELA MEMÓRIA: diz o número que volta; o aviso do estoque que voltou aparece",
        devolve(_mz) == "Volta a 7 na variação 101" and aviso_da_memoria(_mz) == ""
        and aviso_da_memoria(dict(_mz, resultado=_pa.aviso_voltou("101", 6))).startswith("ESTOQUE VOLTOU"))
+    _lm = linhas_para_memoria("Op", "ml1", [({"item": "F1", "acao": "flex", "status_antes": "flex"}, True, "ok"),
+                                            ({"item": "F2", "acao": "flex", "status_antes": "flex"}, False, "ainda"),
+                                            ({"item": "N1", "status_antes": "active"}, False, "under_review")],
+                              "léo", datetime(2026, 12, 18, 15, 0), "")
+    _lmd = [dict(zip(_pa.COLUNAS, l)) for l in _lm]
+    ok("Desativação grava o Full que FICOU com Flex, e o «Tentar de novo» o acha (cadeia)",
+       [(r["item"], r["status_antes"]) for r in _lmd] == [("F1", "flex"), ("F2", _pa.FLEX_PENDENTE)]
+       and [r["item"] for r in _pa.flex_a_tentar(_lmd)] == ["F2"])
     ok("modelo: o que a tela entrega, a tela lê",
        its == [{"conta": "ml1", "item": "MLB1234567890", "acao": "paused", "quando": "20/12/2026 19:00"},
                {"conta": "shp1", "item": "22912345678", "acao": "active", "quando": "04/01/2027 08:00"},
