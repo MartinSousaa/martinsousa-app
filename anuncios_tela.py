@@ -307,10 +307,15 @@ def xlsx_da_operacao(linhas):
     import openpyxl
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.append(["Operação", "Conta", "Nº do anúncio", "Título", "Desativado em", "Reativar em"])
+    # Variação, status de antes e estoque guardado (Triagem, 18/12): é o que
+    # a reativação vai devolver — conferível antes de reativar.
+    ws.append(["Operação", "Conta", "Nº do anúncio", "Variação", "Título", "Status antes",
+               "Estoque guardado", "Desativado em", "Reativar em"])
     for r in linhas:
         ws.append([r.get("lote"), NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
-                   str(r.get("item")), r.get("titulo"), r.get("pausado_em"), r.get("reativar_em")])
+                   str(r.get("item")), str(r.get("variacao") or ""), r.get("titulo"),
+                   str(r.get("status_antes") or ""), str(r.get("estoque_antes") or ""),
+                   r.get("pausado_em"), r.get("reativar_em")])
     b = io.BytesIO()
     wb.save(b)
     return b.getvalue()
@@ -954,6 +959,158 @@ def _andamento(vivo=False):
         st.rerun(scope="app")              # terminou: a página volta sem pulso
 
 
+# ── REGRA NOVA NA OPERAÇÃO JÁ FEITA (dono, 18/12, Processo #) ───────────────
+# Na operação «Shopee desativação fim de ano 2026», em 437 anúncios o dono
+# pediu TODAS as variações: o anúncio ficou «ativo com estoque 0». A regra
+# nova (pausar_anuncios.conferir_shopee) faz UNLIST do anúncio inteiro; este
+# bloco a aplica às linhas que JÁ estão na memória, sem planilha nova. O
+# estoque guardado de cada variação fica (a reativação o devolve).
+def regra_nova(mem, indice):
+    """{operação: (inteiros, fora)} — `inteiros`: [(conta, item, título,
+    [registros com _linha])] em que TODAS as variações do anúncio (pelo
+    índice) foram pedidas e nenhuma linha dele mudou ainda; `fora`: as
+    variações COM estoque que o dono NÃO pediu, de anúncios só com
+    variações na operação. Pura."""
+    import indice_anuncios as _ix
+    grupos = {}
+    for i, r in enumerate(mem, 2):
+        conta = str(r.get("conta") or "")
+        var = _txt_id(r.get("variacao"))
+        if not conta.startswith("shp") or not var or str(r.get("reativado_em") or "").strip():
+            continue
+        if str(r.get("resultado") or "").startswith("sem acesso"):
+            continue        # nunca chegou à Shopee (o cron sem chave, 18/12): nada guardado nela
+        grupos.setdefault((str(r.get("lote") or ""), conta, _txt_id(r.get("item"))), []).append(
+            {**r, "_linha": i, "item": _txt_id(r.get("item")), "variacao": var})
+    por_item = {}
+    for l in indice:
+        if str(l[1]).startswith("SHP") and str(l[3]).strip():
+            por_item.setdefault((str(l[1]), str(l[2])), []).append(l)
+    fora = {}
+    for (op, conta, item), rs in grupos.items():
+        do_ix = por_item.get((_ix.NOME[conta], item)) or []
+        pedidas = {r["variacao"] for r in rs}
+        # Intacto = nenhuma linha saiu do ar por outro caminho. Variação já
+        # ZERADA entra (a rotina confirma as zeradas a cada 15 min, e isso não
+        # pode tirar o anúncio da regra); o estoque guardado dela fica.
+        intactas = all(str(r.get("status_antes") or "") in ("", _pa.ANTES_ESTOQUE) for r in rs)
+        o = fora.setdefault(op, ([], []))
+        if do_ix and {str(l[3]) for l in do_ix} <= pedidas:
+            if intactas:
+                o[0].append((conta, item, str(rs[0].get("titulo") or do_ix[0][4]), rs))
+            continue
+        for l in do_ix:
+            try:
+                q = int(float(l[8]))
+            except (TypeError, ValueError):
+                q = 0
+            if str(l[3]) not in pedidas and q > 0:
+                o[1].append((conta, item, str(l[4]), str(l[3]), str(l[5]), q, str(l[12])))
+    return {op: v for op, v in fora.items() if v[0] or v[1]}
+
+
+def xlsx_fora_da_lista(fora):
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Vendendo fora da lista"
+    ws.append(["Conta", "Nº do anúncio", "Título", "ID da variação", "Variação", "Estoque (índice)",
+               "Lido em"])
+    for conta, item, tit, vid, vnome, q, lido in fora:
+        ws.append([NOMES_CONTA.get(conta, conta), item, tit, vid, vnome, q, lido])
+    for row in ws.iter_rows(min_row=2):
+        for c in (row[1], row[3]):
+            c.data_type = "s"
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def _ao_regra_ver():
+    import indice_anuncios as _ix
+    try:
+        r = regra_nova(_pa.memoria(), _ix.linhas())
+    except Exception as e:
+        st.session_state["anu_aviso"] = f"não li a memória/índice: {type(e).__name__}"
+        return
+    st.session_state["anu_regra"] = {op: (ints, fora, xlsx_fora_da_lista(fora)) for op, (ints, fora) in r.items()}
+
+
+def _ao_regra_aplicar(op, teste):
+    import placar_core as _pc
+    agora = _pc.agora_br()
+    ints = (st.session_state.get("anu_regra") or {}).get(op, ([],))[0]
+    ints = ints[:1] if teste else ints
+    por_conta = {}
+    for conta, _item, _t, rs in ints:
+        por_conta.setdefault(conta, []).extend(rs)
+    tokens, conferir = {}, {}
+    for c, its in por_conta.items():
+        cred, erro = _pa.acesso(c)
+        if erro:
+            _pa.sem_acesso(c, its, erro)
+            continue
+        tokens[c] = cred
+        conferir[c] = _pa.conferidor(c, cred)
+
+    antes = {r["_linha"]: str(r.get("status_antes") or "") for rs in por_conta.values() for r in rs}
+
+    def _marca(res):
+        # A falha NUNCA apaga uma zerada (a reativação perderia o estoque):
+        # só a linha que ainda era falha recebe o motivo novo.
+        _pa.marcar_pausados(marcas_da_regra(marcas_do_refazer(res), antes), agora)
+    for c, its in por_conta.items():
+        if c in tokens:
+            _pa.disparar({c: its}, tokens, "paused", _marca, conferir=conferir)
+    st.session_state.pop("anu_regra", None)
+    st.session_state["anu_aviso"] = (f"Regra nova: {len(ints)} anúncio(s) inteiro(s) indo para UNLIST"
+                                     + (" (teste com 1)" if teste else "") + ".")
+    st.session_state["anu_disparou"] = True
+
+
+def marcas_da_regra(marcas, antes):
+    """As marcas que valem: o que deu certo (4 campos) sempre; a falha só na
+    linha que já era falha (status_antes vazio). Pura."""
+    return [m for m in marcas if len(m) > 3 or not antes.get(m[0])]
+
+
+def _regra_nova_bloco():
+    reg = st.session_state.get("anu_regra")
+    if reg is None:
+        st.button("🧩 Regra nova: anúncio inteiro quando TODAS as variações foram pedidas",
+                  key="anu_regra_ver", on_click=_ao_regra_ver,
+                  help="Lê a memória e o índice e lista, por operação, os anúncios em que todas as "
+                       "variações foram pedidas (viram UNLIST) e as variações vendendo fora da lista")
+        return
+    if not reg:
+        st.info("Nenhuma operação com anúncio de variações pedidas por inteiro.")
+        st.button("Fechar", key="anu_regra_fechar", on_click=lambda: st.session_state.pop("anu_regra", None))
+        return
+    rot = {f"{op or '(sem nome)'} · {len(v[0])} inteiro(s) · {len(v[1])} variação(ões) fora da lista": op
+           for op, v in reg.items()}
+    op = rot[st.selectbox("Operação", list(rot), key="anu_regra_op")]
+    ints, fora, xl = reg[op]
+    import pandas as pd
+    if ints:
+        st.warning(f"Aplicar a regra nova: **{len(ints)}** anúncio(s) saem do ar INTEIROS (UNLIST). "
+                   "O estoque guardado de cada variação fica para a reativação. Confira a lista:")
+        st.dataframe(pd.DataFrame([{"Conta": NOMES_CONTA.get(c, c), "Nº do anúncio": i, "Título": t,
+                                    "Variações": len(rs),
+                                    "Estoque guardado": sum(int(float(r.get("estoque_antes") or 0)) for r in rs)}
+                                   for c, i, t, rs in ints]),
+                     hide_index=True, height=min(35 * len(ints) + 40, 400))
+        b1, b2 = st.columns(2)
+        b1.button("🧪 Testar com 1", key="anu_regra_teste", on_click=_ao_regra_aplicar, args=(op, True))
+        b2.button(f"✅ Aplicar aos {len(ints)}", key="anu_regra_sim", type="primary",
+                  on_click=_ao_regra_aplicar, args=(op, False))
+    if fora:
+        st.download_button(f"⬇ Anúncios com variação vendendo fora da lista ({len(fora)} variações)",
+                           data=xl, file_name="variacoes_fora_da_lista.xlsx", key="anu_regra_xlsx",
+                           on_click="ignore",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.button("Fechar", key="anu_regra_fechar", on_click=lambda: st.session_state.pop("anu_regra", None))
+
+
 def _refazer_desativacao():
     """«Tentar de novo os que deram erro»: lista primeiro, confirma depois."""
     ref = st.session_state.get("anu_refazer")
@@ -976,6 +1133,7 @@ def _refazer_desativacao():
 
 def _desativacao(usuario_logado):
     _refazer_desativacao()
+    _regra_nova_bloco()
     c1, c2 = st.columns([3, 1])
     c1.text_input("Buscar no Studio", key="anu_busca",
                   placeholder="título, palavra-chave, SKU, nº do anúncio ou código do produto")
@@ -1556,6 +1714,13 @@ if __name__ == "__main__":
     ok("Excel da operação abre",
        openpyxl.load_workbook(io.BytesIO(xlsx_da_operacao(
            [{"lote": "Natal", "conta": "shp1", "item": "1", "titulo": "t"}]))).active.max_row == 2)
+    _op = list(openpyxl.load_workbook(io.BytesIO(xlsx_da_operacao(
+        [{"lote": "Natal", "conta": "shp2", "item": 58219968914, "variacao": 238815246668,
+          "titulo": "Porta 2 Relógio + Jóias", "status_antes": "estoque", "estoque_antes": 100,
+          "pausado_em": "18/12/2026 20:00", "reativar_em": "01/01/2027 15:00"}]))).active.iter_rows(values_only=True))
+    ok("Excel da operação: variação, status de antes e estoque guardado (ID como texto)",
+       _op[0][3:7] == ("Variação", "Título", "Status antes", "Estoque guardado")
+       and _op[1][2:7] == ("58219968914", "238815246668", "Porta 2 Relógio + Jóias", "estoque", "100"))
 
     # A tela: nada de rede ao desenhar, um fragmento só, nenhum st.rerun.
     import ast
@@ -1685,5 +1850,56 @@ if __name__ == "__main__":
     _t = __import__("time").monotonic()
     xlsx_dos_anuncios(linhas_para_baixar(_ind, "Todos", _tod) * 3000)
     ok("baixar: 12 mil linhas em poucos segundos", __import__("time").monotonic() - _t < 8)
+    # REGRA NOVA NA OPERAÇÃO FEITA (18/12): memória pelas funções que a
+    # gravam, índice pela função que o monta, IDs como o gspread devolve.
+    _agr = datetime(2026, 12, 18, 20, 5)
+    _mods_r = {"tier_variation": [{"option_list": [{"option": "Kit C/5"}, {"option": "Kit C/10"}]}],
+               "model": [{"model_id": 238815246667, "tier_index": [0],
+                          "stock_info_v2": {"summary_info": {"total_available_stock": 0}}},
+                         {"model_id": 238815246668, "tier_index": [1],
+                          "stock_info_v2": {"summary_info": {"total_available_stock": 0}}}]}
+    _ix_r = (_ixb.linhas_shopee("shp2", {"item_id": 58219968914, "item_name": "Kit + (2)", "item_status": "NORMAL"},
+                                _mods_r, _cod, "17/12/2026 16:24")
+             + _ixb.linhas_shopee("shp2", {"item_id": 23739587994, "item_name": "Cesto de Lixo 12L",
+                                           "item_status": "NORMAL"},
+                                  {"tier_variation": [{"option_list": [{"option": "Preto"}, {"option": "Branco"}]}],
+                                   "model": [{"model_id": 1, "tier_index": [0],
+                                              "stock_info_v2": {"summary_info": {"total_available_stock": 0}}},
+                                             {"model_id": 2, "tier_index": [1],
+                                              "stock_info_v2": {"summary_info": {"total_available_stock": 9}}}]},
+                                  _cod, "17/12/2026 16:24"))
+    _op_r = "Shopee desativação fim de ano 2026"
+    _mem_r = [dict(zip(_pa.COLUNAS, _pa.linha_de_falha(_op_r, "shp2", {"item": it, "variacao": v, "titulo": t,
+                                                                       "estoque_antes": q}, "Léo", _agr, "",
+                                                         f"a Shopee mostra estoque {q} na variação {v}, e não 0")))
+              for it, v, t, q in (("58219968914", "238815246667", "Kit + (2)", 100),
+                                  ("58219968914", "238815246668", "Kit + (2)", 100),
+                                  ("23739587994", "1", "Cesto de Lixo 12L", 3))]
+    for _r in _mem_r:
+        _r["item"], _r["variacao"] = int(_r["item"]), int(_r["variacao"])       # gspread: número
+    ok("regra nova: linha «sem acesso» (nunca chegou à Shopee) não entra",
+       not regra_nova([dict(_mem_r[0], resultado="sem acesso (faltam SHOPEE_PARTNER_ID…)"),
+                       dict(_mem_r[1], resultado="sem acesso (faltam SHOPEE_PARTNER_ID…)")], _ix_r))
+    _rg = regra_nova(_mem_r, _ix_r)
+    ok("regra nova: todas as variações pedidas → inteiro; a variação não pedida COM estoque → fora da lista",
+       [(c, i, len(rs)) for c, i, _t, rs in _rg[_op_r][0]] == [("shp2", "58219968914", 2)]
+       and _rg[_op_r][1] == [("shp2", "23739587994", "Cesto de Lixo 12L", "2", "Branco", 9, "17/12/2026 16:24")])
+    ok("regra nova: as linhas levam _linha, ID em texto e o estoque guardado",
+       [(r["_linha"], r["item"], r["variacao"], r["estoque_antes"]) for r in _rg[_op_r][0][0][3]]
+       == [(2, "58219968914", "238815246667", 100), (3, "58219968914", "238815246668", 100)])
+    _mem_r[0]["status_antes"], _mem_r[0]["pausado_em"] = "estoque", "18/12/2026 21:00"
+    ok("regra nova: variação já zerada (a rotina confirmou) continua no anúncio inteiro",
+       len(regra_nova(_mem_r, _ix_r)[_op_r][0]) == 1)
+    _mem_r[0]["status_antes"] = "NORMAL"
+    ok("regra nova: anúncio que já saiu do ar inteiro fica de fora",
+       not regra_nova(_mem_r, _ix_r)[_op_r][0])
+    _mem_r[0]["status_antes"], _mem_r[0]["pausado_em"] = "", ""
+    ok("regra nova: a falha não apaga a zerada; o que deu certo marca sempre",
+       marcas_da_regra([(2, "NORMAL", "pausado", 100), (3, "", "a Shopee não confirmou"),
+                        (4, "", "a Shopee não confirmou")], {2: "estoque", 3: "estoque", 4: ""})
+       == [(2, "NORMAL", "pausado", 100), (4, "", "a Shopee não confirmou")])
+    _xf = list(openpyxl.load_workbook(io.BytesIO(xlsx_fora_da_lista(_rg[_op_r][1]))).active.iter_rows(values_only=True))
+    ok("Excel fora da lista: conta, nº e variação em texto", _xf[1][:6] == ("Shopee 2", "23739587994",
+                                                                           "Cesto de Lixo 12L", "2", "Branco", 9))
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
