@@ -265,8 +265,9 @@ uma demanda com "#" ("Demanda #", "Processo #" ou parecido):
 3. **Subida:** sobe para `main` NA HORA, sem o @ completo, inclusive no
    expediente (o # vence a trava das 19h), desde que a conferência rápida
    esteja verde.
-4. **Depois:** a Subida roda o @ completo sobre o que subiu, assim que
-   possível. O que reprovar, a área corrige na sequência e sobe pelo fluxo
+4. **Depois:** a ÁREA que fez o # roda o @ completo logo em seguida e
+   corrige NO MESMO DIA o que reprovar (dono, 18/12); a Subida continua
+   cobrindo pelo @ do conjunto no lote seguinte. A correção sobe pelo fluxo
    normal.
 5. Aviso à Triagem em cada etapa, para a fila.
 
