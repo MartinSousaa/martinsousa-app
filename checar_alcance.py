@@ -779,6 +779,10 @@ def main():
         # atualizacao por processo (`em_fundo` recusa a segunda).
         "indice_anuncios.py:_ESTADO": "andamento da atualizacao do indice das contas, que sao de todos",
         "indice_anuncios.py:_INDICE": "copia em memoria do indice de anuncios, igual para todos",
+        # O bipe (18/12): as linhas que ESTE processo gravou desde a ultima
+        # leitura do estoque. Sao de todos, como o cache de `carregar` que
+        # elas completam; `_limpar_cache` as esquece.
+        "estoque.py:_ANEXADAS": "linhas gravadas desde a leitura em cache do estoque, que e de todos",
         # A conferencia (15/12) roda em Thread e e UMA por processo: a `vez`
         # diz de que sessao e o resultado (`adotar_conferencia`), e a segunda
         # conferencia e recusada enquanto a primeira roda.

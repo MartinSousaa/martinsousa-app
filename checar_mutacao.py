@@ -6088,6 +6088,21 @@ MUTACOES = [
         "        pausa = _folga_escrita(60)\n",
         ["python3", "explicacao_metas.py"],
     ),
+    # ── O bipe nao rele a planilha (18/12) ──
+    (
+        'o bipe volta a jogar o cache inteiro fora e reler as tres abas a cada gravacao',
+        "estoque.py",
+        [("    _limpar_cache_de(nome)\n    return len(linhas)", "    _limpar_cache()\n    return len(linhas)")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a linha gravada volta a ser comparada pela linha inteira, e o saldo dobra',
+        "estoque.py",
+        [('    for c in ("id", "codigo"):', '    for c in ():')],
+        None,
+        ["python3", "estoque.py"],
+    ),
 ]
 
 
