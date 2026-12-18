@@ -410,8 +410,10 @@ def dados(ano, m_ini, m_fim):
     regs, cols = df.to_dict("records"), list(df.columns)
     v, plat, info = vendas(regs, cols, ano, meses)
     fx, erros = fixos(ano, meses)
+    lancs = None
     try:
-        fin = financeiro(_lancamentos(ano, meses))
+        lancs = _lancamentos(ano, meses)
+        fin = financeiro(lancs)
     except Exception as e:
         fin = None
         erros = list(erros) + [f"Extratos (resultado financeiro): {type(e).__name__}"]
@@ -425,7 +427,8 @@ def dados(ano, m_ini, m_fim):
     fat_mes = {m: vendas(regs, cols, ano, [m])[0]["fat"] for m in meses}
     return {"vendas": v, "plataformas": plat, "info": info, "fixos": fx, "erros": erros,
             "fat_por_mes": fat_mes, "financeiro": fin,
-            "torneiras": torn, "torneiras_anterior": torn_ant, "erros_torneiras": erros_t}
+            "torneiras": torn, "torneiras_anterior": torn_ant, "erros_torneiras": erros_t,
+            "lancamentos": lancs}
 
 
 # A BASE ATRASADA (dono, 09/11: "ainda não tinha colocado o restante das
@@ -577,6 +580,71 @@ def torneiras_html(lista, torn_ant=None):
             f'gasto e podia ser evitado · {topo}</div>{lin}</div>')
 
 
+def fluxo_html(f, lucro):
+    """A aba Fluxo de caixa (fase 3a). Pura."""
+    import html as _h
+    import fluxo_caixa as _fc
+    import visao_faturamento as _vf
+    V, SEC, BOR, BOM, RUIM = _vf.VIDRO, _vf.SEC, _vf.BORDA, _vf.BOM, _vf.RUIM
+    AMB = "#f0c060"
+    var = round(f["entrou"] - f["saiu"], 2)
+
+    def cartao(t, v, cor="#E8EAED", sub=""):
+        return (f'<div style="{V};padding:12px 14px;flex:1;min-width:150px"><div style="font-size:12px;'
+                f'color:{SEC};font-weight:700">{t}</div><div style="font-size:22px;font-weight:800;'
+                f'color:{cor}">{v}</div><div style="font-size:11px;color:{SEC}">{sub}</div></div>')
+    falta = "falta: o Studio ainda não guarda o saldo (fase 3b)"
+    topo = (cartao("Saldo no início", "—", AMB, falta) + cartao("Entrou", _r(f["entrou"]), BOM)
+            + cartao("Saiu", _r(f["saiu"]), RUIM)
+            + cartao("Variação", _r(var), BOM if var >= 0 else RUIM, "Entrou − saiu")
+            + cartao("Saldo no fim", "—", AMB, falta))
+
+    def lista(lado, titulo, d):
+        lin = ""
+        for rot, v in d.items():
+            cor = AMB if rot == _fc.SEM_FINALIDADE else "#E8EAED"
+            ls = f["linhas"].get((lado, rot), [])
+            det = "".join(f'<div style="padding-left:18px;font-size:12px;color:#c9ced4">'
+                          f'{_h.escape(str(l.get("data", "")))} · {_h.escape(str(l.get("conta", "")))} · '
+                          f'{_h.escape(str(l.get("descricao", ""))[:50])} · {_r(abs(float(l.get("valor") or 0)))}</div>'
+                          for l in ls[:60])
+            mais = (f'<div style="padding-left:18px;font-size:11px;color:{SEC}">… e mais {len(ls) - 60}</div>'
+                    if len(ls) > 60 else "")
+            lin += (f'<details style="border-top:1px solid {BOR};padding:6px 0"><summary style="cursor:'
+                    f'pointer;display:grid;grid-template-columns:1fr 140px;font-size:13px;color:{cor}">'
+                    f'{_h.escape(rot)}<span style="text-align:right;font-weight:800">{_r(v)}</span>'
+                    f'</summary>{det}{mais}</details>')
+        return (f'<div style="{V};padding:12px 16px;flex:1;min-width:280px"><div style="font-size:12px;'
+                f'font-weight:800;color:{SEC};margin-bottom:4px">{titulo}</div>{lin or "—"}</div>')
+    gera, dif, onde = _fc.lucro_x_caixa(lucro, f)
+    onde_txt = "".join(f'<div style="font-size:12px;color:#c9ced4;padding-left:12px">'
+                       f'{_h.escape(r)}: {_r(v)}</div>' for r, v in onde)
+    lxc = (f'<div style="{V};padding:12px 16px;margin-top:12px"><div style="font-size:12px;font-weight:800;'
+           f'color:{SEC}">Lucro da DRE × geração de caixa</div><div style="font-size:14px;color:#E8EAED;'
+           f'margin-top:4px">Lucro líquido {_r(lucro)} · Geração de caixa {_r(gera)} · Diferença '
+           f'<b>{_r(dif)}</b></div><div style="font-size:12px;color:{SEC};margin-top:4px">A diferença não é '
+           f'erro: é venda ainda não recebida (a receber), mercadoria paga e ainda não vendida (estoque), o '
+           f'principal do empréstimo e a retirada dos sócios. Do que o extrato mostra:</div>{onde_txt}</div>')
+    mm = "".join(f'<div style="display:grid;grid-template-columns:90px 1fr 1fr 1fr;gap:8px;font-size:13px;'
+                 f'color:#E8EAED;padding:3px 0"><span>{m}</span><span style="color:{BOM}">{_r(d["entrou"])}</span>'
+                 f'<span style="color:{RUIM}">{_r(d["saiu"])}</span><span>{_r(d["entrou"] - d["saiu"])}</span></div>'
+                 for m, d in f["por_mes"].items())
+    mes = (f'<div style="{V};padding:12px 16px;margin-top:12px"><div style="font-size:12px;font-weight:800;'
+           f'color:{SEC};margin-bottom:4px">Mês a mês · entrou · saiu · variação</div>{mm}</div>')
+    pc = "".join(f'<div style="display:grid;grid-template-columns:1fr 130px 130px;gap:8px;font-size:13px;'
+                 f'color:#E8EAED;padding:2px 0"><span>{_h.escape(c)}</span><span style="color:{BOM}">'
+                 f'{_r(d["entrou"])}</span><span style="color:{RUIM}">{_r(d["saiu"])}</span></div>'
+                 for c, d in f["por_conta"].items())
+    return (f'<div style="display:flex;gap:10px;flex-wrap:wrap">{topo}</div>'
+            f'<div style="{V};padding:10px 16px;margin-top:12px"><div style="font-size:12px;font-weight:800;'
+            f'color:{SEC}">Por conta · entrou · saiu</div>{pc}</div>'
+            f'<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">'
+            f'{lista("entrada", "De onde veio", f["origem"])}{lista("saida", "Para onde foi", f["destino"])}'
+            f'</div>{lxc}{mes}<div style="font-size:12px;color:{SEC};margin-top:8px">Fora do fluxo: '
+            f'transferência entre contas próprias, aplicação e resgate (dinheiro mudando de bolso) e as '
+            f'compras do cartão (o caixa sai no pagamento da fatura). {f["fora"]} lançamento(s) fora.</div>')
+
+
 def pagina(ano, hoje):
     """A aba DRE da Visão Geral."""
     c1, c2 = st.columns(2)
@@ -613,9 +681,20 @@ def pagina(ano, hoje):
                             d.get("torneiras_anterior")), unsafe_allow_html=True)
     # O seletor de sub-aba do Studio, e não st.tabs: as abas do st.tabs rodam
     # todas a cada clique e a escolhida volta para a primeira (checar_interacao).
-    aba = st.radio("Detalhe", ["DRE detalhada", "🚰 Torneiras abertas"], horizontal=True,
-                   key="dre_aba", label_visibility="collapsed")
-    if aba == "🚰 Torneiras abertas":
+    aba = st.radio("Detalhe", ["DRE detalhada", "🚰 Torneiras abertas", "Fluxo de caixa"],
+                   horizontal=True, key="dre_aba", label_visibility="collapsed")
+    if aba == "Fluxo de caixa":
+        import fluxo_caixa as _fc
+        lancs = d.get("lancamentos")
+        if lancs is None:
+            st.warning("Não li os Extratos: o fluxo de caixa sai deles.")
+            return
+        todas = _fc.contas(lancs)
+        escolha = st.multiselect("Contas", todas, key="dre_fc_contas",
+                                 placeholder="Todas as contas")
+        st.markdown(fluxo_html(_fc.fluxo(lancs, set(escolha) if escolha else None),
+                               etapas[5]["valor"]), unsafe_allow_html=True)
+    elif aba == "🚰 Torneiras abertas":
         st.markdown(torneiras_html(d.get("torneiras") or [], d.get("torneiras_anterior")),
                     unsafe_allow_html=True)
     else:
@@ -837,6 +916,23 @@ if __name__ == "__main__":
     _n3 = {t["n"]: t for t in _tor3}
     ok("Controle MS fora: as torneiras de devolução são falta, e não a soma das linhas do Studio",
        all(_n3[k]["valor"] is None for k in (1, 2, 9)) and any("Devoluções" in e for e in _er3))
+
+    # ── FLUXO DE CAIXA (18/12, fase 3a) ───────────────────────────────────
+    import fluxo_caixa as _fc_t
+    _lfc = [{"conta": "itau-0099659-5", "data": "2026-11-03", "valor": 5000.0,
+             "descricao": "PIX RECEBIDO MERCADO PAGO", "finalidade": "MERCADO LIVRE"},
+            {"conta": "itau-0099275-0", "data": "2026-11-16", "valor": 88.10,
+             "descricao": "PIX RECEBIDO", "finalidade": ""},
+            {"conta": "itau-0099275-0", "data": "2026-11-15", "valor": -1200.0,
+             "descricao": "PIX ENVIADO FORNECEDOR", "finalidade": "MERCADORIA"}]
+    _hfc = fluxo_html(_fc_t.fluxo(_lfc), _ef[5]["valor"])
+    ok("fluxo: o saldo que o Studio não guarda aparece como falta, e não como zero",
+       "falta: o Studio ainda não guarda o saldo" in _hfc and "R$ 0" not in _hfc.split("Entrou")[0])
+    ok("fluxo: o sem finalidade aparece em amarelo",
+       "⚠️ Sem finalidade" in _hfc and "#f0c060" in _hfc)
+    ok("fluxo: o lucro do lucro × caixa é o MESMO do funil", _r(_ef[5]["valor"]) in _hfc)
+    ok("fluxo: nada navega e nenhuma linha só de espaço",
+       all(l.strip() for l in _hfc.split("\n")) and "<a " not in _hfc)
 
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)
