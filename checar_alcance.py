@@ -779,6 +779,8 @@ def main():
         # atualizacao por processo (`em_fundo` recusa a segunda).
         "indice_anuncios.py:_ESTADO": "andamento da atualizacao do indice das contas, que sao de todos",
         "indice_anuncios.py:_INDICE": "copia em memoria do indice de anuncios, igual para todos",
+        "indice_anuncios.py:_ACOES": "acoes recentes do Studio no indice de anuncios (um so, de todos), "
+                                     "reaplicadas pela atualizacao rapida",
         # A gravacao da BASE DE VENDAS (18/12) e do dono, e UMA por processo
         # (`iniciar` recusa a segunda): a BASE e uma so, e duas gravando juntas
         # escreveriam na mesma linha.
