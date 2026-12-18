@@ -1132,6 +1132,12 @@ if __name__ == "__main__":
     import sys
     from datetime import timezone, timedelta
     falhas = 0
+    # O auto-teste NUNCA lê a planilha (checar_autoteste): a reativação do
+    # Flex lê o estoque físico por `_fisico_padrao` — aqui, um duplo que não
+    # sabe (None). O teste da leitura de verdade troca `ler_aba` e
+    # `_carregar_sem_cache` e chama a original (`_FISICO_REAL`).
+    _FISICO_REAL = _fisico_padrao
+    _fisico_padrao = lambda log=None: (lambda conta, item, var: None)
 
     def ok(nome, cond):
         global falhas
@@ -1772,13 +1778,13 @@ if __name__ == "__main__":
     try:
         _est._carregar_sem_cache = lambda: (_prods, _movs + [{"produto_id": "P1", "local": "fisico", "qtd": "1"}], [])
         _ixt.ler_aba = lambda: _ix_l
-        _fp = _fisico_padrao(_log_f.append)
+        _fp = _FISICO_REAL(_log_f.append)
         _ok_le = _fp("ml1", "MLB7", "") == 5 and _fp("ml1", "MLB9", "") is None
 
         def _cai():
             raise ConnectionError("planilha fora")
         _est._carregar_sem_cache = _cai
-        _fp2 = _fisico_padrao(_log_f.append)
+        _fp2 = _FISICO_REAL(_log_f.append)
         _ok_cai = _fp2("ml1", "MLB7", "") is None and "desconhecido" in (_log_f[-1] if _log_f else "")
     finally:
         _est._carregar_sem_cache, _ixt.ler_aba = _orig_cs, _orig_la2
