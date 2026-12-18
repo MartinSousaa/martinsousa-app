@@ -497,13 +497,38 @@ def _ao_desativar(qual, quem):
     _versao()
 
 
+def tabela_sem_mudar(ruins):
+    """[(conta, (item, título, ok, motivo))] → linhas da tabela/Excel. Pura."""
+    return [{"Conta": NOMES_CONTA.get(c, c), "Nº do anúncio": str(item),
+             "Título": str(tit or ""), "Motivo": str(msg)} for c, (item, tit, _ok, msg) in ruins]
+
+
+@st.cache_data(show_spinner=False, max_entries=5)
+def _xlsx_sem_mudar(chave):
+    import openpyxl
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet("Sem mudar")
+    from openpyxl.cell import WriteOnlyCell
+    ws.append(["Conta", "Nº do anúncio", "Título", "Motivo"])
+    for d in tabela_sem_mudar([(c, r) for c, r in chave]):
+        linha = []
+        for v in d.values():                 # texto que começa com «=» fica TEXTO
+            cel = WriteOnlyCell(ws, value=v)
+            cel.data_type = "s"
+            linha.append(cel)
+        ws.append(linha)
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
 def linhas_para_memoria(nome, conta, res, quem, agora, reativar_em):
     """O que a Desativação grava: o que mudou, e o Full que FICOU com Flex
     (18/12) — este para o «Tentar de novo», que sobrevive a um deploy."""
     return ([_pa.linha_da_memoria(nome, conta, it, quem, agora, reativar_em)
              for it, okk, _m in res if okk]
-            + [_pa.linha_flex_pendente(nome, conta, it, quem, agora, reativar_em, m)
-               for it, okk, m in res if not okk and it.get("acao") == "flex"])
+            + [_pa.linha_de_falha(nome, conta, it, quem, agora, reativar_em, m)
+               for it, okk, m in res if not okk])
 
 
 def _ao_tentar_flex():
@@ -692,9 +717,15 @@ def _andamento(vivo=False):
                          + extra + (" · rodando" if v["rodando"] else " · terminou"))
     ruins = [(c, r) for c in sorted(a) for r in a[c]["resultados"] if not r[2]]
     if ruins:
+        # TODAS (18/12: o lote teve 406 e a tela cortava em 300, sem dizer).
         with st.expander(f"⚠️ {len(ruins)} sem mudar", expanded=len(ruins) <= 10):
-            for c, (item, tit, _ok, msg) in ruins[:300]:
-                st.markdown(f"**{NOMES_CONTA.get(c, c)}** · {item} · {str(tit)[:60]} — {msg}")
+            import pandas as pd
+            st.dataframe(pd.DataFrame(tabela_sem_mudar(ruins)), hide_index=True,
+                         height=min(35 * len(ruins) + 40, 480))
+            if not vivo:
+                st.download_button("⬇ Baixar a lista sem mudar (Excel)", key="anu_sem_mudar_xlsx",
+                                   data=_xlsx_sem_mudar(tuple((c, tuple(r)) for c, r in ruins)),
+                                   file_name="sem_mudar.xlsx", on_click="ignore")
     if vivo and not ao_vivo(e, a):
         st.rerun(scope="app")              # terminou: a página volta sem pulso
 
@@ -729,8 +760,8 @@ def devolve(r):
     antes = str(r.get("status_antes") or "")
     if antes == _pa.ANTES_ESTOQUE:
         return f"Volta a {r.get('estoque_antes')} na variação {r.get('variacao')}"
-    if antes == _pa.ANTES_FLEX:
-        return "Religar o Flex (Full)"
+    if antes in _pa.RELIGA_FLEX:
+        return "Religar o Flex (Full) — se houver estoque físico"
     return "Reativar o anúncio"
 
 
@@ -1224,8 +1255,15 @@ if __name__ == "__main__":
                               "léo", datetime(2026, 12, 18, 15, 0), "")
     _lmd = [dict(zip(_pa.COLUNAS, l)) for l in _lm]
     ok("Desativação grava o Full que FICOU com Flex, e o «Tentar de novo» o acha (cadeia)",
-       [(r["item"], r["status_antes"]) for r in _lmd] == [("F1", "flex"), ("F2", _pa.FLEX_PENDENTE)]
+       [(r["item"], r["status_antes"], r["resultado"]) for r in _lmd]
+       == [("F1", "flex", ""), ("F2", _pa.FLEX_PENDENTE, "ainda"), ("N1", "", "under_review")]
        and [r["item"] for r in _pa.flex_a_tentar(_lmd)] == ["F2"])
+    _rn = [("ml1", (f"MLB{k}", "=SOMA(A1) Porta 2 Relógio + Jóias", False, "under_review")) for k in range(406)]
+    _wb = openpyxl.load_workbook(io.BytesIO(_xlsx_sem_mudar(tuple((c, tuple(r)) for c, r in _rn))))
+    _rows = list(_wb.active.iter_rows(values_only=True))
+    ok("sem mudar: TODAS as 406 na tabela e no Excel; título com «=» fica texto",
+       len(tabela_sem_mudar(_rn)) == 406 and len(_rows) == 407
+       and _rows[1][2] == "=SOMA(A1) Porta 2 Relógio + Jóias" and _rows[1][3] == "under_review")
     ok("modelo: o que a tela entrega, a tela lê",
        its == [{"conta": "ml1", "item": "MLB1234567890", "acao": "paused", "quando": "20/12/2026 19:00"},
                {"conta": "shp1", "item": "22912345678", "acao": "active", "quando": "04/01/2027 08:00"},
