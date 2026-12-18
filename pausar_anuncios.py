@@ -250,6 +250,19 @@ def linha_flex_pendente(lote, conta, it, quem, agora, reativar_em, msg):
     return l
 
 
+def linha_de_falha(lote, conta, it, quem, agora, reativar_em, msg):
+    """Toda linha que NÃO mudou vai para a memória (18/12: a tela mostrava
+    300 de 406). Full sem Flex ganha `full_sem_flex` — a reativação religa;
+    quem ficou com Flex, `flex_pendente`; o resto fica só com o motivo."""
+    if it.get("acao") == "flex":
+        return linha_flex_pendente(lote, conta, it, quem, agora, reativar_em, msg)
+    st_ = FULL_SEM_FLEX if str(msg).startswith(NADA_FULL) else ""
+    l = linha_da_memoria(lote, conta, {**it, "status_antes": st_}, quem, agora, reativar_em)
+    l[COLUNAS.index("pausado_em")] = agora.strftime(FORMATO) if st_ else ""
+    l[COLUNAS.index("resultado")] = str(msg)[:200]
+    return l
+
+
 def flex_a_tentar(registros):
     """[registro + _linha] que ficaram com Flex e não foram resolvidos. Pura."""
     return [{**r, "_linha": i, "item": str(r.get("item")), "acao": "flex",
@@ -434,7 +447,14 @@ def mudar_ml(conta, tok, item, status, req):
 
 ANTES_NO_AR = ("active", "NORMAL")     # ML e Shopee: o que estava no ar
 # + o Full que perdeu só o Flex, e a variação zerada
-REATIVAVEIS = ANTES_NO_AR + (ANTES_FLEX, ANTES_ESTOQUE)
+# REGRA DO DONO (18/12): «todo anúncio do Full tem Flex, exceto quando o
+# estoque físico acaba». Na reativação, o Flex de TODO Full da operação é
+# religado — o que perdeu o Flex (flex), o que já estava sem (full_sem_flex)
+# e o que ficou com ele (flex_pendente: o POST responde «already», ok).
+FULL_SEM_FLEX = "full_sem_flex"
+RELIGA_FLEX = (ANTES_FLEX, FULL_SEM_FLEX, FLEX_PENDENTE)
+REATIVAVEIS = ANTES_NO_AR + (ANTES_ESTOQUE,) + RELIGA_FLEX
+SEM_FISICO = "sem estoque físico — Flex não religado"
 LOTE_SHOPEE = 50
 
 
@@ -689,28 +709,83 @@ def req_de_fundo(conta, base=None):
     return _req
 
 
-def _mudar_um_ml(conta, tok, it, status, req):
+def _mudar_um_ml(conta, tok, it, status, req, fisico=None):
     """Pausa/reativa o anúncio, ou zera/devolve a variação, ou mexe no Flex —
     pelo que a conferência (ou a memória) diz que esta linha é."""
     antes = str(it.get("status_antes") or "")
     if it.get("acao") == "zerar" or (status == "active" and antes == ANTES_ESTOQUE):
         q = 0 if status == "paused" else int(float(it.get("estoque_antes") or 0))
         return mudar_estoque_variacao(conta, tok, it["item"], it.get("variacao"), q, req)
+    if status == "active" and antes in RELIGA_FLEX:
+        q = fisico(conta, it["item"], it.get("variacao")) if fisico else None
+        if q is not None and q <= 0:
+            return False, SEM_FISICO
+        okk, m = mudar_flex(conta, tok, it["item"], True, req)
+        return okk, m + (" · estoque físico desconhecido" if q is None else f" · estoque físico {q}")
     if it.get("acao") == "flex" or antes == ANTES_FLEX:
         return mudar_flex(conta, tok, it["item"], status == "active", req)
     return mudar_ml(conta, tok, it["item"], status, req)
 
 
-def executor(conta, credencial, status, req=None, escrever=None, chamar=None):
+def fisico_do_anuncio(indice, produtos, movs, conta, item, variacao=""):
+    """O estoque FÍSICO do produto do anúncio, pelo cadastro do estoque, ou
+    None quando o Studio não sabe. Pura. O anúncio vira produto pelo índice
+    (SKU da plataforma = sku do cadastro; senão o código do produto), e
+    anúncio sem variação na linha soma todas as variações dele."""
+    import estoque as _es
+    import indice_anuncios as _ix
+    nome = _ix.NOME.get(conta, conta.upper())
+    var = str(variacao or "").strip()
+    linhas = [l for l in indice if str(l[1]).strip().upper() == nome and str(l[2]) == str(item)
+              and (not var or str(l[3]) == var)]
+    if not linhas:
+        return None
+    vivos = _es.ativos(produtos)
+    saldo = _es.saldos(movs)
+    total = 0
+    for l in linhas:
+        sku = str(l[6] or "").strip().upper()
+        ps = [p for p in vivos if sku and str(p.get("sku") or "").strip().upper() == sku]
+        cod = _es.limpar_codigo(l[10])
+        if not ps and cod:
+            ps = [p for p in vivos if cod in _es.codigos_do_produto(p)]
+        if not ps:
+            return None
+        total += sum(saldo.get((str(p.get("id")), _es.FISICO), 0) for p in ps)
+    return total
+
+
+def _fisico_padrao(log=None):
+    """A função (conta, item, variação) → físico | None, lida UMA vez."""
+    try:
+        import estoque as _es
+        import indice_anuncios as _ix
+        ix = _ix.ler_aba()
+        prods, movs, _c = _es._carregar_sem_cache()
+    except Exception as e:
+        if log:
+            log(f"Flex: não li o estoque físico ({type(e).__name__}) — religo e digo «desconhecido».")
+        return lambda conta, item, var: None
+    return lambda conta, item, var: fisico_do_anuncio(ix, prods, movs, conta, item, var)
+
+
+def executor(conta, credencial, status, req=None, escrever=None, chamar=None, fisico=None):
     """A função que muda UM lote desta conta: [it] → [(it, ok, msg)]."""
     if conta.startswith("ml"):
         req = req or req_de_fundo(conta)
+
+        caixa = {}
+
+        def fis(c, i, v):                  # lido só se alguém religa Flex
+            if "f" not in caixa:
+                caixa["f"] = fisico or _fisico_padrao(log_railway)
+            return caixa["f"](c, i, v)
 
         def f(lote):
             import time as _tm
             if PAUSA_ITEM:
                 _tm.sleep(PAUSA_ITEM)
-            return [(it, *_mudar_um_ml(conta, credencial, it, status, req)) for it in lote]
+            return [(it, *_mudar_um_ml(conta, credencial, it, status, req, fis)) for it in lote]
         return f, 1
     import shopee_api as _sp
     escrever = escrever or _sp.escrever
@@ -766,10 +841,12 @@ def _trabalhar(conta, tok, itens, status, req, ao_terminar, escrever=None, log=N
                 a["feitos"] += 1
                 a["resultados"].append((it["item"], it.get("titulo", ""), False,
                                         "já estava desativado — o Studio não mexeu"))
+                buf.append((it, False, "já estava desativado — o Studio não mexeu"))
             for i, motivo in conf["erros"]:
                 a["feitos"] += 1
                 a["resultados"].append((i, por_id.get(str(i), {}).get("titulo", ""), False,
                                         motivo))
+                buf.append((por_id.get(str(i)) or {"item": str(i)}, False, motivo))
         itens = conf["pausar"]
     fazer, tam = executor(conta, tok, status, req, escrever)
     for k in range(0, len(itens), tam):
@@ -877,7 +954,8 @@ def pausar_agendados(regs, agora, log, simular=False, req=None, escrever=None, c
         marcas += [(r["_linha"], "paused" if conta.startswith("ml") else "UNLIST",
                     "já estava desativado") for r in conf["ja"]]
         por_id = {r["item"]: r for r in its}
-        marcas += [(por_id[str(i)]["_linha"], "", m) for i, m in conf["erros"] if str(i) in por_id]
+        marcas += [(por_id[str(i)]["_linha"], FULL_SEM_FLEX if str(m).startswith(NADA_FULL) else "", m)
+                   for i, m in conf["erros"] if str(i) in por_id]
         falhas += len(conf["erros"])
         fazer, tam = executor(conta, cred, "paused", req, escrever)
         for k in range(0, len(conf["pausar"]), tam):
@@ -1487,9 +1565,9 @@ if __name__ == "__main__":
     _pend = [dict(zip(COLUNAS, linha_flex_pendente("Natal + (2)", "ml1", {"item": "F1", "titulo": "Caneca + Pires"},
                                                     "Léo", datetime(2026, 12, 18, 15, 0), "", "o ML aceitou…")))]
     _tent = flex_a_tentar(_pend)
-    ok("ficou com Flex: memória sem pausado_em, fora da Reativação, dentro do «Tentar de novo»",
+    ok("ficou com Flex: memória sem pausado_em, na Reativação (religa) e no «Tentar de novo»",
        _pend[0]["pausado_em"] == "" and _pend[0]["status_antes"] == FLEX_PENDENTE
-       and pendentes(_pend) == [] and a_reativar(_pend, datetime(2027, 1, 1)) == []
+       and [x["item"] for x in pendentes(_pend)] == ["F1"]     # 18/12: a reativação religa (regra do dono)
        and [(x["item"], x["acao"], x["status_antes"], x["_linha"]) for x in _tent] == [("F1", "flex", "flex", 2)])
     _flex["F1"] = True
     _ft, _ = executor("ml1", "t", "paused", _req_f)
@@ -1663,6 +1741,58 @@ if __name__ == "__main__":
                      req=lambda m, c, t, cam, p=None, co=None: (
                          [{"code": 200, "body": _ml_z[i]} for i in p["ids"].split(",")], ""))
        == {("MV", "101"): 3, ("MV", "9"): None})
+
+    # REGRA DO DONO (18/12): reativar religa o Flex de TODO Full da operação,
+    # menos quando o estoque físico acabou.
+    import indice_anuncios as _ixt
+    _ix_l = []
+    for _it, _var, _sku in (("MLB7", "", "PRJ-2+J"), ("MLB8", "11", "CXR (5)"), ("MLB8", "12", "CXR (6)"),
+                            ("MLB9", "", "SEMCAD")):
+        _l = [""] * len(_ixt.COLUNAS)
+        _l[0], _l[1], _l[2], _l[3], _l[4], _l[6] = "Mercado Livre", "ML1", _it, _var, "Porta 2 Relógio + Jóias", _sku
+        _ix_l.append(_l)
+    _prods = [{"id": "P1", "sku": "prj-2+j ", "ean": "789", "ativo": "1"},
+              {"id": "P2", "sku": "CXR (5)", "ean": "790", "ativo": "1"},
+              {"id": "P3", "sku": "CXR (6)", "ean": "791", "ativo": "1"}]
+    _movs = [{"produto_id": "P1", "local": "fisico", "qtd": "4"}, {"produto_id": "P1", "local": "full_ml1", "qtd": "9"},
+             {"produto_id": "P2", "local": "fisico", "qtd": "0"}, {"produto_id": "P3", "local": "fisico", "qtd": "2"},
+             {"produto_id": "P3", "local": "fisico", "qtd": "-2"}]
+    ok("estoque físico pelo cadastro: SKU com símbolo e maiúscula; o Full não conta; sem cadastro = None",
+       fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB7") == 4
+       and fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB8") == 0
+       and fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB8", "12") == 0
+       and fisico_do_anuncio(_ix_l, _prods, _movs, "ml1", "MLB9") is None
+       and fisico_do_anuncio(_ix_l, _prods, _movs, "ml2", "MLB7") is None)
+    _post = []
+
+    def _req_r(m, c, t, cam, p=None, co=None):
+        if m == "POST":
+            _post.append(cam.split("/")[5])
+            return {}, ""
+        return {"has_flex": cam.split("/")[5] in _post}, ""
+    _regs_r = [dict(zip(COLUNAS, linha_de_falha("Natal + (2)", "ml1", {"item": i, "titulo": "Porta 2 Relógio + Jóias"},
+                                                 "Léo", datetime(2026, 12, 18, 15, 0), "",
+                                                 f"{NADA_FULL} (has_flex=false)"))) for i in ("MLB7", "MLB8", "MLB9")]
+    _fr_r, _ = executor("ml1", "t", "active", _req_r,
+                        fisico=lambda c, i, v: fisico_do_anuncio(_ix_l, _prods, _movs, c, i, v))
+    _out_r = {it["item"]: (okk, m) for it, okk, m in _fr_r(pendentes(_regs_r))}
+    ok("reativar PELA MEMÓRIA: Full sem Flex religa; físico 0 não religa e diz; desconhecido religa e diz",
+       [r["status_antes"] for r in _regs_r] == [FULL_SEM_FLEX] * 3
+       and _out_r["MLB7"][0] and _out_r["MLB7"][1].endswith("estoque físico 4")
+       and _out_r["MLB8"] == (False, SEM_FISICO)
+       and _out_r["MLB9"][0] and _out_r["MLB9"][1].endswith("estoque físico desconhecido")
+       and sorted(_post) == ["MLB7", "MLB9"])
+    # A conferência dentro da thread: o que não mudou também chega à memória.
+    _ANDAMENTO.clear()
+    _chegou = []
+    for _t in disparar({"ml3": [{"item": "A1", "titulo": "Kit + (2)"}, {"item": "A2"}]}, {"ml3": "t"}, "paused",
+                       _chegou.extend, req=lambda *a, **k: ({"status": "paused"}, ""), log=lambda m: None,
+                       conferir={"ml3": lambda its: {"pausar": [], "ja": [its[0]],
+                                                     "erros": [("A2", f"{NADA_FULL} (has_flex=false)")]}}):
+        _t.join(5)
+    ok("toda falha da conferência chega à memória (antes: só a tela, cortada em 300)",
+       [(it["item"], okk) for it, okk, _m in _chegou] == [("A1", False), ("A2", False)]
+       and _chegou[1][2].startswith(NADA_FULL))
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
