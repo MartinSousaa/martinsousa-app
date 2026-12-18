@@ -307,10 +307,15 @@ def xlsx_da_operacao(linhas):
     import openpyxl
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.append(["Operação", "Conta", "Nº do anúncio", "Título", "Desativado em", "Reativar em"])
+    # Variação, status de antes e estoque guardado (Triagem, 18/12): é o que
+    # a reativação vai devolver — conferível antes de reativar.
+    ws.append(["Operação", "Conta", "Nº do anúncio", "Variação", "Título", "Status antes",
+               "Estoque guardado", "Desativado em", "Reativar em"])
     for r in linhas:
         ws.append([r.get("lote"), NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
-                   str(r.get("item")), r.get("titulo"), r.get("pausado_em"), r.get("reativar_em")])
+                   str(r.get("item")), str(r.get("variacao") or ""), r.get("titulo"),
+                   str(r.get("status_antes") or ""), str(r.get("estoque_antes") or ""),
+                   r.get("pausado_em"), r.get("reativar_em")])
     b = io.BytesIO()
     wb.save(b)
     return b.getvalue()
@@ -1541,6 +1546,13 @@ if __name__ == "__main__":
     ok("Excel da operação abre",
        openpyxl.load_workbook(io.BytesIO(xlsx_da_operacao(
            [{"lote": "Natal", "conta": "shp1", "item": "1", "titulo": "t"}]))).active.max_row == 2)
+    _op = list(openpyxl.load_workbook(io.BytesIO(xlsx_da_operacao(
+        [{"lote": "Natal", "conta": "shp2", "item": 58219968914, "variacao": 238815246668,
+          "titulo": "Porta 2 Relógio + Jóias", "status_antes": "estoque", "estoque_antes": 100,
+          "pausado_em": "18/12/2026 20:00", "reativar_em": "01/01/2027 15:00"}]))).active.iter_rows(values_only=True))
+    ok("Excel da operação: variação, status de antes e estoque guardado (ID como texto)",
+       _op[0][3:7] == ("Variação", "Título", "Status antes", "Estoque guardado")
+       and _op[1][2:7] == ("58219968914", "238815246668", "Porta 2 Relógio + Jóias", "estoque", "100"))
 
     # A tela: nada de rede ao desenhar, um fragmento só, nenhum st.rerun.
     import ast
