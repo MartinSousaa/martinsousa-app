@@ -197,6 +197,21 @@ def _gravar_na_base():
                + (f"{base['ultima_data']:%d/%m/%Y}" if base["ultima_data"] else "—"))
     if res.get("aviso"):
         st.warning(res["aviso"])
+    h = res.get("historico") or {}
+    if h.get("erro"):
+        st.warning(f"**HISTÓRICO SKU não usada:** {h['erro']}. O SKU veio do histórico "
+                   "da BASE e do anúncio; o resto fica sem SKU.")
+    else:
+        st.caption("HISTÓRICO SKU — colunas lidas: "
+                   + ", ".join(f"{k} = «{v}»" for k, v in (h.get("colunas") or {}).items())
+                   + f" · {h.get('linhas', 0)} linha(s) · {h.get('ambiguos', 0)} produto(s) "
+                   "com mais de um SKU (não usados)")
+    por_origem = {}
+    for l in sep["novas"]:
+        o = l.get("origem_sku") or "sem SKU"
+        por_origem[o] = por_origem.get(o, 0) + 1
+    if por_origem:
+        st.caption("SKU das novas: " + " · ".join(f"{n} de {o}" for o, n in sorted(por_origem.items())))
     for a in base["avisos"]:
         st.caption(f"ℹ️ {a}")
     for nome, erros in sorted(res["fontes"].items()):
@@ -408,7 +423,8 @@ if __name__ == "__main__":
             "item_list": [{"item_name": "Nunca Vendido", "model_quantity_purchased": 1,
                            "model_discounted_price": 10.0}]}], {}),
             "fontes": {"Shein1": "Bling não autorizado"}}
-    G.ler_periodo("lnk", None, datetime(2026, 11, 6).date(), _lf, _dia, skus=set())
+    G.ler_periodo("lnk", None, datetime(2026, 11, 6).date(), _lf, _dia, skus=set(),
+                  historico=G.mapa_historico(["Plataforma", "Produto", "SKU"], []))
     _vistos.clear()
     _orig2 = (st, _xm.configurado, _xm.eh_da_empresa, _cms.link_configurado)
     globals()["st"] = _St()
@@ -426,6 +442,10 @@ if __name__ == "__main__":
         ok("gravar: plataforma não lida vira aviso de que fica FORA",
            any(n == "warning" and "Shein1" in str(a) and "FORA" in str(a) for n, a in _vistos))
         _bts = [a[0] for n, a in _vistos if n == "button"]
+        ok("gravar: a prévia diz que colunas da HISTÓRICO SKU leu",
+           "colunas lidas: plataforma = «Plataforma»" in _txt)
+        ok("gravar: a prévia diz de onde veio cada SKU",
+           "1 de histórico da BASE · 1 de sem SKU" in _txt)
         ok("gravar: os dois botões (1 dia e tudo) aparecem",
            any("Gravar só 06/11" in b for b in _bts) and any("Gravar as 2" in b for b in _bts))
     finally:

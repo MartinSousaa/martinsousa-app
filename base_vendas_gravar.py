@@ -30,11 +30,15 @@ que já existe (pelo número ou pelo alternativo, o pack do ML) não grava nada.
 
 O SKU (coluna G)
 ----------------
-1. o histórico da própria BASE: o SKU que a equipe deu à mesma Plataforma +
+1. a aba HISTÓRICO SKU do Controle MS (dono, 15/12), lida PELO CABEÇALHO:
+   Plataforma + Produto → SKU. Produto com dois SKUs diferentes ali é
+   ambíguo e não serve. Ninguém aqui viu o cabeçalho dela (Triagem, 18/12):
+   a prévia diz que colunas leu, e se não achou, diz e segue para o 2;
+2. o histórico da própria BASE: o SKU que a equipe deu à mesma Plataforma +
    Produto, a linha mais nova vencendo;
-2. o SKU do anúncio, SE ele existe na aba PREÇO DE CUSTO. (o M faz VLOOKUP
+3. o SKU do anúncio, SE ele existe na aba PREÇO DE CUSTO. (o M faz VLOOKUP
    nela: SKU que não está lá não dá custo, então não serve);
-3. nenhum: G fica VAZIO e a venda entra na lista «sem SKU».
+4. nenhum: G fica VAZIO e a venda entra na lista «sem SKU».
 Nunca se inventa SKU.
 
 THREAD
@@ -148,8 +152,96 @@ def chave_pedido(pedido):
     return f"{t[:15]}~{len(t)}" if t.isdigit() and len(t) > 15 else t
 
 
+# ── A aba HISTÓRICO SKU (pura, com a leitura de fora) ────────────────────────
+ABA_HIST = "HISTÓRICO SKU"
+# Os nomes que cada coluna pode ter no cabeçalho, sem acento e em minúscula.
+CAB_HIST = {"plataforma": ("plataforma", "canal", "loja", "marketplace"),
+            "produto": ("produto", "titulo", "titulo do anuncio", "anuncio", "descricao",
+                        "nome do produto", "nome"),
+            "sku": ("sku", "codigo sku", "sku do produto")}
+
+
+def _sem_acento(t):
+    import unicodedata
+    t = unicodedata.normalize("NFD", str(t if t is not None else ""))
+    return " ".join("".join(c for c in t if unicodedata.category(c) != "Mn").casefold().split())
+
+
+def aba_historico(nomes):
+    """O nome real da aba (acento, caixa e espaço não contam). Pura."""
+    alvo = _sem_acento(ABA_HIST)
+    return next((n for n in nomes if _sem_acento(n).rstrip(" .") == alvo), "")
+
+
+def mapa_historico(colunas, registros):
+    """({(plataforma, produto): sku}, info). Pura.
+
+    As colunas se acham pelo CABEÇALHO. `info` diz o que foi lido, para a
+    prévia: {"colunas": {campo: nome}, "linhas", "ambiguos", "erro"}."""
+    achadas = {}
+    for campo, nomes in CAB_HIST.items():
+        for nome in nomes:
+            c = next((c for c in colunas if _sem_acento(c) == nome), None)
+            if c is not None:
+                achadas[campo] = c
+                break
+    info = {"colunas": achadas, "linhas": 0, "ambiguos": 0, "erro": ""}
+    falta = [c for c in CAB_HIST if c not in achadas]
+    if falta:
+        info["erro"] = (f"não achei no cabeçalho: {', '.join(falta)} (cabeçalho lido: "
+                        + ", ".join(str(c) for c in list(colunas)[:12]) + ")")
+        return {}, info
+    vistos = {}
+    for r in registros or []:
+        sku = str(r.get(achadas["sku"]) if r.get(achadas["sku"]) is not None else "").strip()
+        k = (V._norm_txt(r.get(achadas["plataforma"])), V._norm_txt(r.get(achadas["produto"])))
+        if not sku or not k[0] or not k[1]:
+            continue
+        info["linhas"] += 1
+        vistos.setdefault(k, set()).add(" ".join(sku.split()).upper())
+    mapa = {k: next(iter(v)) for k, v in vistos.items() if len(v) == 1}
+    info["ambiguos"] = sum(1 for v in vistos.values() if len(v) > 1)
+    return mapa, info
+
+
+def ler_historico(fonte=None, limite=None):
+    """(mapa, info) da HISTÓRICO SKU, com prazo (o download do Controle MS
+    é de 12 MB). Qualquer falha vira `info["erro"]`, e o SKU segue pelo
+    histórico da BASE."""
+    caixa = {}
+
+    def _ler():
+        try:
+            if fonte:
+                caixa["r"] = fonte()
+                return
+            import controle_ms as _cms
+            nomes, erro = _cms.abas()
+            if erro:
+                caixa["r"] = ({}, {"colunas": {}, "linhas": 0, "ambiguos": 0, "erro": erro})
+                return
+            aba = aba_historico(nomes)
+            if not aba:
+                caixa["r"] = ({}, {"colunas": {}, "linhas": 0, "ambiguos": 0,
+                                   "erro": f"a aba «{ABA_HIST}» não existe no Controle MS"})
+                return
+            df, erro = _cms.ler(aba)
+            if erro:
+                caixa["r"] = ({}, {"colunas": {}, "linhas": 0, "ambiguos": 0, "erro": erro})
+                return
+            caixa["r"] = mapa_historico(list(df.columns), df.to_dict("records"))
+        except Exception as e:
+            caixa["r"] = ({}, {"colunas": {}, "linhas": 0, "ambiguos": 0,
+                               "erro": f"{type(e).__name__}: {str(e)[:120]}"})
+    t = threading.Thread(target=_ler, daemon=True)
+    t.start()
+    t.join(LIMITE_SKU_S if limite is None else limite)
+    return caixa.get("r") or ({}, {"colunas": {}, "linhas": 0, "ambiguos": 0,
+                                   "erro": "a leitura passou do prazo"})
+
+
 # ── Separar o que é novo (pura) ──────────────────────────────────────────────
-def separar(lidas, base, skus_validos=frozenset()):
+def separar(lidas, base, skus_validos=frozenset(), hist=None):
     """Toda venda lida cai numa lista — nenhuma some. Pura.
 
     {"novas", "sem_sku", "ja_na_base", "outro_item", "canceladas"}; cada nova
@@ -173,8 +265,12 @@ def separar(lidas, base, skus_validos=frozenset()):
         if any((plat, n) in base["pedidos"] for n in nums):
             fora["ja_na_base" if k in base["chaves"] else "outro_item"].append(l)
             continue
-        sku = base["sku_hist"].get((plat, V._norm_txt(l["produto"])), "")
-        origem = "histórico da BASE" if sku else ""
+        prod = V._norm_txt(l["produto"])
+        sku = (hist or {}).get((plat, prod), "")
+        origem = "HISTÓRICO SKU" if sku else ""
+        if not sku:
+            sku = base["sku_hist"].get((plat, prod), "")
+            origem = "histórico da BASE" if sku else ""
         if not sku:
             s = _E.normalizar_sku(l.get("sku_plataforma"))
             if s and s in validos:
@@ -255,7 +351,8 @@ def _skus_validos(limite=None, fonte=None):
     return set(caixa.get("t") or {})
 
 
-def ler_periodo(link, inicio, fim, ler_faixa=None, ler_dia=None, skus=None, gen=None):
+def ler_periodo(link, inicio, fim, ler_faixa=None, ler_dia=None, skus=None, gen=None,
+                historico=None):
     """Síncrona: lê a BASE e as plataformas, dia a dia, e deixa o resultado
     em `_ESTADO`. A tela a chama numa thread."""
     if ler_faixa is None:
@@ -289,10 +386,13 @@ def ler_periodo(link, inicio, fim, ler_faixa=None, ler_dia=None, skus=None, gen=
                 fontes.setdefault(nome, []).append(f"{d:%d/%m}: {e}")
     # O Bling lista o dia pela data dele; o que cair fora do período não entra.
     lidas = [l for l in lidas if not l.get("data") or inicio <= l["data"] <= fim]
-    sep = separar(lidas, base, _skus_validos() if skus is None else skus)
+    _marcar(etapa="lendo a HISTÓRICO SKU e a PREÇO DE CUSTO.")
+    hist, info_hist = historico if historico is not None else ler_historico()
+    sep = separar(lidas, base, _skus_validos() if skus is None else skus, hist)
     txt, tab = previa(sep, inicio, fim)
     res = {"inicio": inicio, "fim": fim, "base": base, "sep": sep, "fontes": fontes,
-           "texto": txt, "tabela": tab, "lidas": len(lidas), "aviso": aviso}
+           "texto": txt, "tabela": tab, "lidas": len(lidas), "aviso": aviso,
+           "historico": info_hist}
     with _TRAVA:
         if gen is None or _ESTADO["geracao"] == gen:
             _ESTADO.update(rodando=False, resultado=res, etapa="", feitos=len(dias), erro="")
@@ -447,6 +547,29 @@ if __name__ == "__main__":
        [l["produto"] for l in _s["ja_na_base"]] == ["Kit A"])
     ok("pedido na BASE com item de outro nome: não grava, lista para conferir",
        [l["produto"] for l in _s["outro_item"]] == ["Kit A outro nome"])
+    # HISTÓRICO SKU pelo cabeçalho, com o nome real (+ ( ) e espaço duplo).
+    _hm, _hi = mapa_historico(["Plataforma", "Título do anúncio", "Quantidade", "SKU"], [
+        {"Plataforma": "MercadoLivre4", "Título do anúncio": "Caneca + Pires (2) Azul",
+         "Quantidade": 1, "SKU": "ms-777"},
+        {"Plataforma": "MercadoLivre4", "Título do anúncio": "Kit A", "Quantidade": 1, "SKU": "MS-1"},
+        {"Plataforma": "MercadoLivre4", "Título do anúncio": "Kit A", "Quantidade": 2, "SKU": "MS-2"}])
+    ok("HISTÓRICO: colunas achadas pelo cabeçalho, e ditas para a prévia",
+       _hi["colunas"] == {"plataforma": "Plataforma", "produto": "Título do anúncio", "sku": "SKU"}
+       and _hi["linhas"] == 3 and _hi["ambiguos"] == 1 and not _hi["erro"])
+    ok("HISTÓRICO: produto com dois SKUs é ambíguo e não serve",
+       (V._norm_txt("MercadoLivre4"), V._norm_txt("Kit A")) not in _hm)
+    _sh = separar(_lidas, _b, {"ms-3500"}, _hm)
+    ok("HISTÓRICO vem antes do anúncio; o ambíguo cai no histórico da BASE",
+       {l["produto"]: (l["sku"], l["origem_sku"]) for l in _sh["novas"]}
+       == {"Kit A": ("MS-1656", "histórico da BASE"),
+           "Caneca + Pires (2)  Azul": ("MS-777", "HISTÓRICO SKU"),
+           "Produto Novo": ("", "")})
+    _hm2, _hi2 = mapa_historico(["Col1", "Col2"], [{"Col1": 1}])
+    ok("HISTÓRICO sem o cabeçalho esperado: diz o que leu, e não usa nada",
+       _hm2 == {} and "plataforma" in _hi2["erro"] and "Col1" in _hi2["erro"])
+    ok("HISTÓRICO: a aba se acha sem acento/caixa", aba_historico(["X", "HISTORICO  SKU"]) == "HISTORICO  SKU")
+    ok("HISTÓRICO: leitura presa passa do prazo e vira erro",
+       ler_historico(lambda: time.sleep(2), 0.2)[1]["erro"] == "a leitura passou do prazo")
     _t, _tab = previa(_s, date(2026, 11, 5), date(2026, 11, 6))
     ok("prévia no formato do dono", _t == "3 venda(s) nova(s) de 05/11 a 06/11 · 1 sem SKU")
     ok("prévia por plataforma × semana",
@@ -468,7 +591,7 @@ if __name__ == "__main__":
     ler_periodo("lnk", None, date(2026, 11, 6), _lf,
                 lambda d: _dias.append(d) or {"linhas": _lidas if d == date(2026, 11, 6) else [],
                                               "fontes": {"Shein1": "Bling não autorizado"}},
-                skus={"MS-3500"}, gen=3)
+                skus={"MS-3500"}, gen=3, historico=({}, {"erro": "x"}))
     _r = estado()["resultado"]
     ok("período automático: do último dia da BASE (05/11) até o fim",
        _dias == [date(2026, 11, 5), date(2026, 11, 6)] and _r["inicio"] == date(2026, 11, 5))
@@ -477,7 +600,8 @@ if __name__ == "__main__":
     ok("período: a mesma separação da cadeia", len(_r["sep"]["novas"]) == 3)
     _dias.clear()
     ler_periodo("lnk", date(2026, 1, 1), date(2026, 12, 1), _lf,
-                lambda d: _dias.append(d) or {"linhas": [], "fontes": {}}, skus=set(), gen=3)
+                lambda d: _dias.append(d) or {"linhas": [], "fontes": {}}, skus=set(), gen=3,
+                historico=({}, {"erro": "x"}))
     ok("período maior que o teto é cortado, e a tela diz", len(_dias) == TETO_DIAS
        and "cortado" in estado()["resultado"]["aviso"])
 

@@ -6113,6 +6113,13 @@ MUTACOES = [
         ["python3", "base_vendas_gravar.py"],
     ),
     (
+        'o produto com dois SKUs na HISTORICO SKU volta a receber um deles no chute',
+        "base_vendas_gravar.py",
+        [("for k, v in vistos.items() if len(v) == 1}", "for k, v in vistos.items()}")],
+        None,
+        ["python3", "base_vendas_gravar.py"],
+    ),
+    (
         'a gravacao volta a escrever sem conferir que as linhas de baixo estao vazias',
         "base_vendas_gravar.py",
         [('any(\n                str(c if c is not None else "").strip() for c in col[1:])', 'False')],
