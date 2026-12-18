@@ -1682,6 +1682,32 @@ if __name__ == "__main__":
         falhas += not cond
         print(("ok    " if cond else "FALHA ") + nome)
 
+    # QUEM MAIS LÊ `_carregar_sem_cache` (18/12): a reativação do Flex
+    # (`pausar_anuncios._fisico_padrao`) — a planilha de AGORA, sem o cache
+    # da tela. O formato (produtos, movimentos, códigos) é o contrato dela.
+    import estoque as _es_cs              # o módulo que pausar_anuncios importa (não o __main__)
+    _orig_ler_cs = _es_cs._ler
+    _es_cs._ler = lambda nome, cols: {
+        ABA_PRODUTOS: [{"id": "P1", "sku": "PRJ-2+J", "ean": "789", "ativo": "1"}],
+        ABA_MOV: [{"produto_id": "P1", "local": FISICO, "qtd": "3"},
+                  {"produto_id": "P1", "local": "full_ml1", "qtd": "9"}],
+        ABA_CODIGOS: []}.get(nome, [])
+    try:
+        import pausar_anuncios as _pa_cs
+        import indice_anuncios as _ix_cs
+        _l_cs = [""] * len(_ix_cs.COLUNAS)
+        _l_cs[1], _l_cs[2], _l_cs[6] = "ML1", "MLB7", "prj-2+j"
+        _orig_la_cs = _ix_cs.ler_aba
+        _ix_cs.ler_aba = lambda: [_l_cs]
+        _cs = _es_cs._carregar_sem_cache()
+        _fis_cs = _pa_cs._fisico_padrao()("ml1", "MLB7", "")
+    finally:
+        _es_cs._ler = _orig_ler_cs
+        _ix_cs.ler_aba = _orig_la_cs
+    ok("_carregar_sem_cache: (produtos, movimentos, códigos), e a reativação do Flex lê o físico "
+       "por ele (o Full não conta)",
+       len(_cs) == 3 and _cs[0][0]["id"] == "P1" and _fis_cs == 3)
+
     # Código de barras: os zeros da frente ficam, o espaço sai.
     ok("limpar_codigo: tira espaço, mantém o zero da frente",
        limpar_codigo(" 0789 1234\n") == "07891234")
