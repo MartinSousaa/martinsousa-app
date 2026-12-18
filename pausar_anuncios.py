@@ -164,17 +164,15 @@ def ler_planilha(dados):
 # (self_service), que venderia do estoque FÍSICO — que não temos. Na
 # reativação o Flex volta só se estava ligado antes (`status_antes` = "flex").
 #
-# O QUE NÃO SE SABE SEM MEDIR (declarado — a doc do ML não abre daqui): o
-# endpoint é o do Mercado Envios Flex por item,
-# `/sites/MLB/shipping/selfservice/items/{id}` (DELETE tira, POST liga), e o
-# sinal de "Flex ligado" é a tag `self_service_in` em `shipping.tags` (ou
-# `self_service_out` desligado). Por isso cada resultado leva a EVIDÊNCIA do
-# que o ML respondeu, e a primeira vez se faz com «Testar com 1».
-FLEX = "/sites/MLB/shipping/selfservice/items/{}"
-# DESLIGADO até medir o endpoint (Triagem, 18/12, Processo #): enquanto False,
-# anúncio do Full não é pausado NEM tem o Flex mexido — vira resultado
-# «Full: não mexido».
-FLEX_DISPONIVEL = False
+# Endpoint OFICIAL (doc «Envios Flex» do ML, colada pelo dono via Triagem,
+# 18/12): `/flex/sites/MLB/items/{id}/v2` — GET → {"has_flex": bool},
+# DELETE tira (204), POST liga (204; 400 «item is already in flex»). A prova
+# é medida em cada anúncio: GET antes, o pedido, GET depois — e o resultado
+# leva a evidência. A primeira vez em produção, «Testar com 1».
+FLEX = "/flex/sites/MLB/items/{}/v2"
+# Ligado em 18/12 (2º #). Com False, o Full não é pausado NEM tem o Flex
+# mexido — vira «Full: não mexido».
+FLEX_DISPONIVEL = True
 FULL_NAO_MEXIDO = "Full: não mexido — tirar Flex ainda não disponível"
 ANTES_FLEX = "flex"                      # status_antes de quem perdeu só o Flex
 NADA_FULL = "no Full, sem Flex — nada mudou"
@@ -184,34 +182,33 @@ def eh_full(b):
     return str(((b or {}).get("shipping") or {}).get("logistic_type") or "") == "fulfillment"
 
 
+def ler_flex(conta, tok, item, req):
+    """(True | False | None, evidência) pelo GET oficial. None = não deu
+    para saber: quem chama NÃO mexe."""
+    r, erro = req("GET", conta, tok, FLEX.format(item), None)
+    if erro:
+        return None, f"não sei se o Flex está ligado ({erro[:120]})"
+    v = (r or {}).get("has_flex") if isinstance(r, dict) else None
+    if not isinstance(v, bool):
+        return None, f"não sei se o Flex está ligado (GET devolveu {str(r)[:80]})"
+    return v, f"has_flex={str(v).lower()}"
+
+
 def flex_ativo(b, conta, tok, req):
-    """(True | False | None, evidência). None = não deu para saber: não mexe."""
-    tags = [str(t) for t in (((b or {}).get("shipping") or {}).get("tags") or [])]
-    if "self_service_in" in tags:
-        return True, "tag self_service_in"
-    if "self_service_out" in tags:
-        return False, "tag self_service_out"
-    r, erro = req("GET", conta, tok, FLEX.format(b.get("id")), None)
-    if not erro:
-        return True, f"GET Flex respondeu {str(r)[:80]}"
-    if "respondeu 404" in erro:
-        return False, "GET Flex: 404"
-    return None, f"não sei se o Flex está ligado ({erro[:120]})"
+    return ler_flex(conta, tok, (b or {}).get("id"), req)
 
 
 def mudar_flex(conta, tok, item, ligar, req):
-    """(ok, mensagem): DELETE tira, POST liga; depois RELÊ o anúncio e só diz
-    ok se o ML não contradiz (tag do lado errado = falha)."""
+    """(ok, mensagem): DELETE tira, POST liga; depois RELÊ pelo GET e só diz
+    ok se o ML confirma (has_flex do lado pedido)."""
     _r, erro = req("POST" if ligar else "DELETE", conta, tok, FLEX.format(item), None)
-    if erro:
+    if erro and not (ligar and "already in flex" in erro.lower()):
         return False, f"Flex: {erro}"
-    lidos, _f = _ml.ler_anuncios(conta, tok, [item], "id,shipping", req)
-    tags = [str(t) for t in (((lidos.get(item) or {}).get("shipping") or {}).get("tags") or [])]
-    errado = "self_service_out" if ligar else "self_service_in"
-    if errado in tags:
-        return False, f"o ML ainda mostra {errado} depois do pedido"
-    certo = "self_service_in" if ligar else "self_service_out"
-    prova = certo if certo in tags else "sem tag de Flex no anúncio"
+    depois, prova = ler_flex(conta, tok, item, req)
+    if depois is None:
+        return False, f"pedi, mas não consegui conferir: {prova}"
+    if depois != ligar:
+        return False, f"o ML ainda mostra {prova} depois do pedido"
     return True, ("Flex religado (Full)" if ligar else "Flex removido (Full)") + f" · {prova}"
 
 
@@ -1125,14 +1122,13 @@ if __name__ == "__main__":
     # FULL (18/12), pela cadeia: conferidor → disparar → executor → memória →
     # reativação, com um ML falso que guarda o Flex de cada anúncio e responde
     # como a API (multiget com code/body; 404 no GET do Flex desligado).
-    _flex = {"F1": True, "F2": False, "N1": None}
+    _flex = {"F1": True, "F2": False, "N1": False}
+    _teimoso = set()                     # anúncios em que o ML não obedece o DELETE
     _status = {"F1": "active", "F2": "active", "N1": "active", "FX": "active"}
     _chamadas_f = []
 
     def _anuncio(i):
         sh = {"logistic_type": "fulfillment" if i.startswith("F") else "cross_docking"}
-        if i in ("F1",) and _flex["F1"] is not None:
-            sh["tags"] = ["self_service_in" if _flex["F1"] else "self_service_out"]
         return {"id": i, "status": _status[i], "seller_id": "55", "shipping": sh}
 
     def _req_f(metodo, conta, tok, caminho, params=None, corpo=None):
@@ -1143,13 +1139,18 @@ if __name__ == "__main__":
             i = caminho.split("/")[2]
             _status[i] = corpo["status"]
             return {"status": corpo["status"]}, ""
-        if "/shipping/selfservice/items/" in caminho:
-            i = caminho.rsplit("/", 1)[1]
+        if caminho.startswith("/flex/sites/MLB/items/") and caminho.endswith("/v2"):
+            i = caminho.split("/")[5]
             if metodo == "GET":
-                return ({}, "") if _flex.get(i) else (None, "Mercado Livre respondeu 404: not found")
+                if _flex.get(i) is None:
+                    return None, "Mercado Livre respondeu 500: erro"
+                return {"has_flex": _flex[i]}, ""
             if i == "FX":
                 return None, "Mercado Livre respondeu 500: erro"
-            _flex[i] = metodo == "POST"
+            if metodo == "POST" and _flex.get(i):
+                return None, 'Mercado Livre respondeu 400: {"message":"item is already in flex"}'
+            if i not in _teimoso:
+                _flex[i] = metodo == "POST"
             return {}, ""
         return None, "inesperado " + caminho
 
@@ -1196,10 +1197,19 @@ if __name__ == "__main__":
     _flex["F1"] = None
     _amb = conferir_ml("ml1", "t", "55", [{"item": "F1"}],
                        lambda m, c, t, cam, p=None, co=None: (
-                           _req_f(m, c, t, cam, p, co) if "selfservice" not in cam
+                           _req_f(m, c, t, cam, p, co) if "/flex/" not in cam
                            else (None, "Mercado Livre respondeu 400: ?")))
     ok("Full sem saber do Flex: não mexe e diz",
        not _amb["pausar"] and "não mexi" in _amb["erros"][0][1])
+    _flex["F1"] = True
+    _teimoso.add("F1")
+    ok("reler depois: o ML aceita o DELETE e o GET ainda diz has_flex=true → falha",
+       mudar_flex("ml1", "t", "F1", False, _req_f)
+       == (False, "o ML ainda mostra has_flex=true depois do pedido"))
+    _teimoso.clear()
+    ok("religar quem já tem Flex (400 «already in flex») conta como religado",
+       mudar_flex("ml1", "t", "F1", True, _req_f)[0])
+    ok("o endpoint é o da doc oficial", FLEX.format("MLB1") == "/flex/sites/MLB/items/MLB1/v2")
 
     # COMO SOBE (Processo #, 18/12): Flex DESLIGADO — o Full não é pausado
     # nem tem o Flex mexido; vira «Full: não mexido».
@@ -1210,7 +1220,8 @@ if __name__ == "__main__":
     ok("Flex desligado: Full fica como está, e a tela diz «Full: não mexido»",
        [x["item"] for x in _cf["pausar"]] == ["N1"]
        and _cf["erros"] == [("F1", FULL_NAO_MEXIDO)]
-       and not any("selfservice" in c for _m, c in _chamadas_f))
+       and not any("/flex/" in c for _m, c in _chamadas_f))
+    globals()["FLEX_DISPONIVEL"] = True
 
     # ZERAR VARIAÇÃO (Processo #, 18/12): o ML falso tem variações com estoque.
     _vars = {"V1": {"id": 101, "available_quantity": 7}, "V2": {"id": 102, "available_quantity": 3}}

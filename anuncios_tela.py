@@ -1130,7 +1130,7 @@ if __name__ == "__main__":
     _v = dict(linha_da_tela({"conta": "ml2", "item": "MLB7", "titulo": "Kit + (2) Jóias"}), variacao="101")
     ok("ação prevista: variação zera guardando estoque; Full não é pausado; Shopee com variação não mexe",
        "Zerar a variação 101" in acao_prevista(_v)
-       and "Full: não mexido" in acao_prevista(dict(_v, variacao=""))
+       and "Full: tirar o Flex" in acao_prevista(dict(_v, variacao=""))
        and acao_prevista(dict(_v, conta="shp1")) == _pa.SHOPEE_VARIACAO
        and _id_linha(_v) != _id_linha(dict(_v, variacao="102")))
 
