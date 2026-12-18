@@ -535,6 +535,12 @@ if __name__ == "__main__":
     # Streamlit APAGA a declaração inline que tem `!important` (medido no
     # Chromium): o alinhamento do <th> tem de ser simples, e é a regra geral
     # do app.py que deixou de ser !important para ele valer.
+    # A PLANILHA NAO RESPONDE AQUI. `_explicar_indicadores` sem `folga_min`
+    # pergunta a folga do mes a configuracao de metas, e auto-teste que vai a
+    # planilha de verdade da veredito diferente em cada container
+    # (`duplo_planilha`, 15/12).
+    import duplo_planilha as _dup_t
+    _dup_t.instalar()
     import inspect
     import re
     _fonte = inspect.getsource(render)

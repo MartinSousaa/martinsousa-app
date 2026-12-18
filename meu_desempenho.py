@@ -1156,6 +1156,11 @@ def _explicacao_oficial(res, chave="expl_salario_ind"):
         _cfg = _r.get("cfg") or _cfg
     _expl.render(
         expandido=False, chave_salario=chave,
+        # A FOLGA DO DIA VEM DAQUI, do cfg que esta tela ja leu (17/12). Sem
+        # ela, `_explicar_indicadores` ia buscar na configuracao de metas a
+        # cada desenho — planilha dentro do desenho da tela, e auto-teste
+        # dependente do ambiente (`checar_autoteste`).
+        folga_min=_pc.folga_ocio_dia(cfg=_cfg),
         min_contrib_n=_cfg.get("min_contrib_normal"),
         min_contrib_x=_cfg.get("min_contrib_maxx"),
         max_adv_n=_cfg.get("max_adv_normal"),

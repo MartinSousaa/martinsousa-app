@@ -6091,6 +6091,16 @@ MUTACOES = [
         ["python3", "checar_tela.py"],
     ),
     (
+        # A tela ja tem o cfg do mes: deixar `explicacao_metas` ir buscar a
+        # folga na planilha poe rede dentro do desenho — e o auto-teste passa a
+        # depender do container (foi assim que esta branch reprovou).
+        "a tela volta a deixar o painel buscar a folga na planilha (17/12)",
+        "meu_desempenho.py",
+        "        folga_min=_pc.folga_ocio_dia(cfg=_cfg),\n",
+        "",
+        ["python3", "checar_autoteste.py"],
+    ),
+    (
         "o painel da meta volta a escrever '1h' fixo no lugar da folga do mes (17/12)",
         "explicacao_metas.py",
         "        pausa = _folga_escrita(_pc.folga_ocio_dia() if folga_min is None\n"
