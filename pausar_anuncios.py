@@ -297,6 +297,10 @@ def _soma(lista):
     return sum(int(float(x.get("stock") or 0)) for x in lista)
 
 
+ACEITO = "pedido aceito pela Shopee"
+SEM_EFEITO_VELHO = "a Shopee mostra estoque"     # o texto de antes de 18/12 (as 1.999)
+
+
 def medida_update_stock(corpo, resp, seller_antes, shopee_antes, seller_depois, shopee_depois,
                         info_depois=None):
     """O texto da prova: pedido, resposta (success/failure/warning) e o
@@ -352,9 +356,15 @@ def mudar_estoque_shopee(cred, item, variacao, qtd, escrever, chamar):
         # por armazém antes e depois.
         prova = medida_update_stock(corpo, resp, seller, _sh, sel_d, shp_d,
                                     (depois.get(str(variacao)) or {}).get("stock_info_v2"))
-        log_railway(f"Shopee update_stock sem efeito {item}/{variacao}: {prova}")
-        return False, (f"a Shopee mostra estoque {agora} na variação {variacao}, e não {int(qtd)}"
-                       f" — {prova}")
+        # O DONO MEDIU (18/12, Central do Vendedor): a variação estava 0 — a
+        # zeragem valeu; a releitura imediata devolve o estoque de ANTES (nas
+        # 1.999 de hoje, o número relido = estoque_antes, todas). Pedido
+        # ACEITO vale como feito: a memória guarda a zeragem e o estoque de
+        # antes, e a rotina (`conferir_aceitos`) relê depois e confirma — ou
+        # devolve para o «Tentar de novo» com o estoque real.
+        log_railway(f"Shopee update_stock: releitura ainda velha {item}/{variacao}: {prova}")
+        return True, (f"{ACEITO}: variação {variacao} — a releitura ainda mostrava {agora} "
+                      f"(a rotina confere) · {prova}")
     return True, (f"variação {variacao} zerada" if not int(qtd)
                   else f"variação {variacao} voltou a {int(qtd)}")
 
@@ -499,6 +509,43 @@ def conferir_shopee(loja, cred, itens, chamar):
     fora = {"pausar": [], "ja": [], "erros": []}
     com_var = [i for i in itens if str(i.get("variacao") or "").strip()]
     modelos = {}
+    # TODAS AS VARIAÇÕES PEDIDAS (dono, 18/12): o anúncio sai inteiro (UNLIST),
+    # em vez de ficar «ativo com estoque 0». O estoque de cada variação fica
+    # guardado (só para conferência: o UNLIST não mexe nele).
+    pedidas = {}
+    for it in com_var:
+        pedidas.setdefault(str(it["item"]), set()).add(str(it["variacao"]).strip())
+    inteiros = set()
+    for i, vs in pedidas.items():
+        modelos[i] = modelos_shopee(cred, i, chamar)
+        ms, erro = modelos[i]
+        if not erro and ms and set(ms) <= vs:
+            inteiros.add(i)
+    base_int, erros_int = ler_shopee(cred, sorted(inteiros), chamar) if inteiros else ({}, {})
+    for it in [x for x in com_var if str(x["item"]) in inteiros]:
+        i, var = str(it["item"]), str(it["variacao"]).strip()
+        b, ms = base_int.get(i), modelos[i][0]
+        seller, shopee = _estoques(ms.get(var))
+        if i in erros_int:
+            fora["erros"].append((i, erros_int[i], it))
+        elif b is None:
+            fora["erros"].append((i, f"a {loja.upper()} não tem este anúncio", it))
+        elif b.get("item_status") == "UNLIST":
+            fora["ja"].append(it)
+        elif any(_soma(_estoques(m)[1]) for m in ms.values()):
+            fora["erros"].append((i, SHOPEE_FULL, it))
+        elif b.get("item_status") == "NORMAL":
+            # O estoque GUARDADO vence o de agora: a variação que o Studio já
+            # zerou está em 0, e a reativação tem de devolver o de antes.
+            try:
+                guardado = int(float(it.get("estoque_antes") or 0))
+            except (TypeError, ValueError):
+                guardado = 0
+            fora["pausar"].append({**it, "acao": "unlist", "status_antes": "NORMAL",
+                                   "estoque_antes": guardado or _soma(seller)})
+        else:
+            fora["erros"].append((i, f"situação «{b.get('item_status')}» — não mexo", it))
+    com_var = [x for x in com_var if str(x["item"]) not in inteiros]
     for it in com_var:
         i, var = str(it["item"]), str(it["variacao"]).strip()
         if i not in modelos:
@@ -810,17 +857,47 @@ def executor(conta, credencial, status, req=None, escrever=None, chamar=None, fi
     escrever = escrever or _sp.escrever
     chamar = chamar or _sp.chamar
 
+    feito = {}                     # item → (ok, msg): o UNLIST por variação vale UMA vez por anúncio
+
     def g(lote):
-        var = [it for it in lote if str(it.get("variacao") or "").strip()]
+        inteiro = [it for it in lote if eh_unlist_inteiro(it)]
+        var = [it for it in lote if str(it.get("variacao") or "").strip() and it not in inteiro]
         resto = [it for it in lote if not str(it.get("variacao") or "").strip()]
         res = {id(it): (it, ok_, m) for it, ok_, m in
                (mudar_shopee(credencial, resto, status == "paused", escrever) if resto else [])}
+        novos = list({str(it["item"]): it for it in inteiro if str(it["item"]) not in feito}.values())
+        for it, ok_, m in (mudar_shopee(credencial, novos, status == "paused", escrever) if novos else []):
+            feito[str(it["item"])] = (ok_, m)
+        for it in inteiro:
+            ok_, m = feito[str(it["item"])]
+            m += " (anúncio inteiro: todas as variações pedidas)" if ok_ else ""
+            if ok_ and status == "active":
+                # A volta devolve o estoque guardado de cada variação (o UNLIST
+                # da regra nova pode ter vindo depois de uma zeragem).
+                try:
+                    q = int(float(it.get("estoque_antes") or 0))
+                except (TypeError, ValueError):
+                    q = 0
+                if q > 0:
+                    ok_, m2 = mudar_estoque_shopee(credencial, it["item"], it["variacao"], q,
+                                                   escrever, chamar)
+                    m = f"{m} · {m2}"
+            res[id(it)] = (it, ok_, m)
         for it in var:
             q = 0 if status == "paused" else int(float(it.get("estoque_antes") or 0))
             res[id(it)] = (it, *mudar_estoque_shopee(credencial, it["item"], it["variacao"], q,
                                                      escrever, chamar))
         return [res[id(it)] for it in lote]
     return g, LOTE_SHOPEE
+
+
+def eh_unlist_inteiro(it):
+    """Linha de VARIAÇÃO da Shopee que sai pelo UNLIST do anúncio inteiro
+    (todas as variações pedidas — dono, 18/12): na ida, `acao` = "unlist";
+    na volta, a memória a guarda com status_antes NORMAL. Pura."""
+    if not str(it.get("variacao") or "").strip():
+        return False
+    return it.get("acao") == "unlist" or str(it.get("status_antes") or "") == "NORMAL"
 
 
 def item_do_erro(e, por_id):
@@ -1039,7 +1116,76 @@ def zeradas_a_conferir(registros):
             if str(r.get("status_antes") or "") == ANTES_ESTOQUE
             and str(r.get("variacao") or "").strip()
             and not str(r.get("reativado_em") or "").strip()
-            and not str(r.get("resultado") or "").startswith(ESTOQUE_VOLTOU)]
+            and not str(r.get("resultado") or "").startswith((ESTOQUE_VOLTOU, ACEITO))]
+
+
+def aceitos_a_conferir(registros):
+    """[registro + _linha] das variações da Shopee cuja zeragem a Shopee
+    ACEITOU sem a releitura confirmar: as de hoje (texto antigo, gravadas
+    como falha) e as novas (gravadas como zeradas, «pedido aceito»). Só as
+    que têm o estoque de antes guardado. Pura."""
+    fora = []
+    for i, r in enumerate(registros, 2):
+        res = str(r.get("resultado") or "")
+        antes = str(r.get("status_antes") or "")
+        if (not str(r.get("conta") or "").startswith("shp") or not str(r.get("variacao") or "").strip()
+                or str(r.get("reativado_em") or "").strip()):
+            continue
+        try:
+            guardado = int(float(r.get("estoque_antes") or 0))
+        except (TypeError, ValueError):
+            guardado = 0
+        velho = (res.startswith(SEM_EFEITO_VELHO) and not antes
+                 and not str(r.get("pausado_em") or "").strip())
+        novo = res.startswith(ACEITO) and antes == ANTES_ESTOQUE
+        if guardado > 0 and (velho or novo):
+            fora.append({**r, "_linha": i, "item": str(r.get("item")), "_guardado": guardado})
+    return fora
+
+
+def marcas_dos_aceitos(alvo, atual):
+    """[(linha, status_antes, resultado, estoque_antes)] para `faixas_pausado`:
+    0 agora → zerada (pausado em = agora); > 0 → volta a ser falha que o
+    «Tentar de novo» repete, com o estoque guardado; sem leitura → nada. Pura."""
+    fora = []
+    for r in alvo:
+        q = atual.get((r["item"], str(r["variacao"])))
+        if q is None:
+            continue
+        if q == 0:
+            fora.append((r["_linha"], ANTES_ESTOQUE,
+                         f"variação {r['variacao']} zerada (a rotina conferiu)", r["_guardado"]))
+        else:
+            fora.append((r["_linha"], "",
+                         f"a rotina conferiu: a variação {r['variacao']} continua com {q} — não zerou",
+                         r["_guardado"]))
+    return fora
+
+
+def conferir_aceitos(regs, agora, log, chamar=None, marcar=None):
+    """Relê as zeragens aceitas e confirma (ou devolve). Nº de linhas marcadas."""
+    marcar = marcar or marcar_pausados
+    alvo = aceitos_a_conferir(regs)
+    if not alvo:
+        return 0
+    if len(alvo) > TETO_ZERADAS:
+        log(f"Zeragens aceitas: {len(alvo)} a confirmar; confiro {TETO_ZERADAS} nesta rodada.")
+        alvo = alvo[:TETO_ZERADAS]
+    marcas = []
+    por_conta = {}
+    for r in alvo:
+        por_conta.setdefault(str(r.get("conta")), []).append(r)
+    for conta, rs in por_conta.items():
+        cred, erro = acesso(conta)
+        if erro:
+            log(f"Zeragens aceitas {conta.upper()}: sem acesso ({erro}).")
+            continue
+        marcas += marcas_dos_aceitos(rs, estoque_atual(conta, cred, rs, chamar=chamar))
+    if marcas:
+        marcar(marcas, agora)
+    ok_ = sum(1 for m in marcas if m[1] == ANTES_ESTOQUE)
+    log(f"Zeragens aceitas: {ok_} confirmada(s) em 0, {len(marcas) - ok_} ainda com estoque.")
+    return len(marcas)
 
 
 def aviso_voltou(variacao, qtd):
@@ -1111,7 +1257,8 @@ def marcar_resultado(marcas):
 # fica de fora — repetir só gastaria chamada e encheria a lista.
 NAO_REPETE = ("under_review", "closed", "já estava desativado", "já estava com estoque 0",
               "not_modifiable", "não existe", "não é da", "não tem este anúncio", NADA_FULL,
-              "não mexido", "não mexo", "situação «", SEM_FISICO, "nada mudou", ESTOQUE_VOLTOU)
+              "não mexido", "não mexo", "situação «", SEM_FISICO, "nada mudou", ESTOQUE_VOLTOU,
+              SEM_EFEITO_VELHO)       # esperam a conferência da rotina (conferir_aceitos)
 
 
 def adianta_repetir(motivo):
@@ -1151,6 +1298,10 @@ def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
     except Exception as e:
         log(f"Pausas programadas: caíram ({type(e).__name__}).")
     if not simular:
+        try:
+            conferir_aceitos(regs, agora, log)
+        except Exception as e:
+            log(f"Zeragens aceitas: não conferi ({type(e).__name__}).")
         try:
             conferir_zeradas(regs, log, req)
         except Exception as e:
@@ -1768,7 +1919,9 @@ if __name__ == "__main__":
              "79": {"model_id": 79, "stock_info_v2": {"seller_stock": [{"stock": 0}]}},
              "80": {"model_id": 80, "stock_info_v2": {"seller_stock": [{"stock": 2}],
                                                       "shopee_stock": [{"stock": 9}]}},
-             "81": {"model_id": 81, "stock_info_v2": {"seller_stock": [{"stock": 4}]}}}
+             "81": {"model_id": 81, "stock_info_v2": {"seller_stock": [{"stock": 4}]}},
+             # uma variação NÃO pedida: o pedido é parcial (zera); pedir todas = UNLIST
+             "83": {"model_id": 83, "stock_info_v2": {"seller_stock": [{"stock": 1}]}}}
     _env_s, _recusa, _surda = [], {"81": "error_busi_update_stock_failed: reserved promotion stock"}, set()
 
     def _chamar_s(cred, cam, params=None):
@@ -1813,13 +1966,94 @@ if __name__ == "__main__":
        _back == {"77": True, "78": True}
        and _estoques(_mods["77"])[0][0]["stock"] == 5 and _estoques(_mods["78"])[0][0]["stock"] == 3)
     _surda.add("77")
-    ok("Shopee: a Shopee aceita mas o estoque não muda → falha (relê depois)",
-       mudar_estoque_shopee(("p",), "9", "77", 0, _escrever_s, _chamar_s)[1]
-       .startswith("a Shopee mostra estoque 5 na variação 77, e não 0 — "))
+    _ac = mudar_estoque_shopee(("p",), "9", "77", 0, _escrever_s, _chamar_s)
+    ok("Shopee aceitou e a releitura ainda mostra o de antes (o dono mediu: estava 0) → feito, "
+       "«pedido aceito», a rotina confere",
+       _ac[0] is True and _ac[1].startswith(ACEITO + ": variação 77 — a releitura ainda mostrava 5"))
+    _rec = mudar_estoque_shopee(("p",), "9", "81", 0, _escrever_s, _chamar_s)
+    ok("a recusa da Shopee (failure_list) continua falha", _rec[0] is False and "recusou" in _rec[1])
     _mz = mudar_estoque_shopee(("p",), "9", "77", 0, _escrever_s, _chamar_s)[1]
     ok("Shopee sem efeito: a mensagem leva o pedido, a resposta e o estoque por armazém antes/depois",
        '"model_id": 77' in _mz and '"success_list": [{"model_id": 77}]' in _mz
        and "seller antes [{'stock': 5}] depois [{'stock': 5}]" in _mz and "shopee antes [] depois []" in _mz)
+    # TODAS AS VARIAÇÕES PEDIDAS → UNLIST DO ANÚNCIO (dono, 18/12), pela
+    # cadeia: conferência → executor → memória → reativação.
+    _m50 = {"1": {"model_id": 1, "stock_info_v2": {"seller_stock": [{"stock": 4}]}},
+            "2": {"model_id": 2, "stock_info_v2": {"seller_stock": [{"stock": 0}]}}}
+    _env50 = []
+
+    def _ch50(cred, cam, params=None):
+        if cam == "/api/v2/product/get_model_list":
+            return {"response": {"model": [dict(m) for m in _m50.values()]}}, ""
+        if cam == "/api/v2/product/get_item_base_info":
+            return {"response": {"item_list": [{"item_id": 50, "item_status": "NORMAL"}]}}, ""
+        return {}, "?"
+
+    def _es50(cred, cam, corpo):
+        _env50.append((cam, corpo))
+        if cam.endswith("unlist_item"):
+            return {"response": {"success_list": [{"item_id": x["item_id"]} for x in corpo["item_list"]],
+                                 "failure_list": []}}, ""
+        sl = corpo["stock_list"][0]
+        _m50[str(sl["model_id"])]["stock_info_v2"]["seller_stock"][0]["stock"] = sl["seller_stock"][0]["stock"]
+        return {"response": {"success_list": [{"model_id": sl["model_id"]}], "failure_list": []}}, ""
+    _its50 = [{"item": "50", "variacao": "1", "titulo": "Kit + (2)"},
+              {"item": "50", "variacao": "2", "titulo": "Kit + (2)", "estoque_antes": 6}]   # 2: já zerada, 6 guardado
+    _c50 = conferir_shopee("shp1", ("p",), _its50, _ch50)
+    ok("todas as variações pedidas: UNLIST do anúncio, status_antes NORMAL, estoque GUARDADO vence o de agora",
+       [(x["variacao"], x["acao"], x["status_antes"], x["estoque_antes"]) for x in _c50["pausar"]]
+       == [("1", "unlist", "NORMAL", 4), ("2", "unlist", "NORMAL", 6)] and not _c50["erros"])
+    _g50, _ = executor("shp1", ("p",), "paused", escrever=_es50, chamar=_ch50)
+    _r50 = _g50(_c50["pausar"][:1]) + _g50(_c50["pausar"][1:])      # dois lotes: um UNLIST só
+    ok("UNLIST uma vez por anúncio, mesmo com as variações em lotes diferentes",
+       [c for c, _b in _env50] == ["/api/v2/product/unlist_item"] and all(r[1] for r in _r50)
+       and "anúncio inteiro" in _r50[0][2])
+    _mem50 = [dict(zip(COLUNAS, linha_da_memoria("Regra", "shp1", it, "Léo", datetime(2026, 12, 18, 21, 0), "")))
+              for it, okk, _m in _r50]
+    _env50.clear()
+    _b50, _ = executor("shp1", ("p",), "active", escrever=_es50, chamar=_ch50)
+    _rb50 = _b50(pendentes(_mem50))
+    ok("PELA MEMÓRIA: a volta tira do UNLIST uma vez e devolve o estoque guardado de cada variação",
+       [c for c, _b in _env50].count("/api/v2/product/unlist_item") == 1
+       and _env50[0][1]["item_list"] == [{"item_id": 50, "unlist": False}]
+       and _estoques(_m50["1"])[0][0]["stock"] == 4 and _estoques(_m50["2"])[0][0]["stock"] == 6
+       and all(r[1] for r in _rb50))
+    _m50["3"] = {"model_id": 3, "stock_info_v2": {"seller_stock": [{"stock": 2}]}}
+    ok("variação parcial (falta uma) continua zerando, sem UNLIST",
+       [x["acao"] for x in conferir_shopee("shp1", ("p",), _its50, _ch50)["pausar"]] == ["zerar", "zerar"])
+    # AS ZERAGENS ACEITAS (18/12): a rotina relê e confirma, ou devolve.
+    _ag3 = datetime(2026, 12, 18, 21, 30)
+    _velha = linha_de_falha("Shopee", "shp2", {"item": "58219968914", "variacao": "238815246668",
+                                               "estoque_antes": 100, "titulo": "Kit C/10"}, "Léo", _ag3, "",
+                            "a Shopee mostra estoque 100 na variação 238815246668, e não 0")
+    _nova = linha_da_memoria("Shopee", "shp2", {"item": "58219968914", "variacao": "238815246669",
+                                                "estoque_antes": 7, "status_antes": ANTES_ESTOQUE},
+                             "Léo", _ag3, "")
+    _nova[COLUNAS.index("resultado")] = ACEITO + ": variação 238815246669 — a releitura ainda mostrava 7"
+    _memA = [dict(zip(COLUNAS, l)) for l in (_velha, _nova)]
+    _memA[0]["item"], _memA[0]["variacao"] = 58219968914, 238815246668      # gspread: número
+    _alvo = aceitos_a_conferir(_memA)
+    ok("aceitos a conferir: a velha (falha com o texto antigo) e a nova, com o estoque guardado",
+       [(r["_linha"], r["_guardado"]) for r in _alvo] == [(2, 100), (3, 7)])
+    _mk = marcas_dos_aceitos(_alvo, {("58219968914", "238815246668"): 0, ("58219968914", "238815246669"): 3})
+    ok("0 agora → zerada com o estoque de antes; > 0 → volta a falha repetível, estoque guardado",
+       _mk == [(2, ANTES_ESTOQUE, "variação 238815246668 zerada (a rotina conferiu)", 100),
+               (3, "", "a rotina conferiu: a variação 238815246669 continua com 3 — não zerou", 7)]
+       and faixas_pausado(_mk[:1], _ag3)[0] == {"range": "F2:G2", "values": [[ANTES_ESTOQUE, "18/12/2026 21:30"]]}
+       and adianta_repetir(_mk[1][2]))
+    ok("«Tentar de novo» espera a rotina: o texto antigo não se repete; a zerada aceita não vira «estoque voltou»",
+       not adianta_repetir(_velha[COLUNAS.index("resultado")])
+       and not zeradas_a_conferir([dict(zip(COLUNAS, _nova))]))
+    _acesso_real, _mc = acesso, []
+    acesso = lambda c: (("p",), "")
+    try:
+        _n = conferir_aceitos(_memA, _ag3, lambda m: None, marcar=lambda m, a: _mc.extend(m),
+                              chamar=lambda cred, cam, params=None: ({"response": {"model": [
+                                  {"model_id": 238815246668, "stock_info_v2": {"seller_stock": [{"stock": 0}]}},
+                                  {"model_id": 238815246669, "stock_info_v2": {"seller_stock": [{"stock": 3}]}}]}}, ""))
+    finally:
+        acesso = _acesso_real
+    ok("PELA CADEIA: conferir_aceitos lê a Shopee e marca as duas", _n == 2 and _mc == _mk)
     # O ERRO NA VARIAÇÃO CERTA (18/12): três variações do MESMO anúncio com
     # erros diferentes, pela thread de verdade com a conferência de verdade.
     _ANDAMENTO.clear()
