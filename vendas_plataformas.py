@@ -898,6 +898,11 @@ if __name__ == "__main__":
        [l["plataforma"] for l in linhas_bling("lg", _lb["detalhes"], _canais)] == ["Shein1"])
 
     # ── Gravação na BASE: a entrada vem da cadeia (linhas_ml / linhas_shopee).
+    ok("ULTIMA_COLUNA: a BASE vai até AR, 44 colunas",
+       ULTIMA_COLUNA == "AR" and _indice(ULTIMA_COLUNA) + 1 == N_COLUNAS == 44)
+    ok("_norm_txt: espaço duplo e caixa não contam; + ( ) seguem como texto",
+       _norm_txt("Carimbo  Para + KIT (2)") == "carimbo para + kit (2)"
+       and _norm_txt(None) == "" and _norm_txt(" A ") == "a")
     ok("letras: A=0, P=15, AR=43", _indice("A") == 0 and _indice("P") == 15
        and _indice("AR") == 43 and _letra(43) == "AR" and N_COLUNAS == 44)
     _colF = [["Pedido"], ["1"], [2000011032061653], [""], ["X9"], [None], [""]]
