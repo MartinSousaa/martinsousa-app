@@ -6227,6 +6227,13 @@ MUTACOES = [
         ["python3", "excluir_anuncios_ml.py"],
     ),
     (
+        'o aviso do «Ir para a Reativacao» volta para o topo da secao, fora da tela',
+        "anuncios_historico.py",
+        [('        ss["anh_aviso_ir"] = (erro, repr(_filtros_atuais()))', '        ss["anh_aviso"] = erro')],
+        None,
+        ["python3", "anuncios_historico.py"],
+    ),
+    (
         "a compra do cartao volta a sair do caixa junto com o pagamento da fatura (18/12)",
         "fluxo_caixa.py",
         "    if not v or _eh_cartao(l):\n",

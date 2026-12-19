@@ -298,7 +298,9 @@ def _ao_ir_reativacao():
     evs = filtrar(ss.get("anh_evs") or [], **_filtros_atuais())
     rot, marcas, erro, op = para_reativacao(evs, _pa.operacoes(mem))
     if erro:
-        ss["anh_aviso"] = erro
+        # PERTO do botão (19/12, navegador real): no topo da seção o aviso ficava
+        # fora da tela e o clique parecia não fazer nada.
+        ss["anh_aviso_ir"] = (erro, repr(_filtros_atuais()))
         return
     pend = [r for r in _pa.pendentes(mem) if str(r.get("lote") or "") == op]
     import anuncios_tela as _at
@@ -309,6 +311,7 @@ def _ao_ir_reativacao():
                         for r in pend}
     ss["anu_sub"] = "Reativação"
     ss["anh_aviso"] = ""
+    ss.pop("anh_aviso_ir", None)
 
 
 def secao():
@@ -356,6 +359,9 @@ def secao():
     b1.button("⬇ Baixar histórico (Excel)", key="anh_gerar", on_click=_ao_gerar_xlsx)
     b2.button("↪ Ir para a Reativação com estes", key="anh_ir", on_click=_ao_ir_reativacao,
               help="Leva os do filtro que aguardam reativação, já marcados (uma operação por vez)")
+    av_ir = ss.get("anh_aviso_ir")
+    if av_ir and av_ir[1] == repr(_filtros_atuais()):     # some quando o filtro muda
+        st.warning(av_ir[0])
     bx = ss.get("anh_xlsx")
     if bx and bx["chave"] == repr(_filtros_atuais()):
         b3.download_button(f"💾 Salvar o arquivo — {bx['n']} linha(s)", data=bx["dados"],
@@ -489,5 +495,18 @@ if __name__ == "__main__":
     fonte = inspect.getsource(secao)
     ok("desenhar não lê planilha (só o clique de Carregar)",
        "memoria()" not in fonte and "ler_registro" not in fonte)
+    # «Ir para a Reativação» que não pode ir: o aviso vai para PERTO do botão
+    # (19/12, navegador real: no topo da seção ficava fora da tela, e o clique
+    # parecia não fazer nada). E some quando o filtro muda.
+    _ss = st.session_state
+    for _k in list(_ss.keys()):
+        del _ss[_k]
+    _ss["anh_mem"], _ss["anh_evs"] = [], []
+    _ao_ir_reativacao()
+    ok("«Ir para a Reativação» recusado avisa ao lado do botão, não no topo",
+       "aguardando" in (_ss.get("anh_aviso_ir") or ("",))[0] and not _ss.get("anh_aviso")
+       and _ss.get("anu_sub") != "Reativação")
+    ok("o aviso do «Ir» é do filtro em que foi dado",
+       _ss["anh_aviso_ir"][1] == repr(_filtros_atuais()))
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
