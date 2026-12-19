@@ -6226,6 +6226,20 @@ MUTACOES = [
         None,
         ["python3", "excluir_anuncios_ml.py"],
     ),
+    (
+        "a compra do cartao volta a sair do caixa junto com o pagamento da fatura (18/12)",
+        "fluxo_caixa.py",
+        "    if not v or _eh_cartao(l):\n",
+        "    if not v:\n",
+        ["python3", "fluxo_caixa.py"],
+    ),
+    (
+        "a transferencia entre contas proprias volta a contar como entrada e saida de caixa (18/12)",
+        "fluxo_caixa.py",
+        "    if fin in internas:\n",
+        "    if False:\n",
+        ["python3", "fluxo_caixa.py"],
+    ),
 ]
 
 
