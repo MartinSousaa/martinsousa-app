@@ -42,7 +42,7 @@ _CHAVE_MODELO = {"Plataforma": "plataforma", "Conta": "conta", "Nº do anúncio"
                  "ID da variação": "variacao", "Ação": "acao", "Data": "data", "Hora": "hora"}
 OBRIGATORIAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "Ação")
 ACOES = {"desativar": "paused", "reativar": "active", "excluir": "excluir"}
-SUBABAS = ("Desativação", "Reativação", "Exclusão")
+SUBABAS = ("Desativação", "Reativação", "Exclusão", "Histórico")
 # O cron do Fim de Expediente (Railway, mudado e lido de volta em 17/12, com
 # o sim do dono): «*/15 * * * *» = de 15 em 15 min, 24 h, todos os dias. Era
 # «*/15 12-23 * * 1-5» (9h–20h45 seg–sex); a trava dessa janela passou para
@@ -328,6 +328,18 @@ FILTROS_BX = ("Ativos", "Inativos", "Todos")
 ROTULO_INATIVOS = ("Ativos = anúncio no ar e, se for variação, com estoque · Inativos = pausados, "
                    "inativos, fechados, UNLIST, em revisão, banidos e variação com estoque 0")
 STATUS_ATIVO = {"Mercado Livre": "active", "Shopee": "NORMAL"}
+# O status em português no Excel (dono, 18/12: «NORMAL» não se lia como
+# status). Status que não está aqui sai como veio — nunca em branco.
+STATUS_PT = {"active": "Ativo", "paused": "Inativo (pausado)", "inactive": "Inativo",
+             "closed": "Encerrado", "under_review": "Em revisão",
+             "NORMAL": "Ativo", "UNLIST": "Inativo (UNLIST)", "BANNED": "Banido",
+             "REVIEWING": "Em revisão", "DELETED": "Excluído", "SELLER_DELETE": "Excluído",
+             "SHOPEE_DELETE": "Excluído"}
+
+
+def status_pt(v):
+    t = str(v if v is not None else "").strip()
+    return STATUS_PT.get(t, t)
 COLUNAS_BX = ("Plataforma", "Conta", "ID do anúncio", "ID da variação", "Título", "Variação",
               "SKU", "Preço", "Estoque", "Estoque Full", "Status do anúncio", "Desativado pelo Studio")
 
@@ -402,7 +414,7 @@ def linhas_para_baixar(indice, filtro, contas, desativados=None):
                      r[c["Variação"]], r[c["SKU da plataforma"]],
                      _numero_ou_texto(r[c["Preço"]]), _numero_ou_texto(r[c["Estoque"]]),
                      "",                                   # Estoque Full: etapa 2
-                     r[c["Status"]],
+                     status_pt(r[c["Status"]]),
                      des.get((conta, str(r[c["ID do anúncio"]]), var))
                      or des.get((conta, str(r[c["ID do anúncio"]]), "")) or ""])
     return fora
@@ -1511,6 +1523,9 @@ def pagina(usuario_logado=None):
         _desativacao(usuario_logado)
     elif sub == "Reativação":
         _reativacao(usuario_logado)
+    elif sub == "Histórico":
+        import anuncios_historico as _ah
+        _ah.secao()
     else:
         _exclusao(usuario_logado)
 
@@ -1824,7 +1839,11 @@ if __name__ == "__main__":
        _rows[1][4] == "=Caneca + Pires (2)  Azul" and _rows[1][6] == "MS-1"
        and _rows[1][7] == 29.9 and _rows[1][8] == 3 and _rows[2][7] == 31)
     ok("baixar: ID da Shopee vai como texto (não vira 2,29E+10)",
-       _rows[4][2] == "22912345678" and _rows[4][10] == "UNLIST")
+       _rows[4][2] == "22912345678" and _rows[4][10] == "Inativo (UNLIST)")
+    ok("baixar: status em português (ML e Shopee); desconhecido sai como veio, nunca vazio",
+       [_r[10] for _r in _rows[1:]] == ["Ativo", "Ativo", "Inativo (pausado)", "Inativo (UNLIST)"]
+       and [status_pt(x) for x in ("NORMAL", "BANNED", "REVIEWING", "DELETED", "closed", "XYZ")]
+       == ["Ativo", "Banido", "Em revisão", "Excluído", "Encerrado", "XYZ"])
     ok("baixar: nome do arquivo com a data da base",
        nome_do_arquivo("Ativos", ("ml1", "shp1"), "18/12 15:30", 2026)
        == "anuncios_ativos_ML1-Shopee1_base-18-12_15h30-2026.xlsx")

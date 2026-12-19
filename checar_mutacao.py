@@ -6211,6 +6211,28 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    # ── O Historico de anuncios le a data das exclusoes (19/12) ──
+    (
+        'a exclusao volta a ser lida sem os segundos, e as 1.635 ficam sem data',
+        "anuncios_historico.py",
+        [('"data": _quando(r.get("quando"), _FORMATO_REGISTRO)', '"data": _quando(r.get("quando"))')],
+        None,
+        ["python3", "anuncios_historico.py"],
+    ),
+    (
+        'o registro de exclusoes passa a gravar a hora noutro formato, e o Historico nao a le',
+        "excluir_anuncios_ml.py",
+        [('strftime(FORMATO_REGISTRO), conta', 'strftime("%d/%m/%Y %H:%M:%S.%f"), conta')],
+        None,
+        ["python3", "excluir_anuncios_ml.py"],
+    ),
+    (
+        'o aviso do «Ir para a Reativacao» volta para o topo da secao, fora da tela',
+        "anuncios_historico.py",
+        [('        ss["anh_aviso_ir"] = (erro, repr(_filtros_atuais()))', '        ss["anh_aviso"] = erro')],
+        None,
+        ["python3", "anuncios_historico.py"],
+    ),
     (
         "a compra do cartao volta a sair do caixa junto com o pagamento da fatura (18/12)",
         "fluxo_caixa.py",

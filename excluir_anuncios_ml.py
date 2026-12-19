@@ -311,6 +311,11 @@ def _anotar_planilha(linhas):
     aba.append_rows(linhas, value_input_option="RAW")
 
 
+# A hora de cada linha do registro — o Histórico (`anuncios_historico`) lê
+# com ESTE formato; mudar aqui muda lá junto (um nome, uma resposta).
+FORMATO_REGISTRO = "%d/%m/%Y %H:%M:%S"
+
+
 def ler_registro():
     """As linhas da aba de registro (no clique, nunca ao desenhar)."""
     import sheets as _sh
@@ -393,7 +398,7 @@ def _trabalhar(conta, tok, itens, req, anotar=None, log=None, reler=False, escre
             res.append(r)
         else:
             res[k] = r
-        buf.append([_pc.agora_br().strftime("%d/%m/%Y %H:%M:%S"), conta, it["item"],
+        buf.append([_pc.agora_br().strftime(FORMATO_REGISTRO), conta, it["item"],
                     it.get("titulo", "")[:100], "TRUE" if ok else "FALSE", msg[:200]])
         if len(buf) >= ANOTAR_A_CADA:
             _descarregar()
@@ -907,6 +912,13 @@ if __name__ == "__main__":
     ok("o pedaço vai para o registro: item, ok e mensagem",
        [(l[2], l[4], l[5]) for l in _anot] == [("MLB1", "TRUE", "excluído"),
                                                 ("MLB3", "TRUE", "excluído")])
+    # A hora que a thread GRAVOU, lida pelo Histórico (19/12: 0 de 1.635 tinham data,
+    # porque ele lia sem os segundos que esta linha escreve — FORMATO_REGISTRO).
+    import anuncios_historico as _hist
+    _evs = _hist.eventos([], [dict(zip(("quando", "conta", "item", "titulo", "ok", "mensagem"), l))
+                              for l in _anot])
+    ok("o Histórico lê a hora que o registro grava (FORMATO_REGISTRO)",
+       len(_evs) == 2 and all(e["data"] for e in _evs))
     # O ACESSO QUE CAI NO MEIO (15/12): conta sem token NÃO some calada.
     _ANDAMENTO.clear()
     disparar({"ml2": [{"item": "MLB7", "titulo": "x"}]}, {}, req=rede, anotar=_anot.extend)
