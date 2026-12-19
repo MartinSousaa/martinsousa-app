@@ -6247,6 +6247,35 @@ MUTACOES = [
         "    if False:\n",
         ["python3", "fluxo_caixa.py"],
     ),
+    # ── Filtro «so ativos» da Desativacao (19/12) ──
+    (
+        'o «Marcar so os ativos» volta a marcar o anuncio sem status no indice',
+        "anuncios_tela.py",
+        [('and ativo_da_linha(l, mapa) is True', 'and ativo_da_linha(l, mapa) is not False')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
+    (
+        'a variacao com estoque 0 volta a contar como ativa (Excel e Desativacao juntos)',
+        "anuncios_tela.py",
+        [('            and not (str(variacao or "").strip() and _estoque_zero(estoque)))', '            and True)')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
+    (
+        'o «Marcar so os ativos» volta a marcar ativo de conta fora do filtro',
+        "anuncios_tela.py",
+        [('        l["marcado"] = (l.get("conta") or "") in contas and', '        l["marcado"] = True and')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
+    (
+        'o contador deixa de avisar os marcados fora do filtro',
+        "anuncios_tela.py",
+        [('            k["marcados_fora_do_filtro"] += id(l) not in vis', '            pass')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
 ]
 
 
