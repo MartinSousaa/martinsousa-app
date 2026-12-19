@@ -4283,6 +4283,26 @@ def _visao_dre(conta):
                                     "(+) Resultado financeiro — rendimento")), _j[:300])
         conta("DRE: o cartão 🚰 Torneiras abertas aparece no resumo",
               "🚰 Torneiras abertas" in _j, _j[:300])
+        # A aba Fluxo de caixa (18/12): o seletor de detalhe escolhe ela.
+        # Um duplo NOVO: é outra passada da página, e o registro de chaves
+        # de widget recomeça a cada passada, como no Streamlit de verdade.
+        _textos.clear()
+        _falso = instalar()
+        _falso.markdown = lambda t, *a, **k: _textos.append(str(t))
+        _falso.warning = lambda t, *a, **k: _textos.append(str(t))
+        _falso.selectbox = lambda rot, opcoes, *a, **k: list(opcoes)[k.get("index", 0) or 0]
+        _falso.radio = (lambda rot, opcoes, *a, **k:
+                        "DRE" if k.get("key") == "vg_aba" else
+                        ("Fluxo de caixa" if k.get("key") == "dre_aba" else list(opcoes)[k.get("index", 0) or 0]))
+        _falso.multiselect = lambda rot, opcoes, *a, **k: []
+        _vg_d.st = _falso
+        _dre.st = _falso
+        _dre.dados.clear()
+        _vg_d.pagina("leo")
+        _jf = " ".join(_textos)
+        conta("DRE: a aba Fluxo de caixa desenha de onde veio, para onde foi e lucro × caixa",
+              all(t in _jf for t in ("De onde veio", "Para onde foi", "Lucro da DRE × geração de caixa",
+                                     "ainda não guarda o saldo")), _jf[:300])
     except (_Rerun, _Parou):
         conta("DRE: a tela monta", True, "")
     except Exception as e:
