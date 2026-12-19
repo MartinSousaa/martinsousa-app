@@ -6276,6 +6276,14 @@ MUTACOES = [
         None,
         ["python3", "anuncios_tela.py"],
     ),
+    (
+        'o filtro volta a carregar os anuncios do indice JA MARCADOS',
+        "anuncios_tela.py",
+        [('    return somar(linhas, [linha_da_tela(a) for a in anuncios])',
+          '    return somar(linhas, [{**linha_da_tela(a), "marcado": True} for a in anuncios])')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
 ]
 
 

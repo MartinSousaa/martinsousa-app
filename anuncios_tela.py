@@ -636,6 +636,33 @@ def _filtro_desativacao():
             tuple(c for c in NOMES_CONTA if NOMES_CONTA[c] in (ss.get("anu_f_contas") or [])))
 
 
+def todos_do_indice(anuncios, linhas):
+    """A tabela com TODOS os anúncios do índice (dono, 19/12: escolher o
+    filtro já mostra, sem palavra-chave): os marcados ficam; as linhas novas
+    entram DESMARCADAS. O filtro de status/conta recorta ao desenhar. Pura."""
+    return somar(linhas, [linha_da_tela(a) for a in anuncios])
+
+
+def _ao_filtrar():
+    """Mudou o filtro (ou «Mostrar os anúncios do filtro»): só PEDE a carga,
+    feita na passada logo antes da caixa de busca (que zera junto). O filtro
+    fica FORA do fragmento (19/12, navegador real): dentro dele, o rerun da
+    página inteira voltava o rádio ao valor antigo, e o filtro não filtrava."""
+    st.session_state["anu_carregar"] = True
+
+
+def _carregar_do_filtro():
+    """A carga pedida: UMA vez por clique, na passada inteira e ANTES da
+    caixa de busca (que zera) — 5 mil linhas montadas aqui, nunca a cada passada."""
+    if not st.session_state.pop("anu_carregar", False):
+        return
+    anuncios, _aba, erro = _base()
+    st.session_state["anu_aviso"] = erro
+    st.session_state["anu_linhas"] = todos_do_indice(anuncios, st.session_state.get("anu_linhas") or [])
+    st.session_state["anu_busca"] = ""              # a lista agora é a do filtro, não a da busca
+    _versao()
+
+
 def _ao_marcar_so_ativos():
     _st, contas = _filtro_desativacao()
     marcar_so_ativos(st.session_state.get("anu_linhas") or [], _mapa_ativos(), contas)
@@ -676,6 +703,9 @@ def _versao():
 
 
 def _ao_buscar():
+    if not str(st.session_state.get("anu_busca") or "").strip():
+        st.session_state["anu_carregar"] = True    # sem palavra: todos do filtro
+        return
     anuncios, aba, erro = _base()
     st.session_state["anu_aviso"] = erro
     achados = buscar(anuncios, st.session_state.get("anu_busca", ""))
@@ -1246,6 +1276,7 @@ def _refazer_desativacao():
 
 
 def _desativacao(usuario_logado):
+    _carregar_do_filtro()
     _refazer_desativacao()
     _regra_nova_bloco()
     c1, c2 = st.columns([3, 1])
@@ -1260,8 +1291,16 @@ def _desativacao(usuario_logado):
     with st.container():
         if st.session_state.get("anu_aviso"):
             st.warning(st.session_state["anu_aviso"])
-    if st.session_state.get("anu_linhas"):
-        _sel_desativacao(usuario_logado)
+    f1, f2 = st.columns([2, 5])
+    f1.radio("Mostrar", FILTROS_BX, key="anu_f_status", horizontal=True, help=ROTULO_INATIVOS,
+             on_change=_ao_filtrar)
+    f2.pills("Contas da tabela", list(NOMES_CONTA.values()), selection_mode="multi",
+             default=list(NOMES_CONTA.values()), key="anu_f_contas", on_change=_ao_filtrar)
+    if not st.session_state.get("anu_linhas"):
+        st.button("📋 Mostrar os anúncios do filtro", key="anu_f_mostrar", on_click=_ao_filtrar,
+                  help="Todos os anúncios do índice nas contas escolhidas, sem palavra-chave "
+                       "(a busca acima estreita depois)")
+    _sel_desativacao(usuario_logado)
 
 
 def _id_linha(l):
@@ -1316,15 +1355,11 @@ def _sel_desativacao(usuario_logado):
     if st.session_state.pop("anu_disparou", False):
         st.rerun(scope="app")              # começou um lote: o andamento passa a acompanhar
     agora = _pc.agora_br()
+    import indice_anuncios as _ix
     todas = st.session_state.get("anu_linhas") or []
     if not todas:
         return
-    import indice_anuncios as _ix
     mapa = _mapa_ativos()
-    f1, f2 = st.columns([2, 5])
-    f1.radio("Mostrar", FILTROS_BX, key="anu_f_status", horizontal=True, help=ROTULO_INATIVOS)
-    f2.pills("Contas da tabela", list(NOMES_CONTA.values()), selection_mode="multi",
-             default=list(NOMES_CONTA.values()), key="anu_f_contas")
     t = _ix.topo()
     st.caption(f"Ativo / inativo pelo índice — base atualizada em **{(t[1] if t else '') or '—'}**. "
                "Mudou na Central depois disso? Só entra no 🔄 Atualizar agora (ou na rotina de 3 h).")
@@ -2015,6 +2050,16 @@ if __name__ == "__main__":
        and contagem_ativos(_pl, _mp, _pl)["inativos_fora"] == 2)
     ok("só ativos: com contas no filtro, o ativo de outra conta é DESMARCADO (nada escondido marcado)",
        marcar_so_ativos(_pl, _mp, ("shp1", "shp2")) == 0 and not any(l["marcado"] for l in _pl))
+    # ADENDO (dono, 19/12): escolher o filtro já mostra TODOS os do índice,
+    # sem palavra-chave — desmarcados; o que já estava marcado fica marcado.
+    _ja = linha_da_tela(_base0[0]); _ja["marcado"] = True
+    _tdi = todos_do_indice(_base0, [_ja])
+    ok("filtro carrega do índice: todos os anúncios, uma linha cada, sem busca",
+       len(_tdi) == len(_base0) and {l["item"] for l in _tdi} == {a["item"] for a in _base0})
+    ok("filtro carrega do índice: as novas entram DESMARCADAS e a marcada fica",
+       [l["marcado"] for l in _tdi] == [True] + [False] * (len(_tdi) - 1))
+    ok("filtro carrega do índice: Ativos recorta na tela (sem reler nada)",
+       sorted(l["item"] for l in filtrar_linhas(_tdi, _mp, "Ativos", _tod)) == ["1771", "MLB1"])
     _bx = {(r[1], r[2], r[3]) for r in linhas_para_baixar(_ind0, "Ativos", _tod)}
     ok("só ativos: a regra é a MESMA do Excel (Forma 5)",
        _bx == {(NOMES_CONTA[c], i, v) for (c, i, v), a in _mp.items() if a and (v or not any(
