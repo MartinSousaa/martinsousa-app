@@ -6219,6 +6219,13 @@ MUTACOES = [
         None,
         ["python3", "anuncios_historico.py"],
     ),
+    (
+        'o registro de exclusoes passa a gravar a hora noutro formato, e o Historico nao a le',
+        "excluir_anuncios_ml.py",
+        [('strftime(FORMATO_REGISTRO), conta', 'strftime("%d/%m/%Y %H:%M:%S.%f"), conta')],
+        None,
+        ["python3", "excluir_anuncios_ml.py"],
+    ),
 ]
 
 

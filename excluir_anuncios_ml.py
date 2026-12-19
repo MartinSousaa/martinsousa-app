@@ -912,6 +912,13 @@ if __name__ == "__main__":
     ok("o pedaço vai para o registro: item, ok e mensagem",
        [(l[2], l[4], l[5]) for l in _anot] == [("MLB1", "TRUE", "excluído"),
                                                 ("MLB3", "TRUE", "excluído")])
+    # A hora que a thread GRAVOU, lida pelo Histórico (19/12: 0 de 1.635 tinham data,
+    # porque ele lia sem os segundos que esta linha escreve — FORMATO_REGISTRO).
+    import anuncios_historico as _hist
+    _evs = _hist.eventos([], [dict(zip(("quando", "conta", "item", "titulo", "ok", "mensagem"), l))
+                              for l in _anot])
+    ok("o Histórico lê a hora que o registro grava (FORMATO_REGISTRO)",
+       len(_evs) == 2 and all(e["data"] for e in _evs))
     # O ACESSO QUE CAI NO MEIO (15/12): conta sem token NÃO some calada.
     _ANDAMENTO.clear()
     disparar({"ml2": [{"item": "MLB7", "titulo": "x"}]}, {}, req=rede, anotar=_anot.extend)
