@@ -311,6 +311,11 @@ def _anotar_planilha(linhas):
     aba.append_rows(linhas, value_input_option="RAW")
 
 
+# A hora de cada linha do registro — o Histórico (`anuncios_historico`) lê
+# com ESTE formato; mudar aqui muda lá junto (um nome, uma resposta).
+FORMATO_REGISTRO = "%d/%m/%Y %H:%M:%S"
+
+
 def ler_registro():
     """As linhas da aba de registro (no clique, nunca ao desenhar)."""
     import sheets as _sh
@@ -393,7 +398,7 @@ def _trabalhar(conta, tok, itens, req, anotar=None, log=None, reler=False, escre
             res.append(r)
         else:
             res[k] = r
-        buf.append([_pc.agora_br().strftime("%d/%m/%Y %H:%M:%S"), conta, it["item"],
+        buf.append([_pc.agora_br().strftime(FORMATO_REGISTRO), conta, it["item"],
                     it.get("titulo", "")[:100], "TRUE" if ok else "FALSE", msg[:200]])
         if len(buf) >= ANOTAR_A_CADA:
             _descarregar()

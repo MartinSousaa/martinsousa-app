@@ -26,13 +26,14 @@ from datetime import datetime
 
 import streamlit as st
 
-FORMATO = "%d/%m/%Y %H:%M"
+from excluir_anuncios_ml import FORMATO_REGISTRO as _FORMATO_REGISTRO   # idem, o registro de exclusões
+from pausar_anuncios import FORMATO   # quem GRAVA a memória dita o formato da data
 DESATIVOU = "Desativou anúncio"
 ZEROU = "Zerou variação"
 FLEX = "Tirou Flex (Full)"
 REATIVOU = "Reativou"
 EXCLUIU = "Excluiu"
-ACOES = (DESATIVOU, ZEROU, FLEX, REATIVOU, EXCLUIU)
+ACOES_DO_FILTRO = (DESATIVOU, ZEROU, FLEX, REATIVOU, EXCLUIU)
 
 AGUARDANDO = "Aguardando reativação"
 REATIVADO = "Reativado"
@@ -57,9 +58,9 @@ def _txt(v):
     return t[:-2] if t.endswith(".0") and t[:-2].isdigit() else t
 
 
-def _quando(txt):
+def _quando(txt, formato=FORMATO):
     try:
-        return datetime.strptime(str(txt or "").strip(), FORMATO)
+        return datetime.strptime(str(txt or "").strip(), formato)
     except ValueError:
         return None
 
@@ -146,7 +147,7 @@ def eventos(memoria, registro_exclusao=()):
                      "item": _txt(r.get("item")), "variacao": "", "titulo": str(r.get("titulo") or ""),
                      "estado_antes": "", "estoque_antes": "", "reativar_em": "", "reativado_em": "",
                      "resultado": str(r.get("mensagem") or ""), "quem": "",
-                     "data": _quando(r.get("quando")), "acao": EXCLUIU,
+                     "data": _quando(r.get("quando"), _FORMATO_REGISTRO), "acao": EXCLUIU,
                      "situacao": EXCLUIDO if okk else FALHOU_X})
     return fora
 
@@ -329,7 +330,7 @@ def secao():
              default=list(_at.NOMES_CONTA.values()), key="anh_contas")
     ops = list(dict.fromkeys(e["operacao"] for e in evs))
     c4, c5, c6 = st.columns(3)
-    c4.multiselect("Ação", ACOES, default=list(ACOES), key="anh_acoes")
+    c4.multiselect("Ação", ACOES_DO_FILTRO, default=list(ACOES_DO_FILTRO), key="anh_acoes")
     c5.multiselect("Operação", ops, key="anh_ops", placeholder="Todas")
     c6.multiselect("Situação", SITUACOES, default=list(SITUACOES_PADRAO), key="anh_sit",
                    help="Acrescente «Falhou ao desativar» e «Não mexido» para ver o que o Studio pulou")
@@ -413,9 +414,11 @@ if __name__ == "__main__":
     ok("a forma das marcas de reativação é a de faixas_reativado",
        _pa.faixas_reativado([(6, "reativado")], datetime(2026, 12, 17, 8, 1))[0]["values"]
        == [["17/12/2026 08:01", "reativado"]])
-    reg = [{"quando": "15/12/2026 10:00", "conta": "ml4", "item": "MLB9", "titulo": "Velho",
+    import excluir_anuncios_ml as _exc_t
+    _q_reg = datetime(2026, 12, 15, 10, 0, 37).strftime(_exc_t.FORMATO_REGISTRO)   # como o registro GRAVA
+    reg = [{"quando": _q_reg, "conta": "ml4", "item": "MLB9", "titulo": "Velho",
             "ok": "TRUE", "mensagem": "excluído"},
-           {"quando": "15/12/2026 10:00", "conta": "ml4", "item": "MLB8", "titulo": "X",
+           {"quando": _q_reg, "conta": "ml4", "item": "MLB8", "titulo": "X",
             "ok": "FALSE", "mensagem": "401"}]
     _fsf = _pa.linha_de_falha("Natal", "ml3", {"item": "MLB5", "titulo": "Full"}, "Léo",
                               datetime(2026, 12, 10, 9, 0), "", f"{_pa.NADA_FULL} (has_flex=false)")
@@ -423,6 +426,9 @@ if __name__ == "__main__":
        eventos([dict(zip(_pa.COLUNAS, _fsf))])[0]["situacao"] == AGUARDANDO
        and _acao(dict(zip(_pa.COLUNAS, _fsf))) == FLEX)
     evs = eventos(mem, reg)
+    ok("a exclusão tem DATA (o registro grava com segundos; 0 de 1.635 eram lidas em 19/12)",
+       all(e["data"] == datetime(2026, 12, 15, 10, 0, 37) for e in evs if e["acao"] == EXCLUIU)
+       and sum(1 for e in evs if e["acao"] == EXCLUIU) == 2)
     por = {(e["item"], e["variacao"], e["acao"]): e["situacao"] for e in evs}
     ok("desativou (pausado_em) aguarda; o ID da Shopee volta como texto",
        por[("22912345678", "", DESATIVOU)] == AGUARDANDO)

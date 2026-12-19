@@ -6211,6 +6211,14 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    # ── O Historico de anuncios le a data das exclusoes (19/12) ──
+    (
+        'a exclusao volta a ser lida sem os segundos, e as 1.635 ficam sem data',
+        "anuncios_historico.py",
+        [('"data": _quando(r.get("quando"), _FORMATO_REGISTRO)', '"data": _quando(r.get("quando"))')],
+        None,
+        ["python3", "anuncios_historico.py"],
+    ),
 ]
 
 
