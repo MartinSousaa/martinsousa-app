@@ -1297,20 +1297,36 @@ def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
         pausar_agendados(regs, agora, log, simular, req, escrever)
     except Exception as e:
         log(f"Pausas programadas: caíram ({type(e).__name__}).")
+    # POUCO ESTOQUE (21/12): o anúncio de um grupo ativo tem o estoque posto
+    # pelo próprio Studio. A reativação o devolveria com o estoque FICTÍCIO
+    # (venderia o que não existe); as conferências de zeragem o acusariam
+    # de «ESTOQUE VOLTOU» e o mandariam ao «Tentar de novo». As três o tiram
+    # — e, sem ler os grupos, as três esperam a próxima rodada (15 min).
+    try:
+        import pouco_estoque as _pe
+        estado_pe = _pe.ler_estado()
+    except Exception as e:
+        log(f"Pausas: não li o Pouco estoque ({type(e).__name__}) — reativação e conferências adiadas.")
+        return 0, 0
+    livres, tirados = _pe.tirar_controlados(regs, estado_pe)
+    no_grupo = {id(r) for r in regs} - {id(r) for r in livres}
     if not simular:
         try:
-            conferir_aceitos(regs, agora, log)
+            conferir_aceitos(_sem_linhas(regs, no_grupo), agora, log)
         except Exception as e:
             log(f"Zeragens aceitas: não conferi ({type(e).__name__}).")
         try:
-            conferir_zeradas(regs, log, req)
+            conferir_zeradas(_sem_linhas(regs, no_grupo), log, req)
         except Exception as e:
             log(f"Variações zeradas: não conferi ({type(e).__name__}).")
     try:
-        venc = a_reativar(regs, agora)
+        venc = a_reativar(_sem_linhas(regs, no_grupo), agora)
+        presos = len(a_reativar(regs, agora)) - len(venc) if tirados else 0
     except Exception as e:
         log(f"Pausas: não li a memória ({type(e).__name__}).")
         return 0, 0
+    if presos:
+        log(f"Pausas: {presos} linha(s) no Pouco estoque — não reativo (o grupo controla o estoque).")
     if not venc:
         return 0, 0
     oks = falhas = 0
@@ -1342,6 +1358,13 @@ def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
     _marcar_log(marcas, agora, log)
     log(f"Pausas: {oks} reativado(s), {falhas} falha(s).")
     return oks, falhas
+
+
+def _sem_linhas(regs, fora):
+    """A memória com as linhas de `fora` (ids) APAGADAS — no lugar, não
+    removidas: as funções de conferência numeram a linha da planilha pela
+    posição (`enumerate(registros, 2)`). Pura."""
+    return [{} if id(r) in fora else r for r in regs]
 
 
 def _marcar_log(marcas, agora, log):
@@ -1508,13 +1531,58 @@ if __name__ == "__main__":
     globals()["marcar_reativados"] = lambda ms, a: _marc.extend(ms)
     _tk = _ml.token
     _ml.token = lambda c: ("t", "")
+    import pouco_estoque as _pe
+    _le = _pe.ler_estado
+    _pe.ler_estado = lambda: []
     try:
         _log = []
         _r = rodar_agendado(_ag, _log.append, req=lambda *a, **k: ({"status": "active"}, ""))
+        # POUCO ESTOQUE (21/12): o MESMO anúncio num grupo ativo não volta
+        # (a memória devolveria o estoque fictício) — o estado vem de
+        # `linhas_do_grupo`, a função que grava o grupo de verdade.
+        _pe.ler_estado = lambda: [dict(zip(_pe.COLUNAS, l)) for l in _pe.linhas_do_grupo(
+            "PE-1", "Gato", 2, [{"conta": "ml1", "item": "A", "variacao": ""}], {("ml1", "A", ""): 1},
+            "Léo", _ag)]
+        _marc2, _log2, _cz, _ca = [], [], [], []
+        globals()["marcar_reativados"] = lambda ms, a: _marc2.extend(ms)
+        _gz, _ga = conferir_zeradas, conferir_aceitos
+        globals()["conferir_zeradas"] = lambda regs, log, req=None: _cz.append(regs)
+        globals()["conferir_aceitos"] = lambda regs, agora, log: _ca.append(regs)
+        try:
+            _r2 = rodar_agendado(_ag, _log2.append, req=lambda *a, **k: ({"status": "active"}, ""))
+        finally:
+            globals()["conferir_zeradas"], globals()["conferir_aceitos"] = _gz, _ga
+
+        def _quebra():
+            raise RuntimeError("planilha fora")
+        _pe.ler_estado = _quebra
+        _marc3 = []
+        globals()["marcar_reativados"] = lambda ms, a: _marc3.extend(ms)
+        _r3 = rodar_agendado(_ag, [].append, req=lambda *a, **k: ({"status": "active"}, ""))
     finally:
         globals()["memoria"], globals()["marcar_reativados"] = _g["memoria"], _g["marcar_reativados"]
         _ml.token = _tk
+        _pe.ler_estado = _le
     ok("agendado: reativa A e marca a linha 2", _r == (1, 0) and _marc == [(2, "reativado")])
+    ok("agendado: anúncio no Pouco estoque NÃO volta com o estoque guardado",
+       _r2 == (0, 0) and _marc2 == [] and any("Pouco estoque" in x for x in _log2))
+    ok("agendado: as conferências de zeragem recebem a linha do grupo APAGADA (e as outras no lugar)",
+       _cz and _ca and _cz[0][0] == {} and _ca[0][0] == {} and len(_cz[0]) == len(_mem)
+       and _cz[0][1] == _mem[1])
+    ok("agendado: sem ler o Pouco estoque, não reativa nada (adia)", _r3 == (0, 0) and _marc3 == [])
+    # As conferências de zeragem também não olham o anúncio do grupo — e a
+    # linha seguinte mantém o número dela na planilha.
+    _mz = [dict(zip(COLUNAS, linha_da_memoria("Fim de ano", c, {"item": i, "variacao": v,
+                                                             "status_antes": ANTES_ESTOQUE,
+                                                             "estoque_antes": 100}, "Léo", _ag, "")))
+           for c, i, v in (("ml1", "A", "7"), ("ml2", "B", "8"))]
+    _ez = [dict(zip(_pe.COLUNAS, l)) for l in _pe.linhas_do_grupo(
+        "PE-1", "Gato", 2, [{"conta": "ml1", "item": "A", "variacao": "7"}], {("ml1", "A", "7"): 2},
+        "Léo", _ag)]
+    _lz, _tz = _pe.tirar_controlados(_mz, _ez)
+    _sz = _sem_linhas(_mz, {id(r) for r in _mz} - {id(r) for r in _lz})
+    ok("zeradas: a variação do grupo não é conferida, e a outra fica na linha 3",
+       _tz == 1 and [(r["item"], r["_linha"]) for r in zeradas_a_conferir(_sz)] == [("B", 3)])
 
     ok("marcar: uma escrita com todas as linhas, data só no que voltou",
        faixas_reativado([(2, "reativado"), (5, "403")], _ag)

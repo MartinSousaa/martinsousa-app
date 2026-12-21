@@ -775,6 +775,11 @@ def main():
         # `disparar` recusa a segunda exclusao enquanto a primeira roda.
         "excluir_anuncios_ml.py:_ANDAMENTO": "andamento da exclusao nas contas do ML, que sao de todos",
         "pausar_anuncios.py:_ANDAMENTO": "andamento da pausa nas contas do ML e da Shopee, que sao de todos",
+        # Pouco estoque (21/12): mexe e le as CONTAS, que sao de todos; UMA
+        # por processo (`disparar*` recusa a segunda). A leitura leva o dono
+        # (a sessao que pediu): o resultado so entra na tela dele.
+        "pouco_estoque.py:_LEITURA": "leitura das vendas nas contas, uma por processo, com a sessao que pediu",
+        "pouco_estoque.py:_APLICANDO": "mudanca de estoque nas contas do ML e da Shopee, que sao de todos",
         # O indice dos anuncios (17/12) e das CONTAS, igual para todos; uma
         # atualizacao por processo (`em_fundo` recusa a segunda).
         "indice_anuncios.py:_ESTADO": "andamento da atualizacao do indice das contas, que sao de todos",
