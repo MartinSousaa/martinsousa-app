@@ -35,7 +35,11 @@ import streamlit as st
 ABA_NOME = "lancamentos"
 COLUNAS = ["id", "conta", "data", "descricao", "favorecido", "valor",
            "tipo", "finalidade", "fixada", "observacao", "atualizado_em",
-           "atualizado_por"]
+           "atualizado_por",
+           # A 13ª, no FIM (dono, 21/12): "o que é" aquele gasto. No fim para
+           # nenhuma linha antiga mudar de coluna; e não é a `observacao`,
+           # que é marca do sistema (OBS_QUEBRA_ML, a trava de "editada").
+           "justificativa"]
 
 FUSO = timezone(timedelta(hours=-3))
 
@@ -81,12 +85,41 @@ def _aba():
     import sheets as _sh
     planilha = _sh.planilha()
     try:
-        return planilha.worksheet(ABA_NOME)
+        aba = planilha.worksheet(ABA_NOME)
     except gspread.WorksheetNotFound:
         nova = planilha.add_worksheet(title=ABA_NOME, rows=2000,
                                       cols=len(COLUNAS))
         nova.append_row(COLUNAS, value_input_option="RAW")
         return nova
+    garantir_colunas(aba)
+    return aba
+
+
+_COLUNAS_OK = []
+
+
+def garantir_colunas(aba):
+    """A aba antiga tem 12 colunas; a 13ª (justificativa) nasce aqui, UMA vez.
+
+    Sem ela, `atualizar` escreve até M numa grade que acaba em L (o Google
+    recusa), e `get_all_records` não lê a coluna sem cabeçalho. Uma vez por
+    processo: `col_count` já vem com a aba, e o cabeçalho é uma leitura só.
+    Cabeçalho ocupado por OUTRO nome não é sobrescrito. Falha não derruba a
+    leitura — a justificativa só sai vazia, e tenta de novo na próxima.
+    """
+    if _COLUNAS_OK:
+        return
+    try:
+        n = len(COLUNAS)
+        if int(aba.col_count) < n:
+            aba.add_cols(n - int(aba.col_count))
+        cab = aba.row_values(1)
+        if len(cab) < n or not str(cab[n - 1]).strip():
+            aba.update([[COLUNAS[-1]]], f"{_letra(n)}1",
+                       value_input_option="RAW")
+        _COLUNAS_OK.append(True)
+    except Exception:
+        pass
 
 
 @st.cache_data(ttl=120)
@@ -166,6 +199,7 @@ def gravar(lancamentos, conta="", usuario="", pular=None):
         str(l.get("finalidade", "")), _fixada(l),
         str(l.get("observacao", ""))[:200],
         agora, str(usuario or "")[:60],
+        str(l.get("justificativa", ""))[:300],
     ] for l in novos]
     try:
         _aba().append_rows(linhas, value_input_option="RAW")
@@ -334,6 +368,52 @@ def eh_do_cartao(l):
     """Linha lançada de uma fatura de cartão?"""
     return (str(l.get("tipo") or "").strip().startswith(TIPO_FATURA)
             or str(l.get("conta") or "").startswith(CONTA_CARTAO))
+
+
+# ══ JUSTIFICATIVA (dono, 21/12) ══════════════════════════════════════════
+# "O que é" cada saída. SEM trava: só o alerta "⚠️ falta justificar".
+# O PASSADO FICA COMO ESTÁ: exige só o que foi gravado depois da subida. A
+# hora da gravação não serve de corte — `atualizado_em` muda a cada lápis, e
+# corrigir uma linha velha a traria para o alerta. O corte é o FATO:
+#   · banco: a data do lançamento a partir de 22/12/2026;
+#   · cartão: a fatura que pesa no caixa a partir de 2027-01 (a compra pode
+#     ter data velha — a parcela 7/10 —, e a fatura de dezembro já foi lida).
+CORTE_JUSTIFICATIVA = "2026-12-22"
+CORTE_JUSTIFICATIVA_CARTAO = "2027-01"
+
+# Dono, 21/12: toda saída e toda compra no cartão, EXCETO estas. SERVIÇO
+# entra na exigência "por enquanto".
+ISENTAS_DE_JUSTIFICATIVA = (
+    "TRANSFERENCIA ENTRE CONTAS", "TRANSFERENCIA", "APLICACAO", "RESGATE",
+    "FOLHA", "CUSTO FIXO", "TARIFA BANCARIA", "FATURA DO CARTAO",
+    "NAO OPERACIONAL",
+)
+
+
+def _sem_acento(t):
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(t or ""))
+    return " ".join("".join(c for c in t if not unicodedata.combining(c)).upper().split())
+
+
+def exige_justificativa(l):
+    """Esta linha precisa dizer o que é? Pura. Não olha se já disse."""
+    try:
+        if float(l.get("valor") or 0) >= 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    if _sem_acento(l.get("finalidade")) in ISENTAS_DE_JUSTIFICATIVA:
+        return False
+    if eh_do_cartao(l):
+        return mes_de(l) >= CORTE_JUSTIFICATIVA_CARTAO
+    return _txt_data(l.get("data")) >= CORTE_JUSTIFICATIVA
+
+
+def falta_justificar(linhas):
+    """As linhas que precisam dizer o que é e ainda não dizem. Pura."""
+    return [l for l in (linhas or []) if exige_justificativa(l)
+            and not str(l.get("justificativa") or "").strip()]
 
 
 def do_mes(ano, mes, lista=None):
@@ -650,6 +730,75 @@ def marcar_tipo(por_id):
         return 0, str(e)[:200]
     carregar.clear()
     return n, ""
+
+
+def justificar(por_id, usuario=""):
+    """Escreve a justificativa destas linhas, numa ida só. (quantas, erro).
+
+    Uma ida, e não um `atualizar` por linha: a linha da fila vale por todas
+    as compras do mesmo nome, e vinte compras seriam quarenta chamadas ao
+    Google — a cota é 60 por minuto. Não marca `fixada`: dizer o que é não
+    é corrigir a finalidade.
+    """
+    por_id = {str(k).strip(): " ".join(str(v or "").split())[:300]
+              for k, v in (por_id or {}).items() if str(k).strip()}
+    if not por_id:
+        return 0, ""
+    try:
+        aba = _aba()
+        registros = aba.get_all_records()
+        n = 0
+        agora = datetime.now(FUSO).strftime("%Y-%m-%d %H:%M")
+        for r in registros:
+            i = str(r.get("id", "")).strip()
+            if i in por_id and str(r.get("justificativa", "") or "") != por_id[i]:
+                r["justificativa"] = por_id[i]
+                r["atualizado_em"] = agora
+                r["atualizado_por"] = str(usuario or "")[:60]
+                n += 1
+        if n:
+            aba.update([COLUNAS] + [[r.get(c, "") for c in COLUNAS]
+                                    for r in registros],
+                       value_input_option="RAW")
+    except Exception as e:
+        return 0, str(e)[:200]
+    carregar.clear()
+    return n, ""
+
+
+def ids_das_compras(itens, sentido, gravados):
+    """Os ids gravados destas compras da fila. Pura.
+
+    A fila do arquivo não traz id (ele nasce no `gravar`, numa cópia). Casa
+    pelo FATO: data, valor e o começo da descrição — a fatura grava a
+    descrição com " · Parcela 7/10" no fim, e o item guarda 80 caracteres.
+    Duas compras idênticas recebem as duas o mesmo texto: são a mesma coisa.
+    """
+    def _n(t):
+        return " ".join(str(t or "").upper().split())
+    entrada = sentido == "entrada"
+    # Índice por (data, valor): o casamento roda no clique do Salvar, com a
+    # aba inteira (milhares de linhas) — sem índice seria itens × linhas.
+    por_fato = {}
+    for g in (gravados or []):
+        try:
+            gv = float(g.get("valor") or 0)
+        except (TypeError, ValueError):
+            continue
+        if g.get("id") and (gv > 0) == entrada:
+            por_fato.setdefault((_txt_data(g.get("data")), round(abs(gv), 2)), []).append(g)
+    fora = []
+    for it in (itens or []):
+        if not isinstance(it, dict):
+            continue
+        ds = _n(it.get("descricao"))
+        if not ds:
+            continue
+        chave = (_txt_data(it.get("data")), round(abs(float(it.get("valor") or 0)), 2))
+        for g in por_fato.get(chave, []):
+            if _n(g.get("descricao")).startswith(ds) and g["id"] not in fora:
+                fora.append(g["id"])
+    return fora
 
 
 def explicar_mes(ano, mes, todas=None):
@@ -1126,6 +1275,112 @@ if __name__ == "__main__":
     _n_ap2, _ = apagar(["y1", "y3"])
     ok("apagar: tira só as pedidas e não deixa linha velha embaixo",
        _n_ap2 == 2 and [r["id"] for r in _aba_falsa.get_all_records()] == ["y0", "y2"])
+
+    # ══ JUSTIFICATIVA (dono, 21/12) ══════════════════════════════════════
+    # Pela CADEIA: gravar → carregar → falta_justificar, na aba falsa com o
+    # cabeçalho de 13 colunas. Datas e finalidades como o extrato grava.
+    ok("justificativa: é a 13ª coluna, no FIM, e não a observacao",
+       COLUNAS[-1] == "justificativa" and len(COLUNAS) == 13
+       and COLUNAS.index("observacao") == 9)
+    _aba_falsa.linhas = [COLUNAS]
+    carregar.clear()
+    _JB = {"descricao": "PIX ENVIADO FORNECEDOR", "favorecido": "FORNECEDOR"}
+    gravar([{**_JB, "data": "2026-12-22", "valor": -350.0, "finalidade": "MERCADORIA"},
+            {**_JB, "data": "2026-12-21", "valor": -350.0, "finalidade": "MERCADORIA"},
+            {**_JB, "data": "2026-12-23", "valor": 900.0, "finalidade": "MERCADO LIVRE"},
+            {**_JB, "data": "2026-12-23", "valor": -500.0,
+             "finalidade": "TRANSFERÊNCIA ENTRE CONTAS"},
+            {**_JB, "data": "2026-12-23", "valor": -80.0, "finalidade": "SERVIÇO"},
+            {**_JB, "data": "2026-12-23", "valor": -12.0, "finalidade": "TARIFA BANCÁRIA"},
+            {**_JB, "data": "2026-12-23", "valor": -40.0, "finalidade": "OUTROS",
+             "justificativa": "Almoço com fornecedor"}], "inter", "leo")
+    carregar.clear()
+    _jl = carregar()
+    _jf = falta_justificar(_jl)
+    ok("justificativa: gravar escreve e carregar lê a 13ª coluna",
+       any(l["justificativa"] == "Almoço com fornecedor" for l in _jl))
+    ok("justificativa: exige a saída de 22/12, o SERVIÇO; não a de 21/12, a "
+       "entrada, a transferência, a tarifa nem a já justificada",
+       sorted(l["finalidade"] for l in _jf) == ["MERCADORIA", "SERVIÇO"]
+       and all(l["data"] == "2026-12-22" or l["finalidade"] == "SERVIÇO" for l in _jf))
+    _alvo_j = next(l for l in _jf if l["finalidade"] == "MERCADORIA")
+    _ok_j, _ = atualizar(_alvo_j["id"], {"justificativa": "Canecas para o kit"}, "leo")
+    carregar.clear()
+    _depois = next(l for l in carregar() if l["id"] == _alvo_j["id"])
+    ok("justificativa: o lápis grava e a linha sai do alerta",
+       _ok_j and _depois["justificativa"] == "Canecas para o kit"
+       and _alvo_j["id"] not in {l["id"] for l in falta_justificar(carregar())})
+    ok("justificativa: escrever o que é NÃO trava a finalidade (fixada)",
+       _depois["fixada"] == "")
+    ok("justificativa: só espaço não conta como justificada",
+       len(falta_justificar([{**_alvo_j, "justificativa": "   "}])) == 1)
+    # Cartão: a data é a da COMPRA; o corte é a fatura que pesa no caixa.
+    _cc = {"conta": CONTA_CARTAO + "final 6777", "valor": -199.9,
+           "finalidade": "MERCADORIA", "data": "2026-10-05"}
+    ok("justificativa: compra no cartão da fatura 2027-01 exige, mesmo com data velha",
+       exige_justificativa({**_cc, "tipo": TIPO_FATURA + "2027-01"}))
+    ok("justificativa: a fatura 2026-12 (já lida) fica como está",
+       not exige_justificativa({**_cc, "tipo": TIPO_FATURA + "2026-12"}))
+    ok("justificativa: o pagamento da fatura e a folha são isentos",
+       not exige_justificativa({**_cc, "tipo": "", "conta": "inter", "data": "2026-12-28",
+                                "finalidade": "FATURA DO CARTÃO"})
+       and not exige_justificativa({**_cc, "tipo": "", "conta": "inter",
+                                    "data": "2026-12-28", "finalidade": "Folha"}))
+
+    # A FILA (o arquivo, sem id) casa pelo fato. Pela cadeia: a fatura é
+    # gravada por `gravar_fatura` (que põe " · Parcela 2/3" na descrição) e
+    # o item é o que `_enriquecer` guarda — 80 caracteres, valor positivo.
+    _aba_falsa.linhas = [COLUNAS]
+    carregar.clear()
+    _compra = {"data": "2026-12-26", "descricao": "MERCADOLIVRE*KALUNGA  PAPEL",
+               "valor": -120.5, "parcela_n": 2, "parcela_de": 3}
+    gravar_fatura([_compra, {**_compra, "descricao": "OUTRA LOJA", "parcela_n": None}],
+                  "cartão · final 6777", "2027-01", "leo")
+    gravar([{"data": "2026-12-26", "descricao": "MERCADOLIVRE*KALUNGA  PAPEL",
+             "valor": 120.5}], "inter", "leo")          # ENTRADA de mesmo fato
+    carregar.clear()
+    _gr = carregar()
+    _item_fila = {"data": "2026-12-26", "descricao": str(_compra["descricao"])[:80],
+                  "valor": abs(_compra["valor"]), "conta": "cartão · final 6777"}
+    _ids_c = ids_das_compras([_item_fila], "saida", _gr)
+    ok("justificativa: a compra da fila acha a linha gravada (com a parcela no nome), "
+       "e não a outra loja nem a entrada de mesmo valor",
+       len(_ids_c) == 1 and "Parcela 2/3" in next(g["descricao"] for g in _gr if g["id"] == _ids_c[0]))
+    _nj, _ej = justificar({_ids_c[0]: "  Papel A4   do escritório "}, "leo")
+    carregar.clear()
+    _gj = {g["id"]: g for g in carregar()}
+    ok("justificativa: em lote, uma ida; texto limpo; não trava a finalidade",
+       (_nj, _ej) == (1, "") and _gj[_ids_c[0]]["justificativa"] == "Papel A4 do escritório"
+       and _gj[_ids_c[0]]["fixada"] == ""
+       and sum(1 for g in _gj.values() if g["justificativa"]) == 1)
+    ok("justificativa: o mesmo texto de novo não conta como mudança",
+       justificar({_ids_c[0]: "Papel A4 do escritório"}, "leo") == (0, ""))
+
+    # A aba ANTIGA, de 12 colunas: a 13ª nasce uma vez, e o cabeçalho de
+    # outro nome não é sobrescrito.
+    class _AbaVelha:
+        def __init__(self, cab):
+            self.col_count, self.cab, self.escritas, self.cols = 12, list(cab), [], 0
+        def add_cols(self, n):
+            self.col_count += n
+            self.cols += n
+        def row_values(self, i):
+            return list(self.cab)
+        def update(self, values, range_name=None, **kw):
+            self.escritas.append((range_name, values))
+    _COLUNAS_OK.clear()
+    _av = _AbaVelha(COLUNAS[:12])
+    garantir_colunas(_av)
+    garantir_colunas(_av)
+    ok("justificativa: a aba de 12 colunas ganha a 13ª e o cabeçalho M1, uma vez só",
+       _av.cols == 1 and _av.escritas == [("M1", [["justificativa"]])])
+    _COLUNAS_OK.clear()
+    _av2 = _AbaVelha(COLUNAS[:12] + ["outra coisa"])
+    _av2.col_count = 13
+    garantir_colunas(_av2)
+    ok("justificativa: cabeçalho ocupado por outro nome não é sobrescrito",
+       _av2.escritas == [] and _av2.cols == 0)
+    _COLUNAS_OK.clear()
 
     print("\nfalhas:", falhas)
     __import__("sys").exit(1 if falhas else 0)

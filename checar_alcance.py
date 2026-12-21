@@ -770,6 +770,9 @@ def main():
         # Caches e memorias de consulta: a resposta e a mesma para todo mundo.
         "auth.py:_ULTIMOS_USUARIOS_OK": "lista de usuarios da planilha, igual para todos",
         "batidas.py:_CACHE": "cache da RHiD com chave propria",
+        # A aba `lancamentos` e da empresa: a 13a coluna nasce uma vez por
+        # processo, para todos (21/12).
+        "lancamentos.py:_COLUNAS_OK": "a aba ja tem a 13a coluna (justificativa); igual para todos",
         # A exclusao roda em Thread (sem session_state) e mexe nas CONTAS do
         # ML, que sao de todos: dois donos vendo a mesma barra e o certo, e
         # `disparar` recusa a segunda exclusao enquanto a primeira roda.

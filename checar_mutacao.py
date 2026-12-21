@@ -6356,6 +6356,55 @@ MUTACOES = [
         None,
         ["python3", 'anuncios_tela.py'],
     ),
+    (
+        "escrever a justificativa volta a travar a finalidade (fixada) (21/12)",
+        "lancamentos.py",
+        '                r["justificativa"] = por_id[i]\n',
+        '                r["justificativa"] = por_id[i]\n                r["fixada"] = "sim"\n',
+        ["python3", "lancamentos.py"],
+    ),
+    (
+        "o passado volta a cair no alerta de justificativa (sem a data de corte) (21/12)",
+        "lancamentos.py",
+        '    return _txt_data(l.get("data")) >= CORTE_JUSTIFICATIVA\n',
+        '    return True\n',
+        ["python3", "lancamentos.py"],
+    ),
+    (
+        "a transferencia e as outras isentas voltam a exigir justificativa (21/12)",
+        "lancamentos.py",
+        '    if _sem_acento(l.get("finalidade")) in ISENTAS_DE_JUSTIFICATIVA:\n',
+        '    if False:\n',
+        ["python3", "lancamentos.py"],
+    ),
+    (
+        "o gravar deixa de escrever a justificativa na 13a coluna (21/12)",
+        "lancamentos.py",
+        '        str(l.get("justificativa", ""))[:300],\n',
+        '        "",\n',
+        ["python3", "lancamentos.py"],
+    ),
+    (
+        "a aba antiga de 12 colunas deixa de ganhar a 13a (21/12)",
+        "lancamentos.py",
+        '        if int(aba.col_count) < n:\n',
+        '        if False:\n',
+        ["python3", "lancamentos.py"],
+    ),
+    (
+        "a celula intocada do editor volta a gravar a palavra None (21/12)",
+        "extratos_tela.py",
+        '    if v is None or (isinstance(v, float) and v != v):\n',
+        '    if False:\n',
+        ["python3", "extratos_tela.py"],
+    ),
+    (
+        "a justificativa digitada volta a entrar crua no HTML da DRE (21/12)",
+        "dre.py",
+        '    return _h.escape(str(t or "")).replace("$", "&#36;")\n',
+        '    return str(t or "")\n',
+        ["python3", "dre.py"],
+    ),
 ]
 
 
