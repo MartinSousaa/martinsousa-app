@@ -33,7 +33,8 @@ ZEROU = "Zerou variação"
 FLEX = "Tirou Flex (Full)"
 REATIVOU = "Reativou"
 EXCLUIU = "Excluiu"
-ACOES_DO_FILTRO = (DESATIVOU, ZEROU, FLEX, REATIVOU, EXCLUIU)
+POUCO = "Pouco estoque"           # 21/12: cota posta, remanejamento, saída do ar, aviso
+ACOES_DO_FILTRO = (DESATIVOU, ZEROU, FLEX, REATIVOU, EXCLUIU, POUCO)
 
 AGUARDANDO = "Aguardando reativação"
 REATIVADO = "Reativado"
@@ -44,9 +45,13 @@ CONFIRMAR = "Zeragem a confirmar"     # a Shopee aceitou; a rotina relê (confer
 EXCLUIDO = "Excluído"
 CANCELADA = "Reativação cancelada"     # reativado_em = NÃO REATIVAR (tela da Reativação, 21/12)
 FALHOU_X = "Falhou ao excluir"
-SITUACOES = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, CANCELADA, EXCLUIDO, FALHOU_D, FALHOU_X,
-             NAO_MEXIDO)
-SITUACOES_PADRAO = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, CANCELADA, EXCLUIDO)   # o que o Studio FEZ
+POUCO_FEITO = "Feito (Pouco estoque)"
+POUCO_FALHOU = "Falhou (Pouco estoque)"
+POUCO_AVISO = "Estoque mudou fora do Studio"
+SITUACOES = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, CANCELADA, EXCLUIDO, POUCO_FEITO, POUCO_AVISO,
+             FALHOU_D, FALHOU_X, POUCO_FALHOU, NAO_MEXIDO)
+SITUACOES_PADRAO = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, CANCELADA, EXCLUIDO, POUCO_FEITO,
+                    POUCO_AVISO, POUCO_FALHOU)   # o que o Studio FEZ (e o que ele avisou)
 
 COLUNAS = ("Data/hora", "Operação", "Plataforma", "Conta", "Nº do anúncio", "Variação", "Título",
            "Ação", "Situação", "Estado antes", "Estoque antes", "Reativar em", "Reativado em",
@@ -94,7 +99,37 @@ def _acao(r):
     return ZEROU if _txt(r.get("variacao")) else DESATIVOU
 
 
-def eventos(memoria, registro_exclusao=()):
+def eventos_pouco(log):
+    """[evento] do log do Pouco estoque — as AÇÕES do Studio (e o aviso de
+    mudança de fora); venda e cancelamento são da plataforma, ficam na tela
+    do grupo. Pura."""
+    import pouco_estoque as _pe
+    fora = []
+    for r in log or ():
+        acao = str(r.get("acao") or "")
+        if acao in (_pe.VENDA, _pe.CANCELOU) or not acao:
+            continue
+        conta = str(r.get("conta") or "").strip().lower()
+        res = str(r.get("resultado") or "")
+        if acao == _pe.FORA:
+            sit = POUCO_AVISO
+        elif acao == _pe.FALHOU or res.startswith("FALHOU"):
+            sit = POUCO_FALHOU
+        else:
+            sit = POUCO_FEITO
+        de, para = _txt(r.get("de")), _txt(r.get("para"))
+        fora.append({"linha": None, "operacao": f"Pouco estoque · {r.get('produto') or ''}",
+                     "conta": conta, "plataforma": "Mercado Livre" if conta.startswith("ml") else "Shopee",
+                     "item": _txt(r.get("item")), "variacao": _txt(r.get("variacao")), "titulo": "",
+                     "estado_antes": "", "estoque_antes": "", "reativar_em": "", "reativado_em": "",
+                     "resultado": f"{acao}" + (f": {de} → {para}" if de or para else "")
+                                  + (f" · {res}" if res else ""),
+                     "quem": str(r.get("quem") or ""), "data": _quando(r.get("quando"), _pe.FORMATO),
+                     "acao": POUCO, "situacao": sit})
+    return fora
+
+
+def eventos(memoria, registro_exclusao=(), pouco=()):
     """[evento] — um por AÇÃO do Studio, na ordem da memória. Cada linha da
     memória rende a desativação (com a data dela) e, se houve, a reativação.
     Linha que o Studio não mudou vira evento só com a situação dela. Pura."""
@@ -153,7 +188,7 @@ def eventos(memoria, registro_exclusao=()):
                      "resultado": str(r.get("mensagem") or ""), "quem": "",
                      "data": _quando(r.get("quando"), _FORMATO_REGISTRO), "acao": EXCLUIU,
                      "situacao": EXCLUIDO if okk else FALHOU_X})
-    return fora
+    return fora + eventos_pouco(pouco)
 
 
 def filtrar(evs, de=None, ate=None, contas=None, acoes=None, operacoes=None, situacoes=None):
@@ -192,12 +227,12 @@ def resumo(evs):
             o["quem"][e["quem"]] = o["quem"].get(e["quem"], 0) + 1
         c = o["por_conta"].setdefault(e["conta"], {"desativados": 0, "zerados": 0, "flex": 0,
                                                    "reativados": 0, "pendentes": 0, "excluidos": 0,
-                                                   "falhas": 0, "a_confirmar": 0})
+                                                   "falhas": 0, "a_confirmar": 0, "pouco": 0})
         chave = {DESATIVOU: "desativados", ZEROU: "zerados", FLEX: "flex", REATIVOU: "reativados",
-                 EXCLUIU: "excluidos"}[e["acao"]]
+                 EXCLUIU: "excluidos", POUCO: "pouco"}[e["acao"]]
         if e["situacao"] == CONFIRMAR:
             c["a_confirmar"] += 1
-        elif e["situacao"] in (FALHOU_D, FALHOU_R, FALHOU_X):
+        elif e["situacao"] in (FALHOU_D, FALHOU_R, FALHOU_X, POUCO_FALHOU):
             c["falhas"] += 1
             if e["situacao"] == FALHOU_R:          # desativou, e a reativação falhou
                 c[chave] += 1
@@ -272,9 +307,16 @@ def _ao_carregar():
         ss["anh_aviso"] = f"Não li a memória dos anúncios: {type(e).__name__}"
         return
     reg, erro = _exc.ler_registro()
+    avisos = [f"Sem as exclusões: {erro}"] if erro else []
+    try:
+        import pouco_estoque as _pe
+        pouco = _pe.ler_log()
+    except Exception as e:
+        pouco = []
+        avisos.append(f"Sem o Pouco estoque: {type(e).__name__}")
     ss["anh_mem"] = mem
-    ss["anh_evs"] = eventos(mem, reg)
-    ss["anh_aviso"] = f"Sem as exclusões: {erro}" if erro else ""
+    ss["anh_evs"] = eventos(mem, reg, pouco)
+    ss["anh_aviso"] = " · ".join(avisos)
     ss.pop("anh_xlsx", None)
 
 
@@ -350,7 +392,8 @@ def secao():
                        "Conta": _at.NOMES_CONTA.get(c, c), "Desativados": n["desativados"],
                        "Variações zeradas": n["zerados"], "Flex tirados": n["flex"],
                        "Reativados": n["reativados"], "Pendentes": n["pendentes"],
-                       "Excluídos": n["excluidos"], "Zeragens a confirmar": n["a_confirmar"],
+                       "Excluídos": n["excluidos"], "Pouco estoque": n["pouco"],
+                       "Zeragens a confirmar": n["a_confirmar"],
                        "Falhas": n["falhas"]}
                       for o in res for c, n in sorted(o["por_conta"].items())],
                      hide_index=True, use_container_width=True)
@@ -470,12 +513,12 @@ if __name__ == "__main__":
        and rs["Shopee desativação fim de ano 2026"]["quem"] == "MartinSousa"
        and rs["Natal"]["por_conta"]["ml1"] == {"desativados": 0, "zerados": 1, "flex": 0, "reativados": 1,
                                                "pendentes": 0, "excluidos": 0, "falhas": 0,
-                                               "a_confirmar": 0}
+                                               "a_confirmar": 0, "pouco": 0}
        and rs["Natal"]["por_conta"]["ml2"]["flex"] == 1 and rs["Natal"]["por_conta"]["ml2"]["pendentes"] == 1)
     ok("resumo com tudo: a zeragem a confirmar conta à parte, nunca como desativado",
        {o["operacao"]: o for o in resumo(evs)}["Shopee desativação fim de ano 2026"]["por_conta"]["shp2"]
        == {"desativados": 1, "zerados": 0, "flex": 0, "reativados": 0, "pendentes": 1, "excluidos": 0,
-           "falhas": 0, "a_confirmar": 1})
+           "falhas": 0, "a_confirmar": 1, "pouco": 0})
     import anuncios_tela as _at
     tab = linhas_da_tabela(padrao, _at.NOMES_CONTA)
     x = list(openpyxl.load_workbook(io.BytesIO(xlsx(tab))).active.iter_rows(values_only=True))
@@ -522,5 +565,44 @@ if __name__ == "__main__":
     _rc["reativar_em"], _rc["reativado_em"] = _fc
     ok("reativação cancelada aparece como «Reativação cancelada», uma vez",
        [(e["acao"], e["situacao"]) for e in eventos([_rc])] == [(ZEROU, CANCELADA)])
+    # POUCO ESTOQUE (21/12): o log gravado pela função que grava de verdade.
+    import pouco_estoque as _pe
+    _t = datetime(2026, 12, 21, 10, 0)
+    _lg = [dict(zip(_pe.COLUNAS_LOG, x)) for x in (
+        _pe.linha_log(_t, "PE-1", "Porta 2 Relógio + Jóias", ("ml2", "MLB1", ""), _pe.COTA, de=100,
+                      para=1, resultado="ok · estoque 1", quem="Léo"),
+        _pe.linha_log(_t, "PE-1", "Porta 2 Relógio + Jóias", ("ml2", "MLB1", ""), _pe.VENDA,
+                      pedido="9", qtd=1),
+        _pe.linha_log(_t, "PE-1", "Porta 2 Relógio + Jóias", ("shp1", "22", "7"), _pe.FORA, de=0,
+                      para=100, resultado="ESTOQUE VOLTOU: ..."),
+        _pe.linha_log(_t, "PE-1", "Porta 2 Relógio + Jóias", ("ml3", "MLB3", ""), _pe.SAIU, de=1,
+                      para=0, resultado="FALHOU · 403"))]
+    _ep = eventos([], (), _lg)
+    ok("Pouco estoque no Histórico: as ações do Studio, sem a venda",
+       [(e["acao"], e["situacao"]) for e in _ep]
+       == [(POUCO, POUCO_FEITO), (POUCO, POUCO_AVISO), (POUCO, POUCO_FALHOU)]
+       and _ep[0]["operacao"] == "Pouco estoque · Porta 2 Relógio + Jóias"
+       and _ep[0]["data"] == _t and _ep[0]["quem"] == "Léo")
+    _rs = resumo(_ep)
+    ok("Pouco estoque no resumo: conta e falha", _rs[0]["por_conta"]["ml2"]["pouco"] == 1
+       and _rs[0]["por_conta"]["ml3"]["falhas"] == 1)
+    ok("Pouco estoque no filtro padrão", all(e["situacao"] in SITUACOES_PADRAO for e in _ep)
+       and POUCO in ACOES_DO_FILTRO)
+    # «Carregar histórico» lê o log do Pouco estoque; sem ele, avisa e segue.
+    import excluir_anuncios_ml as _exc
+    _o = (_pa.memoria, _exc.ler_registro, _pe.ler_log)
+    _pa.memoria, _exc.ler_registro, _pe.ler_log = (lambda: []), (lambda: ([], "")), (lambda: _lg)
+    try:
+        _ao_carregar()
+        _ok_c = [e["acao"] for e in _ss["anh_evs"]] == [POUCO] * 3 and not _ss["anh_aviso"]
+
+        def _sem():
+            raise RuntimeError("fora")
+        _pe.ler_log = _sem
+        _ao_carregar()
+        _ok_s = _ss["anh_evs"] == [] and "Pouco estoque" in _ss["anh_aviso"]
+    finally:
+        _pa.memoria, _exc.ler_registro, _pe.ler_log = _o
+    ok("Carregar histórico: traz o Pouco estoque; sem ele, avisa", _ok_c and _ok_s)
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

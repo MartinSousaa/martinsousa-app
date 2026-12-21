@@ -42,7 +42,7 @@ _CHAVE_MODELO = {"Plataforma": "plataforma", "Conta": "conta", "Nº do anúncio"
                  "ID da variação": "variacao", "Ação": "acao", "Data": "data", "Hora": "hora"}
 OBRIGATORIAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "Ação")
 ACOES = {"desativar": "paused", "reativar": "active", "excluir": "excluir"}
-SUBABAS = ("Desativação", "Reativação", "Exclusão", "Histórico")
+SUBABAS = ("Desativação", "Reativação", "Exclusão", "Histórico", "Pouco estoque")
 # O cron do Fim de Expediente (Railway, mudado e lido de volta em 17/12, com
 # o sim do dono): «*/15 * * * *» = de 15 em 15 min, 24 h, todos os dias. Era
 # «*/15 12-23 * * 1-5» (9h–20h45 seg–sex); a trava dessa janela passou para
@@ -154,6 +154,16 @@ def linha_da_tela(a, desativar_em=""):
             "titulo": a.get("titulo", ""), "sku": ", ".join(a.get("skus", []))[:60],
             "codigo": ", ".join(a.get("codigos", []))[:60], "status": a.get("status", ""),
             "desativar_em": desativar_em, "foto": a.get("foto", ""), "variacao": ""}
+
+
+def sem_o_pouco_estoque(registros, estado):
+    """(os registros livres, quantos saíram | None). Sem o estado dos grupos
+    (não lido): NENHUM registro — a reativação trava em vez de arriscar.
+    A regra é a da rotina (`pouco_estoque.tirar_controlados`). Pura."""
+    if estado is None:
+        return [], None
+    import pouco_estoque as _pe
+    return _pe.tirar_controlados(registros, estado)
 
 
 def fotos_por_anuncio(anuncios):
@@ -1045,6 +1055,11 @@ def _ao_carregar_operacoes():
         st.session_state.pop("anu_marc_r", None)
     except Exception as e:
         st.session_state["anu_aviso_r"] = f"não li a memória: {type(e).__name__}"
+    try:
+        import pouco_estoque as _pe
+        st.session_state["anu_pe_estado"] = _pe.ler_estado()
+    except Exception:
+        st.session_state["anu_pe_estado"] = None      # sem os grupos, a Reativação trava
     _versao()
 
 
@@ -1872,6 +1887,13 @@ def _reativacao(usuario_logado):
     pend = [r for r in _pa.pendentes(mem)
             if str(r.get("lote") or "") == rot[escolha]
             or (busca and busca in norm(f"{r.get('titulo')} {r.get('item')}"))]
+    pend, n_pe = sem_o_pouco_estoque(pend, st.session_state.get("anu_pe_estado"))
+    if n_pe is None:
+        st.warning("Não li os grupos do Pouco estoque — a reativação fica travada (um anúncio de "
+                   "grupo voltaria com o estoque fictício). 📂 Carregar de novo.")
+    elif n_pe:
+        st.info(f"{n_pe} anúncio(s) desta lista estão no **Pouco estoque** — saem daqui: o grupo "
+                "controla o estoque deles (voltariam com o estoque fictício guardado).")
     if not pend:
         return
     fotos = st.session_state.get("anu_fotos") or {}
@@ -2023,6 +2045,9 @@ def pagina(usuario_logado=None):
     elif sub == "Histórico":
         import anuncios_historico as _ah
         _ah.secao()
+    elif sub == "Pouco estoque":
+        import pouco_estoque_tela as _pet
+        _pet.secao(usuario_logado)
     else:
         _exclusao(usuario_logado)
 
@@ -2501,5 +2526,20 @@ if __name__ == "__main__":
     ok("programada: filtro por operação e por dia",
        len(filtrar_rp(_prg, [_op], [])) == 2 and [r["item"] for r in filtrar_rp(_prg, [], ["02/01/2027"])]
        == ["22912345678"] and filtrar_rp(_prg, ["outra"], []) == [])
+    # POUCO ESTOQUE (21/12): a Reativação tira o anúncio de grupo ativo, e
+    # TRAVA sem o estado. Memória pela função que grava (linha_da_memoria).
+    import pouco_estoque as _pe
+    _t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    _mem_pe = [dict(zip(_pa.COLUNAS, _pa.linha_da_memoria(
+        "Desativação fim de ano 2026", c, {"item": i, "status_antes": "active"}, "Léo", _t0,
+        "01/01/2027 15:00"))) for c, i in (("ml2", "MLB1"), ("ml4", "MLB5"))]
+    _est_pe = [dict(zip(_pe.COLUNAS, l)) for l in _pe.linhas_do_grupo(
+        "PE-1", "Porta 2 Relógio + Jóias", 2, [{"conta": "ml2", "item": "MLB1", "variacao": ""}],
+        {("ml2", "MLB1", ""): 2}, "Léo", _t0)]
+    ok("Reativação: anúncio do Pouco estoque sai da lista",
+       [r["item"] for r in sem_o_pouco_estoque(_mem_pe, _est_pe)[0]] == ["MLB5"]
+       and sem_o_pouco_estoque(_mem_pe, _est_pe)[1] == 1)
+    ok("Reativação: sem ler os grupos, trava (lista vazia)", sem_o_pouco_estoque(_mem_pe, None) == ([], None))
+    ok("sub-aba Pouco estoque no menu", "Pouco estoque" in SUBABAS)
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
