@@ -602,30 +602,71 @@ def mudar_shopee(cred, itens, tirar, escrever):
             for i in itens]
 
 
+# CANCELAR A REATIVAÇÃO (dono, 21/12): a linha ganha `reativado_em` =
+# «NÃO REATIVAR · data · quem» e perde `reativar_em`. Quem pergunta «vai
+# reativar?» (a rotina, o «Reativar os N», a tela) deixa de pegá-la; quem
+# pergunta «já voltou ao ar?» (`reativado`) continua vendo-a desativada.
+NAO_REATIVAR = "NÃO REATIVAR"
+
+
+def cancelada(r):
+    """A reativação desta linha foi cancelada na tela. Pura."""
+    return str(r.get("reativado_em") or "").strip().startswith(NAO_REATIVAR)
+
+
+def reativado(r):
+    """A linha VOLTOU ao ar pelo Studio (não conta a reativação cancelada). Pura."""
+    return bool(str(r.get("reativado_em") or "").strip()) and not cancelada(r)
+
+
+def hora_de_reativar(r, fuso):
+    """Quando o Studio VAI reativar a linha — datetime — ou None (não vai:
+    já reativada, cancelada, nunca esteve no ar antes, sem data válida).
+    A MESMA regra da rotina (`a_reativar`) e da tela «Reativação
+    programada»: se as duas discordassem, a tela mentiria. Pura."""
+    if str(r.get("reativado_em") or "").strip():
+        return None                      # reativada OU cancelada
+    if str(r.get("status_antes") or "") not in REATIVAVEIS:
+        return None                      # «já estava desativado / com estoque 0»
+    try:
+        return datetime.strptime(str(r.get("reativar_em") or "").strip(), FORMATO).replace(tzinfo=fuso)
+    except ValueError:
+        return None
+
+
 def a_reativar(registros, agora):
     """As linhas da memória cuja hora chegou e que ainda não foram reativadas.
     Só o que o Studio pausou e estava ativo antes. Pura."""
     fora = []
     for i, r in enumerate(registros, 2):
-        if str(r.get("reativado_em") or "").strip():
-            continue
-        if str(r.get("status_antes") or "") not in REATIVAVEIS:
-            continue
-        quando = str(r.get("reativar_em") or "").strip()
-        try:
-            hora = datetime.strptime(quando, FORMATO).replace(tzinfo=agora.tzinfo)
-        except ValueError:
-            continue
-        if hora <= agora:
+        hora = hora_de_reativar(r, agora.tzinfo)
+        if hora is not None and hora <= agora:
             fora.append({**r, "_linha": i})
     return fora
 
 
 def pendentes(registros):
-    """O que o Studio pausou e ainda não reativou (para «Reativar agora»)."""
+    """O que o Studio pausou e ainda não reativou (para «Reativar agora»).
+    A cancelada fica de fora: «Reativar os N» não a pega."""
     return [{**r, "_linha": i} for i, r in enumerate(registros, 2)
             if str(r.get("status_antes") or "") in REATIVAVEIS
             and not str(r.get("reativado_em") or "").strip()]
+
+
+def faixas_cancelar(linhas, agora, quem):
+    """O corpo do batch_update que CANCELA a reativação: `reativar_em`
+    vazio e `reativado_em` = NÃO REATIVAR. Nunca «vazio = agora»: na tela
+    da Reativação, apagar a data reativava NA HORA. Pura."""
+    ia, ib = COLUNAS.index("reativar_em"), COLUNAS.index("reativado_em")
+    ca, cb = chr(ord("A") + ia), chr(ord("A") + ib)
+    marca = f"{NAO_REATIVAR} · {agora.strftime(FORMATO)}" + (f" · {quem}" if quem else "")
+    return [{"range": f"{ca}{l}:{cb}{l}", "values": [["", marca]]} for l in linhas]
+
+
+def cancelar_reativacao(linhas, agora, quem=""):
+    """Grava o cancelamento (uma escrita só para todas as linhas)."""
+    if linhas:
+        _aba().batch_update(faixas_cancelar(linhas, agora, quem), value_input_option="RAW")
 
 
 def linha_da_memoria(lote, conta, it, quem, agora, reativar_em):
@@ -1115,7 +1156,7 @@ def zeradas_a_conferir(registros):
     return [{**r, "_linha": i, "item": str(r.get("item"))} for i, r in enumerate(registros, 2)
             if str(r.get("status_antes") or "") == ANTES_ESTOQUE
             and str(r.get("variacao") or "").strip()
-            and not str(r.get("reativado_em") or "").strip()
+            and not reativado(r)
             and not str(r.get("resultado") or "").startswith((ESTOQUE_VOLTOU, ACEITO))]
 
 
@@ -1129,7 +1170,7 @@ def aceitos_a_conferir(registros):
         res = str(r.get("resultado") or "")
         antes = str(r.get("status_antes") or "")
         if (not str(r.get("conta") or "").startswith("shp") or not str(r.get("variacao") or "").strip()
-                or str(r.get("reativado_em") or "").strip()):
+                or reativado(r)):
             continue
         try:
             guardado = int(float(r.get("estoque_antes") or 0))
@@ -2201,5 +2242,69 @@ if __name__ == "__main__":
                                                 {"item": "R2", "resultado": SEM_FISICO},
                                                 {"item": "R3", "resultado": ""}])] == ["R1"])
 
+    # ── REATIVAÇÃO PROGRAMADA E CANCELAR (dono, 21/12) ──
+    # A memória pelos ESCRITORES reais, lida como o gspread devolve (dict por
+    # coluna, ID da Shopee int), com a variação REPETIDA (duas linhas, como as
+    # 4 do Banco Retrátil na ML2) e o «já estava desativado» da desativação.
+    _fz = timezone(timedelta(hours=-3))
+    _ag = datetime(2026, 12, 18, 15, 42, tzinfo=_fz)
+    _op = "Desativação fim de ano 2026"
+    _lin = [linha_da_memoria(_op, "ml2", {"item": "MLB3000272545", "titulo": "Banco Retrátil + (2)",
+                                          "variacao": "175929942766", "status_antes": ANTES_ESTOQUE,
+                                          "estoque_antes": 1}, "Léo", _ag, "01/01/2027 15:00"),
+            linha_da_memoria(_op, "ml2", {"item": "MLB3000272545", "titulo": "Banco Retrátil + (2)",
+                                          "variacao": "175929942766", "status_antes": ANTES_ESTOQUE,
+                                          "estoque_antes": 1}, "Léo", _ag, "01/01/2027 15:00"),
+            linha_da_memoria(_op, "shp1", {"item": "22912345678", "titulo": "Porta 2 Relógio + Jóias",
+                                           "status_antes": "NORMAL"}, "Léo", _ag, "01/01/2027 15:00"),
+            linha_de_falha(_op, "shp2", {"item": "58219968914", "titulo": "Dados Coloridos"}, "Léo", _ag,
+                           "01/01/2027 15:00", "já estava desativado — o Studio não mexeu"),
+            linha_de_falha(_op, "ml1", {"item": "MLB77", "variacao": "9", "titulo": "Kit"}, "Léo", _ag,
+                           "01/01/2027 15:00", "variação 9 já estava com estoque 0 — não mexi")]
+    _mrp = [dict(zip(COLUNAS, l)) for l in _lin]
+    _mrp[2]["item"] = 22912345678                      # o gspread devolve número
+    _fim = datetime(2027, 1, 1, 15, 0, tzinfo=_fz)
+    ok("vai reativar: a regra da tela (hora_de_reativar) é a da rotina (a_reativar), sem o corte da hora",
+       [r["_linha"] for r in a_reativar(_mrp, _fim)]
+       == [i for i, r in enumerate(_mrp, 2) if hora_de_reativar(r, _fz)] == [2, 3, 4])
+    ok("vai reativar: «já estava desativado» e «já estava com estoque 0» NÃO voltam",
+       hora_de_reativar(_mrp[3], _fz) is None and hora_de_reativar(_mrp[4], _fz) is None)
+    ok("vai reativar: antes da hora, a rotina não pega", a_reativar(_mrp, _fim - timedelta(minutes=1)) == [])
+
+    def _aplica(mem, corpo):
+        """O batch_update da planilha, numa cópia da memória (A1:B1 → colunas)."""
+        mem = [dict(r) for r in mem]
+        for f in corpo:
+            ini, fim_ = f["range"].split(":")
+            c0, c1 = ord(ini[0]) - ord("A"), ord(fim_[0]) - ord("A")
+            for j, v in enumerate(f["values"][0][:c1 - c0 + 1]):
+                mem[int(ini[1:]) - 2][COLUNAS[c0 + j]] = v
+        return mem
+    _cx = _aplica(_mrp, faixas_cancelar([2, 3], datetime(2027, 1, 1, 14, 59, tzinfo=_fz), "Léo"))
+    ok("cancelar às 14:59: a rodada das 15:00 NÃO reativa, e o «Reativar os N» não pega",
+       [r["_linha"] for r in a_reativar(_cx, _fim)] == [4]
+       and [r["_linha"] for r in pendentes(_cx)] == [4])
+    ok("cancelar: as duas linhas repetidas da variação, e a linha continua DESATIVADA (não «reativada»)",
+       all(cancelada(_cx[i]) and not reativado(_cx[i]) and not str(_cx[i]["reativar_em"]) for i in (0, 1))
+       and _cx[0]["reativado_em"].startswith("NÃO REATIVAR · 01/01/2027 14:59 · Léo"))
+    ok("cancelar: a conferência das zeradas continua vigiando a variação cancelada",
+       [r["_linha"] for r in zeradas_a_conferir(_cx)] == [2, 3])
+    # A ESCRITA do cancelar: uma batch_update só, com o corpo de faixas_cancelar
+    # (a aba trocada por um duplo — o auto-teste nunca toca a planilha).
+    _gravou = []
+
+    class _AbaDupla:
+        def batch_update(self, corpo, value_input_option=None):
+            _gravou.append((corpo, value_input_option))
+    _aba_real, _aba = _aba, (lambda: _AbaDupla())
+    cancelar_reativacao([], _fim, "Léo")
+    cancelar_reativacao([7, 9], _fim, "Léo")
+    _aba = _aba_real
+    ok("cancelar_reativacao: nada a cancelar não escreve; senão UMA escrita, RAW, com o NÃO REATIVAR",
+       _gravou == [(faixas_cancelar([7, 9], _fim, "Léo"), "RAW")]
+       and _gravou[0][0][1]["values"][0][1].startswith(NAO_REATIVAR))
+    ok("reativado: o que voltou de verdade (faixas_reativado) é reativado e não cancelado",
+       reativado(_aplica(_mrp, faixas_reativado([(4, "reativado")], _fim))[2])
+       and not cancelada(_aplica(_mrp, faixas_reativado([(4, "reativado")], _fim))[2]))
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

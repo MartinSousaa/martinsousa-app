@@ -42,9 +42,11 @@ FALHOU_D = "Falhou ao desativar"
 NAO_MEXIDO = "Não mexido (já estava assim)"
 CONFIRMAR = "Zeragem a confirmar"     # a Shopee aceitou; a rotina relê (conferir_aceitos)
 EXCLUIDO = "Excluído"
+CANCELADA = "Reativação cancelada"     # reativado_em = NÃO REATIVAR (tela da Reativação, 21/12)
 FALHOU_X = "Falhou ao excluir"
-SITUACOES = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, EXCLUIDO, FALHOU_D, FALHOU_X, NAO_MEXIDO)
-SITUACOES_PADRAO = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, EXCLUIDO)   # o que o Studio FEZ
+SITUACOES = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, CANCELADA, EXCLUIDO, FALHOU_D, FALHOU_X,
+             NAO_MEXIDO)
+SITUACOES_PADRAO = (AGUARDANDO, CONFIRMAR, REATIVADO, FALHOU_R, CANCELADA, EXCLUIDO)   # o que o Studio FEZ
 
 COLUNAS = ("Data/hora", "Operação", "Plataforma", "Conta", "Nº do anúncio", "Variação", "Título",
            "Ação", "Situação", "Estado antes", "Estoque antes", "Reativar em", "Reativado em",
@@ -116,7 +118,9 @@ def eventos(memoria, registro_exclusao=()):
         pausado = _quando(r.get("pausado_em"))
         reat = _quando(r.get("reativado_em"))
         if pausado:
-            if reat:
+            if _pa.cancelada(r):
+                sit = CANCELADA
+            elif reat:
                 sit = REATIVADO
             elif _pausa_valeu(r.get("resultado")):
                 sit = AGUARDANDO
@@ -508,5 +512,15 @@ if __name__ == "__main__":
        and _ss.get("anu_sub") != "Reativação")
     ok("o aviso do «Ir» é do filtro em que foi dado",
        _ss["anh_aviso_ir"][1] == repr(_filtros_atuais()))
+    # Reativação CANCELADA (21/12): a linha ganha a marca de `faixas_cancelar`
+    # e o Histórico diz «Reativação cancelada» — nem «aguardando», nem «reativado».
+    _lc = _pa.linha_da_memoria("Natal", "ml2", {"item": "MLB30", "titulo": "Banco + (2)", "variacao": "7",
+                                                "status_antes": _pa.ANTES_ESTOQUE, "estoque_antes": 1},
+                               "Léo", datetime(2026, 12, 18, 15, 42), "01/01/2027 15:00")
+    _rc = dict(zip(_pa.COLUNAS, _lc))
+    _fc = _pa.faixas_cancelar([2], datetime(2026, 12, 21, 10, 0), "Léo")[0]["values"][0]
+    _rc["reativar_em"], _rc["reativado_em"] = _fc
+    ok("reativação cancelada aparece como «Reativação cancelada», uma vez",
+       [(e["acao"], e["situacao"]) for e in eventos([_rc])] == [(ZEROU, CANCELADA)])
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
