@@ -564,6 +564,30 @@ def classificar_fatura(lancs, cadastro=None):
     return _fv.classificar(_base, cadastro)
 
 
+def marcar_cheques_de_compra(lancs, certas):
+    """O cheque compensado que casou com um cheque cadastrado de COMPRA
+    (estoque ou envio) passa de CHEQUES para MERCADORIA. Pura (muda `lancs`).
+    Devolve quantos mudaram."""
+    import cheques as _chq
+    n = 0
+    for b in certas or []:
+        l, ch = b.get("lancamento"), b.get("cheque") or {}
+        if l is None or str(l.get("finalidade") or "").upper() != "CHEQUES":
+            continue
+        if _chq._num(ch.get("estoque")) or _chq._num(ch.get("envio")):
+            # PELO CONTEÚDO, e não pela identidade: o casamento trabalha sobre
+            # CÓPIAS das saídas (`cheques._saidas_do_extrato`), e `x is l`
+            # nunca achava o lançamento original.
+            chave = (str(l.get("data")), str(l.get("descricao")), float(l.get("valor") or 0))
+            for x in lancs:
+                if (str(x.get("data")), str(x.get("descricao")), float(x.get("valor") or 0)) == chave \
+                        and str(x.get("finalidade") or "").upper() == "CHEQUES":
+                    x["finalidade"] = "MERCADORIA"
+                    n += 1
+                    break
+    return n
+
+
 def _processar(arq, _itau, _inter, _fv, _lan, usuario_logado):
     """Lê um arquivo, classifica e grava. Cada bloco diz o que aconteceu."""
     nome = arq.name
@@ -597,6 +621,16 @@ def _processar(arq, _itau, _inter, _fv, _lan, usuario_logado):
     for _l in lancs:
         if not _l.get("finalidade") and _l.get("tipo") in POR_TIPO:
             _l["finalidade"] = POR_TIPO[_l["tipo"]]
+    # O CHEQUE RECEBE A FINALIDADE DO QUE PAGOU (dono, 21/12). "CHEQUES" é a
+    # forma de pagamento, e a DRE não sabe em que linha pô-lo. O cheque que
+    # casa COM CERTEZA com um cheque cadastrado (folha + valor) é de compra —
+    # o cadastro dele tem estoque e envio — e entra como MERCADORIA, no CMV.
+    # O que não casa fica CHEQUES, e a DRE avisa quanto falta dizer.
+    try:
+        import cheques as _chq_fin
+        marcar_cheques_de_compra(lancs, _chq_fin.baixas_pelo_extrato(_chq_fin.carregar(), lancs)[0])
+    except Exception:
+        pass
     if _boletos_sem:
         st.info(f"🧾 **{len(_boletos_sem)} boleto(s) pago(s) sem cadastro na aba "
                 "Boletos entraram como MERCADORIA:** "
@@ -2129,6 +2163,31 @@ if __name__ == "__main__":
     ok("o extrato chama isto ANTES do carimbo por tipo",
        _insp.getsource(_processar).index("finalidade_dos_boletos(")
        < _insp.getsource(_processar).index("POR_TIPO[_l[\"tipo\"]]"))
+
+    # ── O CHEQUE RECEBE A FINALIDADE DO QUE PAGOU (dono, 21/12) ─────────
+    # Pela CADEIA: o cadastro passa por `cheques.normalizar`, o extrato tem a
+    # descrição real do Itaú, e o casamento é o `baixas_pelo_extrato` de
+    # verdade — e não um "certas" escrito à mão.
+    import cheques as _chq_t
+    _cad = [_chq_t.normalizar({"tipo": "CHEQUE", "folha": "504", "vencimento": "2026-11-10",
+                               "valor": 1605.80, "envio": 1600.00, "favorecido": "VIDROS SA"}),
+            _chq_t.normalizar({"tipo": "CHEQUE", "folha": "505", "vencimento": "2026-11-12",
+                               "valor": 300.00, "envio": 0, "estoque": 0, "favorecido": "X"})]
+    _ext = [{"data": "2026-11-11", "descricao": "CH COMPENSADO 001 000504", "valor": -1605.80,
+             "tipo": "cheque", "cheque": "504", "finalidade": "CHEQUES"},
+            {"data": "2026-11-13", "descricao": "CH COMPENSADO 001 000505", "valor": -300.00,
+             "tipo": "cheque", "cheque": "505", "finalidade": "CHEQUES"},
+            {"data": "2026-11-14", "descricao": "CH COMPENSADO 001 000999", "valor": -50.00,
+             "tipo": "cheque", "cheque": "999", "finalidade": "CHEQUES"}]
+    _n_ch = marcar_cheques_de_compra(_ext, _chq_t.baixas_pelo_extrato(_cad, _ext)[0])
+    # Todo cheque CADASTRADO é de compra: `cheques.normalizar` calcula o
+    # estoque como valor − envio quando ele não vem (cheques.py:297). Um
+    # teste meu supôs um cheque cadastrado "sem estoque", que o sistema não
+    # produz (Forma 7) — os dois casados viram MERCADORIA.
+    ok("cheque CADASTRADO casado pela folha vira MERCADORIA (os dois)",
+       _ext[0]["finalidade"] == _ext[1]["finalidade"] == "MERCADORIA" and _n_ch == 2)
+    ok("cheque que não casa com cadastro continua CHEQUES (a DRE avisa)",
+       _ext[2]["finalidade"] == "CHEQUES")
 
     # O CODIGO DE SAIDA. Sem ele, quem le `returncode` ve este modulo como
     # aprovado SEMPRE — e o `conferir.py` e o `checar_mutacao.py` leem

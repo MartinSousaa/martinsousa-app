@@ -6284,6 +6284,27 @@ MUTACOES = [
         None,
         ["python3", "anuncios_tela.py"],
     ),
+    (
+        "a retirada dos socios volta a nao sair do lucro que ficou na empresa (21/12)",
+        "dre.py",
+        '        {"n": 7, "nome": "Lucro que ficou na empresa", "valor": _r2(ll - retirada), "deducoes": [\n',
+        '        {"n": 7, "nome": "Lucro que ficou na empresa", "valor": ll, "deducoes": [\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "o JUROS E IOF marcado volta a ser ignorado pelo resultado financeiro (21/12)",
+        "dre.py",
+        '        if v < 0 and fin == "JUROS E IOF":\n',
+        '        if False:\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "o cheque casado com o cadastro volta a ficar como CHEQUES, sem linha na DRE (21/12)",
+        "extratos_tela.py",
+        '                    x["finalidade"] = "MERCADORIA"\n',
+        '                    pass\n',
+        ["python3", "extratos_tela.py"],
+    ),
 ]
 
 

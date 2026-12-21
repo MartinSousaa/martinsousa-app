@@ -115,7 +115,11 @@ FORA = ("TRANSFERENCIA ENTRE CONTAS", "TRANSFERÊNCIA ENTRE CONTAS",
         # nos cartões e depois pegar o total da fatura que contém alguns
         # desses custos e somar, vai duplicar".
         "FATURA DO CARTÃO", "FATURA DO CARTAO", "FATURA CARTÃO",
-        "CHEQUE", "CHEQUES")
+        "CHEQUE", "CHEQUES",
+        # RETIRADA DE SÓCIOS e JUROS E IOF (dono, 21/12): dinheiro que sai sem
+        # ser custo de operar. FORA do C.O., do LPV e do equilíbrio; a DRE lê
+        # as duas pela finalidade, abaixo do EBIT (`dre.financeiro`).
+        "RETIRADA DE SÓCIOS", "RETIRADA DE SOCIOS", "JUROS E IOF")
 
 
 # O LPV MENSAL — o que entra nele, decidido com o dono em 02/10.
@@ -402,6 +406,10 @@ if __name__ == "__main__":
        and lado("SHOPEE") == "ja_na_margem")
 
     ok("PRONAMP é 2ª linha", lado("NÃO OPERACIONAL") == "segunda_linha")
+    # 21/12: retirada e juros não são custo de operar — fora do C.O. e do LPV.
+    ok("RETIRADA DE SÓCIOS e JUROS E IOF ficam fora do C.O., do LPV e do equilíbrio",
+       lado("RETIRADA DE SÓCIOS") == lado("Retirada de socios") == lado("JUROS E IOF") == "fora"
+       and not entra_no_lpv("RETIRADA DE SÓCIOS") and not entra_no_lpv("JUROS E IOF"))
     ok("transferência entre contas fica FORA",
        lado("TRANSFERENCIA ENTRE CONTAS") == "fora")
     ok("aplicação fica fora — é investimento, não gasto",

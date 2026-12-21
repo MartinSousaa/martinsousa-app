@@ -149,8 +149,8 @@ def financeiro(lancamentos):
     Rendimento é ENTRADA com "RENDIMENT" na descrição; juros é SAÍDA com
     juros, multa, encargo, mora ou IOF — fora o que o extrato já marcou com uma
     finalidade que a DRE já conta em outra linha (`composicao.lado`)."""
-    rend = juros = 0.0
-    n_r = n_j = 0
+    rend = juros = retirada = cheques = 0.0
+    n_r = n_j = n_ch = 0
     itens = []
     for l in lancamentos or []:
         try:
@@ -159,6 +159,19 @@ def financeiro(lancamentos):
             continue
         d = _chave(l.get("descricao"))
         fin = _chave(l.get("finalidade"))
+        # PELA FINALIDADE PRIMEIRO (dono, 21/12): o que a equipe marcou manda.
+        if v < 0 and fin == "JUROS E IOF":
+            juros += -v
+            n_j += 1
+            itens.append(("juros", l))
+            continue
+        if v < 0 and fin in ("RETIRADA DE SOCIOS",):
+            retirada += -v
+            itens.append(("retirada", l))
+            continue
+        if v < 0 and fin == "CHEQUES":
+            cheques += -v
+            n_ch += 1
         if v > 0 and _RX_RENDIMENTO.search(d):
             rend += v
             n_r += 1
@@ -168,7 +181,8 @@ def financeiro(lancamentos):
             n_j += 1
             itens.append(("juros", l))
     return {"rendimento": _r2(rend), "juros": _r2(juros), "n_rendimento": n_r,
-            "n_juros": n_j, "itens": itens}
+            "n_juros": n_j, "itens": itens, "retirada": _r2(retirada),
+            "cheques_sem_destino": _r2(cheques), "n_cheques": n_ch}
 
 
 def aliquota_por_mes(registros, colunas):
@@ -264,6 +278,7 @@ def montar(v, fx, fin=None):
     calculadas na tela (`margem`). `fin` é o de `financeiro`; sem ele, zero.
     """
     fin = fin or {"rendimento": 0.0, "juros": 0.0}
+    retirada = float(fin.get("retirada") or 0.0)
     rb = v["fat"]
     rl = _r2(rb - v["dev"] - v["nf"])
     lb = _r2(rl - v["ct"])
@@ -299,6 +314,10 @@ def montar(v, fx, fin=None):
             ("Resultado financeiro — PRONAMP: parcela inteira, juros e principal juntos",
              fx["nao_operacional"], "Studio · Não operacional — falta a tabela de amortização"),
             ("IRPJ / CSLL — no Simples já estão na NF", 0.0, "não desconta de novo")]},
+        # ABAIXO DO LUCRO (dono, 21/12): a retirada não é despesa da empresa;
+        # é o lucro indo para o sócio. Sai depois do lucro líquido.
+        {"n": 7, "nome": "Lucro que ficou na empresa", "valor": _r2(ll - retirada), "deducoes": [
+            ("Retirada dos sócios", retirada, "Extratos · finalidade RETIRADA DE SÓCIOS")]},
     ]
 
 
@@ -349,6 +368,10 @@ def atencao(etapas, info=None, fin=None, erros=()):
                         "cada venda.")
     if fin is None:
         fora.append("Não li os Extratos: o resultado financeiro está sem rendimento e sem juros.")
+    elif fin.get("cheques_sem_destino"):
+        fora.append(f"{fin.get('n_cheques', 0)} cheque(s) ({_r(fin['cheques_sem_destino'])}) sem dizer o "
+                    "que pagaram: marque a finalidade de cada um nos Extratos para ele entrar na "
+                    "linha certa.")
     elif erros:
         fora.append(f"Uma fonte não foi lida ({erros[0]}): o número abaixo está incompleto.")
     return fora[:4]
@@ -712,9 +735,8 @@ def pagina(ano, hoje):
     else:
         st.markdown(html(etapas, titulo, d["plataformas"], d["info"], erros),
                     unsafe_allow_html=True)
-    st.caption("Ainda não entram: a taxa de antecipação do Mercado Pago (o Studio não lê) e a "
-               "retirada dos sócios (os Extratos não têm finalidade para ela). Sem elas, o lucro "
-               "líquido não é o lucro que ficou na empresa.")
+    st.caption("Ainda não entra: a taxa de antecipação do Mercado Pago (o Studio não lê). A "
+               "retirada dos sócios sai do que estiver marcado RETIRADA DE SÓCIOS nos Extratos.")
 
 
 # ── Conferência ──────────────────────────────────────────────────────────────
@@ -932,6 +954,23 @@ if __name__ == "__main__":
     _n3 = {t["n"]: t for t in _tor3}
     ok("Controle MS fora: as torneiras de devolução são falta, e não a soma das linhas do Studio",
        all(_n3[k]["valor"] is None for k in (1, 2, 9)) and any("Devoluções" in e for e in _er3))
+
+    # ── FINALIDADES NOVAS (dono, 21/12) ───────────────────────────────────
+    _fin_n = financeiro([
+        {"valor": -12.40, "descricao": "DEBITO AUTOMATICO BANCO", "finalidade": "JUROS E IOF"},
+        {"valor": -9.73, "descricao": "IOF", "finalidade": "OUTROS"},
+        {"valor": -151.19, "descricao": "OBA HORTIFRU-CT BITIRA", "finalidade": "RETIRADA DE SÓCIOS"},
+        {"valor": -1605.80, "descricao": "CH COMPENSADO 001 000504", "finalidade": "CHEQUES"}])
+    ok("JUROS E IOF conta pela FINALIDADE, mesmo sem a palavra na descrição; OUTROS segue no C.O.",
+       _fin_n["juros"] == 12.40 and _fin_n["n_juros"] == 1)
+    _e7 = montar(_v, _fx, _fin_n)
+    ok("a retirada sai DEPOIS do lucro líquido: (7) Lucro que ficou na empresa",
+       len(_e7) == 7 and _e7[6]["valor"] == round(_e7[5]["valor"] - 151.19, 2) and _fecha(_e7))
+    ok("a retirada NÃO mexe no lucro líquido nem no «De cada R$ 100»",
+       _e7[5]["valor"] == montar(_v, _fx, dict(_fin_n, retirada=0.0))[5]["valor"]
+       and cada_100(_e7)[-1][1] == _e7[5]["valor"])
+    ok("cheque ainda CHEQUES vira alerta de quanto falta dizer o que pagou",
+       any("cheque(s)" in t and "sem dizer o que pagaram" in t for t in atencao(_e7, _info, _fin_n)))
 
     # ── FLUXO DE CAIXA (18/12, fase 3a) ───────────────────────────────────
     import fluxo_caixa as _fc_t
