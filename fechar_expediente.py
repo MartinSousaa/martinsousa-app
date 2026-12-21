@@ -221,6 +221,15 @@ def main(simular=False, agora=None):
     except Exception as e:
         _log(f"Anúncios programados: não rodaram ({type(e).__name__}: {str(e)[:120]}).")
 
+    # POUCO ESTOQUE (dono, 21/12): os grupos de anúncios com o físico
+    # dividido — vendas, cancelamentos, remanejamento e o «acabou». Roda a
+    # qualquer hora (venda não espera o expediente), depois das pausas.
+    try:
+        import pouco_estoque as _pe
+        _pe.rodar(agora, _log, simular=simular)
+    except Exception as e:
+        _log(f"Pouco estoque: não rodou ({type(e).__name__}: {str(e)[:120]}).")
+
     # O ÍNDICE DOS ANÚNCIOS (dono, 17/12): a releitura completa das seis
     # contas, uma vez por dia às 3h — fora do expediente, por isso antes da
     # trava abaixo. A tela faz a rápida sozinha a cada abertura.

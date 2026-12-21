@@ -770,11 +770,19 @@ def main():
         # Caches e memorias de consulta: a resposta e a mesma para todo mundo.
         "auth.py:_ULTIMOS_USUARIOS_OK": "lista de usuarios da planilha, igual para todos",
         "batidas.py:_CACHE": "cache da RHiD com chave propria",
+        # A aba `lancamentos` e da empresa: a 13a coluna nasce uma vez por
+        # processo, para todos (21/12).
+        "lancamentos.py:_COLUNAS_OK": "a aba ja tem a 13a coluna (justificativa); igual para todos",
         # A exclusao roda em Thread (sem session_state) e mexe nas CONTAS do
         # ML, que sao de todos: dois donos vendo a mesma barra e o certo, e
         # `disparar` recusa a segunda exclusao enquanto a primeira roda.
         "excluir_anuncios_ml.py:_ANDAMENTO": "andamento da exclusao nas contas do ML, que sao de todos",
         "pausar_anuncios.py:_ANDAMENTO": "andamento da pausa nas contas do ML e da Shopee, que sao de todos",
+        # Pouco estoque (21/12): mexe e le as CONTAS, que sao de todos; UMA
+        # por processo (`disparar*` recusa a segunda). A leitura leva o dono
+        # (a sessao que pediu): o resultado so entra na tela dele.
+        "pouco_estoque.py:_LEITURA": "leitura das vendas nas contas, uma por processo, com a sessao que pediu",
+        "pouco_estoque.py:_APLICANDO": "mudanca de estoque nas contas do ML e da Shopee, que sao de todos",
         # O indice dos anuncios (17/12) e das CONTAS, igual para todos; uma
         # atualizacao por processo (`em_fundo` recusa a segunda).
         "indice_anuncios.py:_ESTADO": "andamento da atualizacao do indice das contas, que sao de todos",

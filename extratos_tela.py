@@ -564,6 +564,30 @@ def classificar_fatura(lancs, cadastro=None):
     return _fv.classificar(_base, cadastro)
 
 
+def marcar_cheques_de_compra(lancs, certas):
+    """O cheque compensado que casou com um cheque cadastrado de COMPRA
+    (estoque ou envio) passa de CHEQUES para MERCADORIA. Pura (muda `lancs`).
+    Devolve quantos mudaram."""
+    import cheques as _chq
+    n = 0
+    for b in certas or []:
+        l, ch = b.get("lancamento"), b.get("cheque") or {}
+        if l is None or str(l.get("finalidade") or "").upper() != "CHEQUES":
+            continue
+        if _chq._num(ch.get("estoque")) or _chq._num(ch.get("envio")):
+            # PELO CONTEÚDO, e não pela identidade: o casamento trabalha sobre
+            # CÓPIAS das saídas (`cheques._saidas_do_extrato`), e `x is l`
+            # nunca achava o lançamento original.
+            chave = (str(l.get("data")), str(l.get("descricao")), float(l.get("valor") or 0))
+            for x in lancs:
+                if (str(x.get("data")), str(x.get("descricao")), float(x.get("valor") or 0)) == chave \
+                        and str(x.get("finalidade") or "").upper() == "CHEQUES":
+                    x["finalidade"] = "MERCADORIA"
+                    n += 1
+                    break
+    return n
+
+
 def _processar(arq, _itau, _inter, _fv, _lan, usuario_logado):
     """Lê um arquivo, classifica e grava. Cada bloco diz o que aconteceu."""
     nome = arq.name
@@ -597,6 +621,16 @@ def _processar(arq, _itau, _inter, _fv, _lan, usuario_logado):
     for _l in lancs:
         if not _l.get("finalidade") and _l.get("tipo") in POR_TIPO:
             _l["finalidade"] = POR_TIPO[_l["tipo"]]
+    # O CHEQUE RECEBE A FINALIDADE DO QUE PAGOU (dono, 21/12). "CHEQUES" é a
+    # forma de pagamento, e a DRE não sabe em que linha pô-lo. O cheque que
+    # casa COM CERTEZA com um cheque cadastrado (folha + valor) é de compra —
+    # o cadastro dele tem estoque e envio — e entra como MERCADORIA, no CMV.
+    # O que não casa fica CHEQUES, e a DRE avisa quanto falta dizer.
+    try:
+        import cheques as _chq_fin
+        marcar_cheques_de_compra(lancs, _chq_fin.baixas_pelo_extrato(_chq_fin.carregar(), lancs)[0])
+    except Exception:
+        pass
     if _boletos_sem:
         st.info(f"🧾 **{len(_boletos_sem)} boleto(s) pago(s) sem cadastro na aba "
                 "Boletos entraram como MERCADORIA:** "
@@ -1226,6 +1260,7 @@ def _perguntar(fila, _fv, usuario_logado):
         NOVA_FIN: "",
         "item": (f"{_casa_fx[chave_do_item(i)][2]} › {_casa_fx[chave_do_item(i)][3]}"
                  if chave_do_item(i) in _casa_fx else SEM_ITEM),
+        JUSTIF: "",
         "reconhecido": (_sug.get(chave_do_item(i)) or ("", ""))[1],
         "onde": str(i.get("conta") or "")[:60],
     } for i, r in zip(fila, _rep)])
@@ -1261,6 +1296,11 @@ def _perguntar(fila, _fv, usuario_logado):
                     "Item", options=_opcoes_item,
                     help="Custo fixo ou assinatura: qual item é. Escolhido "
                          "uma vez, o nome passa a ser reconhecido sozinho."),
+                JUSTIF: st.column_config.TextColumn(
+                    JUSTIF_ROTULO, max_chars=300,
+                    help="O que é este gasto. Vale para todas as compras desta "
+                         "linha; para escrever uma a uma, use o lápis de "
+                         "«Lançamentos do mês»."),
             })
         enviou = c2.form_submit_button("💾 Salvar", type="primary",
                                        use_container_width=True)
@@ -1287,6 +1327,27 @@ def _perguntar(fila, _fv, usuario_logado):
                                     None if _massa == ESCOLHA else _massa,
                                     vazio=ESCOLHA)
     _avisos = []
+    _so_just = False
+    if any(texto_da_celula(l.get(JUSTIF)) for l in editado.to_dict("records")):
+        import lancamentos as _lan_j
+        try:
+            _grav_j = _lan_j.carregar_ou_erro()
+        except Exception as _e_j:
+            _grav_j, _avisos = None, [("warning", f"Justificativa não gravada: não li a "
+                                       f"planilha ({str(_e_j)[:80]}).")]
+        if _grav_j is not None:
+            _pj, _sem_j = justificativas_da_fila(fila, editado.to_dict("records"), _grav_j)
+            _nj, _ej = _lan_j.justificar(_pj, usuario_logado)
+            _avisos.append(("warning", f"Justificativa não gravada: {_ej}") if _ej else
+                           ("success", f"📝 Justificativa gravada em {_nj} lançamento(s)."))
+            if _sem_j:
+                _avisos.append(("warning", f"{_sem_j} linha(s) com justificativa não "
+                                "acharam a compra gravada — escreva no lápis de "
+                                "«Lançamentos do mês»."))
+        _so_just = not respostas and not por_linha
+    if _so_just:
+        _redesenhar_fila(_avisos)
+        return
     if por_linha:
         import lancamentos as _lan_pl
         feitas = [i for i, fin in por_linha if _lan_pl.atualizar(i, {"finalidade": fin}, usuario_logado)[0]]
@@ -1422,6 +1483,53 @@ def finalidade_da_linha(l, massa=None, vazio="— escolher —"):
 # para que nada fique solto"). Vale só com finalidade de custo fixo.
 SEM_ITEM = "— sem item —"
 NOVA_FIN = "nova finalidade"
+# "O que é" aquele gasto (dono, 21/12). SEM trava: só o alerta.
+JUSTIF = "justificativa"
+JUSTIF_ROTULO = "Justificativa (o que é)"
+
+
+def justificativas_mudadas(linhas, editadas):
+    """{id: texto} só do que mudou no editor do mês. Pura.
+
+    Apagar o texto também é mudança (grava vazio); célula intocada não.
+    """
+    antes = {l["id"]: texto_da_celula(l.get(JUSTIF)) for l in (linhas or [])}
+    return {r["id"]: texto_da_celula(r.get(JUSTIF)) for r in (editadas or [])
+            if r.get("id") in antes and texto_da_celula(r.get(JUSTIF)) != antes[r["id"]]}
+
+
+def texto_da_celula(v):
+    """O texto de uma célula de texto do data_editor. "" para vazio. Pura.
+
+    Célula nunca tocada volta None — ou NaN, depois do pandas —, e
+    `str(None)` gravaria a palavra "None" como justificativa.
+    """
+    if v is None or (isinstance(v, float) and v != v):
+        return ""
+    return " ".join(str(v).split())
+
+
+def justificativas_da_fila(fila, linhas, gravados):
+    """({id: texto}, quantas linhas não acharam compra gravada). Pura.
+
+    A linha da fila vale pelo NOME — e o texto vale para todas as compras
+    dela, como a finalidade ("preenche junto"). Para justificar uma a uma,
+    é o lápis de «Lançamentos do mês». A linha que já tem `ids` (a fila dos
+    gravados) usa os dela; a do arquivo casa pelo fato.
+    """
+    import lancamentos as _lan_j
+    por_id, sem_par = {}, 0
+    for item, l in zip(fila or [], linhas or []):
+        txt = texto_da_celula((l or {}).get(JUSTIF))
+        if not txt:
+            continue
+        ids = list(item.get("ids") or []) or _lan_j.ids_das_compras(
+            item.get("itens"), item.get("sentido") or "saida", gravados)
+        if not ids:
+            sem_par += 1
+        for i in ids:
+            por_id[i] = txt
+    return por_id, sem_par
 FINS_COM_ITEM = ("CUSTO FIXO", "ASSINATURAS")
 
 
@@ -1513,6 +1621,7 @@ def _ver_mes(_fv, _lan, usuario_logado):
         return
 
     import pandas as pd
+    _falta = {l["id"] for l in _lan.falta_justificar(linhas)}
     df = pd.DataFrame([{
         "apagar": False,
         "data": l["data"],
@@ -1520,6 +1629,8 @@ def _ver_mes(_fv, _lan, usuario_logado):
         "favorecido": l["favorecido"][:34],
         "valor": l["valor"],
         "finalidade": l["finalidade"],
+        "falta": "⚠️" if l["id"] in _falta else "",
+        JUSTIF: l.get(JUSTIF, ""),
         "id": l["id"],
     } for l in linhas])
 
@@ -1537,6 +1648,14 @@ def _ver_mes(_fv, _lan, usuario_logado):
                 "Finalidade", options=opcoes_do_mes(_finalidades_conhecidas(_fv), linhas),
                 help="Muda só esta linha. Para valer sempre, altere o "
                      "favorecido na aba Finalidades."),
+            "falta": st.column_config.TextColumn(
+                "⚠️", disabled=True, width="small",
+                help="Falta justificar: saída gravada desde "
+                     "22/12/2026 sem dizer o que é."),
+            JUSTIF: st.column_config.TextColumn(
+                JUSTIF_ROTULO, max_chars=300, width="large",
+                help="O que é este gasto. Não trava nada: sem ela, a "
+                     "linha só fica marcada com ⚠️."),
             "id": None,
         },
     )
@@ -1544,6 +1663,11 @@ def _ver_mes(_fv, _lan, usuario_logado):
     _sai = sum(-float(l["valor"]) for l in linhas if float(l["valor"]) < 0)
     st.caption(_rot.tela(
         f"{len(linhas)} lançamento(s) · R$ {_fmt(_sai)} de saída"))
+    if _falta:
+        _vf = sum(-float(l["valor"]) for l in linhas if l["id"] in _falta)
+        st.warning(_rot.tela(
+            f"⚠️ falta justificar: **{len(_falta)} saída(s), R$ {_fmt(_vf)}** "
+            "— escreva o que é na coluna Justificativa e salve. Não trava nada."))
     # SAÍDA SEM FINALIDADE NÃO ENTRA EM CONTA NENHUMA — nem no LPV
     # (`lpv_mensal.py:51`) nem nos gastos. Isso ficava calado nesta tela.
     _sf = sem_finalidade(linhas)
@@ -1566,6 +1690,13 @@ def _ver_mes(_fv, _lan, usuario_logado):
                                          {"finalidade": str(r["finalidade"])},
                                          usuario_logado)
                 _mudados += bool(_ok)
+        # A justificativa vai numa ida só, e sem travar a finalidade.
+        _nj, _ej = _lan.justificar(
+            justificativas_mudadas(linhas, editado.to_dict("records")),
+            usuario_logado)
+        if _ej:
+            st.error(f"Justificativa não gravada: {_ej}")
+        _mudados += _nj
         st.success(f"{_mudados} linha(s) alterada(s).") if _mudados else \
             st.info("Nada mudou.")
 
@@ -2129,6 +2260,80 @@ if __name__ == "__main__":
     ok("o extrato chama isto ANTES do carimbo por tipo",
        _insp.getsource(_processar).index("finalidade_dos_boletos(")
        < _insp.getsource(_processar).index("POR_TIPO[_l[\"tipo\"]]"))
+
+    # ── O CHEQUE RECEBE A FINALIDADE DO QUE PAGOU (dono, 21/12) ─────────
+    # Pela CADEIA: o cadastro passa por `cheques.normalizar`, o extrato tem a
+    # descrição real do Itaú, e o casamento é o `baixas_pelo_extrato` de
+    # verdade — e não um "certas" escrito à mão.
+    import cheques as _chq_t
+    _cad = [_chq_t.normalizar({"tipo": "CHEQUE", "folha": "504", "vencimento": "2026-11-10",
+                               "valor": 1605.80, "envio": 1600.00, "favorecido": "VIDROS SA"}),
+            _chq_t.normalizar({"tipo": "CHEQUE", "folha": "505", "vencimento": "2026-11-12",
+                               "valor": 300.00, "envio": 0, "estoque": 0, "favorecido": "X"})]
+    _ext = [{"data": "2026-11-11", "descricao": "CH COMPENSADO 001 000504", "valor": -1605.80,
+             "tipo": "cheque", "cheque": "504", "finalidade": "CHEQUES"},
+            {"data": "2026-11-13", "descricao": "CH COMPENSADO 001 000505", "valor": -300.00,
+             "tipo": "cheque", "cheque": "505", "finalidade": "CHEQUES"},
+            {"data": "2026-11-14", "descricao": "CH COMPENSADO 001 000999", "valor": -50.00,
+             "tipo": "cheque", "cheque": "999", "finalidade": "CHEQUES"}]
+    _n_ch = marcar_cheques_de_compra(_ext, _chq_t.baixas_pelo_extrato(_cad, _ext)[0])
+    # Todo cheque CADASTRADO é de compra: `cheques.normalizar` calcula o
+    # estoque como valor − envio quando ele não vem (cheques.py:297). Um
+    # teste meu supôs um cheque cadastrado "sem estoque", que o sistema não
+    # produz (Forma 7) — os dois casados viram MERCADORIA.
+    ok("cheque CADASTRADO casado pela folha vira MERCADORIA (os dois)",
+       _ext[0]["finalidade"] == _ext[1]["finalidade"] == "MERCADORIA" and _n_ch == 2)
+    ok("cheque que não casa com cadastro continua CHEQUES (a DRE avisa)",
+       _ext[2]["finalidade"] == "CHEQUES")
+
+    # ── JUSTIFICATIVA (dono, 21/12) ──────────────────────────────────────
+    ok("justificativa: célula intocada (None/NaN) é vazio, nunca a palavra None",
+       texto_da_celula(None) == "" and texto_da_celula(float("nan")) == ""
+       and texto_da_celula("  caneca   do kit ") == "caneca do kit")
+    _lm = [{"id": "a", "justificativa": ""}, {"id": "b", "justificativa": "papel"},
+           {"id": "c", "justificativa": "x"}]
+    ok("justificativa: o editor do mês grava só o que mudou — inclusive apagar",
+       justificativas_mudadas(_lm, [{"id": "a", JUSTIF: None}, {"id": "b", JUSTIF: "papel"},
+                                    {"id": "c", JUSTIF: float("nan")}]) == {"c": ""}
+       and justificativas_mudadas(_lm, [{"id": "a", JUSTIF: "kit"}]) == {"a": "kit"})
+    # A fila DO ARQUIVO, pela cadeia: `_enriquecer` sobre o extrato lido, e as
+    # linhas gravadas por `lancamentos.gravar` numa aba falsa.
+    import lancamentos as _lan_jt
+    class _AbaJt:
+        def __init__(self):
+            self.linhas = [_lan_jt.COLUNAS]
+        def get_all_records(self):
+            return [dict(zip(self.linhas[0], l)) for l in self.linhas[1:]]
+        def append_rows(self, ls, **kw):
+            self.linhas += [[str(c) for c in l] for l in ls]
+    _ext_j = [{"data": "2026-12-22", "descricao": "PIX ENVIADO Porta 2 Relógio + Jóias (kit)?",
+               "favorecido": "Porta 2 Relógio + Jóias", "valor": -89.9},
+              {"data": "2026-12-23", "descricao": "PIX ENVIADO Porta 2 Relógio + Jóias (kit)?",
+               "favorecido": "Porta 2 Relógio + Jóias", "valor": -45.0}]
+    _abj = _AbaJt()
+    _g_abj = _lan_jt._aba
+    try:
+        _lan_jt._aba = lambda: _abj
+        _lan_jt.carregar.clear()
+        _lan_jt.gravar(_ext_j, "itau-0099275-0", "leo")
+        _lan_jt.carregar.clear()
+        _grav_j = _lan_jt.carregar()
+    finally:
+        _lan_jt._aba = _g_abj
+        _lan_jt.carregar.clear()
+    _fila_j = _enriquecer([{"favorecido": "Porta 2 Relógio + Jóias"}], _ext_j, "itau-0099275-0")
+    _pj, _semj = justificativas_da_fila(_fila_j, [{JUSTIF: "Fornecedor de caixas"}], _grav_j)
+    ok("justificativa: a linha da fila (nome com + ( ) ?) vale para as compras dela",
+       len(_fila_j) == 1 and sorted(_pj) == sorted(g["id"] for g in _grav_j)
+       and set(_pj.values()) == {"Fornecedor de caixas"} and _semj == 0)
+    _pj2, _semj2 = justificativas_da_fila(_fila_j, [{JUSTIF: None}], _grav_j)
+    ok("justificativa: linha da fila sem texto não grava nada", _pj2 == {} and _semj2 == 0)
+    _pj3, _semj3 = justificativas_da_fila(_fila_j, [{JUSTIF: "x"}], [])
+    ok("justificativa: compra não gravada é contada, e não some calada", _pj3 == {} and _semj3 == 1)
+    _fg_j = fila_dos_gravados([dict(g, finalidade="") for g in _grav_j], {})
+    _pj4, _ = justificativas_da_fila(_fg_j, [{JUSTIF: "y"}] * len(_fg_j), [])
+    ok("justificativa: a fila dos gravados usa os ids dela (sem casar pelo fato)",
+       sorted(_pj4) == sorted(g["id"] for g in _grav_j))
 
     # O CODIGO DE SAIDA. Sem ele, quem le `returncode` ve este modulo como
     # aprovado SEMPRE — e o `conferir.py` e o `checar_mutacao.py` leem

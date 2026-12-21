@@ -42,7 +42,7 @@ _CHAVE_MODELO = {"Plataforma": "plataforma", "Conta": "conta", "Nº do anúncio"
                  "ID da variação": "variacao", "Ação": "acao", "Data": "data", "Hora": "hora"}
 OBRIGATORIAS_MODELO = ("Plataforma", "Conta", "Nº do anúncio", "Ação")
 ACOES = {"desativar": "paused", "reativar": "active", "excluir": "excluir"}
-SUBABAS = ("Desativação", "Reativação", "Exclusão", "Histórico")
+SUBABAS = ("Desativação", "Reativação", "Exclusão", "Histórico", "Pouco estoque")
 # O cron do Fim de Expediente (Railway, mudado e lido de volta em 17/12, com
 # o sim do dono): «*/15 * * * *» = de 15 em 15 min, 24 h, todos os dias. Era
 # «*/15 12-23 * * 1-5» (9h–20h45 seg–sex); a trava dessa janela passou para
@@ -154,6 +154,16 @@ def linha_da_tela(a, desativar_em=""):
             "titulo": a.get("titulo", ""), "sku": ", ".join(a.get("skus", []))[:60],
             "codigo": ", ".join(a.get("codigos", []))[:60], "status": a.get("status", ""),
             "desativar_em": desativar_em, "foto": a.get("foto", ""), "variacao": ""}
+
+
+def sem_o_pouco_estoque(registros, estado):
+    """(os registros livres, quantos saíram | None). Sem o estado dos grupos
+    (não lido): NENHUM registro — a reativação trava em vez de arriscar.
+    A regra é a da rotina (`pouco_estoque.tirar_controlados`). Pura."""
+    if estado is None:
+        return [], None
+    import pouco_estoque as _pe
+    return _pe.tirar_controlados(registros, estado)
 
 
 def fotos_por_anuncio(anuncios):
@@ -321,6 +331,118 @@ def xlsx_da_operacao(linhas):
     return b.getvalue()
 
 
+# ── 📅 Reativação programada (dono, 21/12) ──────────────────────────────────
+# SÓ o que o Studio VAI reativar — pela MESMA regra da rotina
+# (`_pa.hora_de_reativar`): «já estava desativado / com estoque 0» nunca
+# aparece. A memória tem linhas repetidas (a mesma variação duas vezes): a
+# tela mostra UMA por (conta, nº, variação) e o cancelar pega TODAS.
+COLUNAS_RP = ("Anúncio", "Plataforma", "Conta", "Título", "Variação", "Data", "Hora",
+              "Estoque que volta")
+
+
+def programadas(registros, fuso):
+    """[registro + _hora + _linhas], uma por (conta, nº, variação), na ordem
+    da memória. `_linhas`: TODAS as linhas pendentes daquela chave (as
+    repetidas), para mudar a data ou cancelar sem sobrar uma. Pura."""
+    import pausar_anuncios as _pa
+    por = {}
+    for r in _pa.pendentes(registros):
+        k = (str(r.get("conta")), _txt_id(r.get("item")), _txt_id(r.get("variacao")))
+        por.setdefault(k, []).append(r)
+    fora = []
+    for k, rs in por.items():
+        horas = [(h, r) for r in rs for h in [_pa.hora_de_reativar(r, fuso)] if h is not None]
+        if not horas:
+            continue                     # pendente sem data: `sem_data`
+        h, r = max(horas, key=lambda x: (x[0], x[1]["_linha"]))
+        fora.append({**r, "item": k[1], "variacao": k[2], "_hora": h,
+                     "_linhas": sorted(x["_linha"] for x in rs)})
+    return fora
+
+
+def sem_data(registros, fuso):
+    """[registro + _linhas], uma por (conta, nº, variação): desativados pelo
+    Studio, ainda fora do ar e SEM data — não voltam sozinhos (21/12: a
+    operação da Shopee inteira estava assim). Pura."""
+    import pausar_anuncios as _pa
+    por = {}
+    for r in _pa.pendentes(registros):
+        k = (str(r.get("conta")), _txt_id(r.get("item")), _txt_id(r.get("variacao")))
+        por.setdefault(k, []).append(r)
+    return [{**rs[-1], "item": k[1], "variacao": k[2], "_linhas": sorted(x["_linha"] for x in rs)}
+            for k, rs in por.items() if all(_pa.hora_de_reativar(x, fuso) is None for x in rs)]
+
+
+def data_sugerida(prog, agora):
+    """A data que o «Programar os sem data» já traz preenchida: a hora FUTURA
+    em que mais anúncios programados voltam (empate: a mais cedo). É o
+    «volta junto com o ML» da Triagem (21/12: a Shopee do fim de ano volta
+    01/01/2027 15:00 com o ML) sem data escrita no código — a sugestão sai
+    do que já está programado. Nada programado no futuro: None. Pura."""
+    from collections import Counter
+    c = Counter(r["_hora"] for r in prog if r.get("_hora") and r["_hora"] > agora)
+    return min(c, key=lambda h: (-c[h], h)) if c else None
+
+
+def nao_vao(registros):
+    """{operação: nº de (conta, nº, variação)} que o dono subiu mas que o
+    Studio NÃO mexeu porque já estavam inativos ou com estoque 0. Pura."""
+    ks = {}
+    for r in registros:
+        res = str(r.get("resultado") or "")
+        if str(r.get("status_antes") or "") or "já estava" not in res:
+            continue
+        ks.setdefault(str(r.get("lote") or ""), set()).add(
+            (str(r.get("conta")), _txt_id(r.get("item")), _txt_id(r.get("variacao"))))
+    return {op: len(v) for op, v in ks.items()}
+
+
+def contagem_programada(prog, registros, sem=()):
+    """[(operação, vão reativar, não vão, sem data)] — por operação, sem
+    contar em dobro as linhas repetidas. Pura."""
+    def por_op(rs):
+        c = {}
+        for r in rs:
+            c[str(r.get("lote") or "")] = c.get(str(r.get("lote") or ""), 0) + 1
+        return c
+    vai, sd, nv = por_op(prog), por_op(sem), nao_vao(registros)
+    return [(op, vai.get(op, 0), nv.get(op, 0), sd.get(op, 0))
+            for op in dict.fromkeys(list(vai) + list(sd) + list(nv))]
+
+
+def linhas_rp(prog):
+    """As linhas do Excel da reativação programada (ID como texto). Pura."""
+    return [[str(r.get("item")), "Mercado Livre" if str(r.get("conta")).startswith("ml") else "Shopee",
+             NOMES_CONTA.get(str(r.get("conta")), str(r.get("conta"))), str(r.get("titulo") or ""),
+             str(r.get("variacao") or ""), f"{r['_hora']:%d/%m/%Y}", f"{r['_hora']:%H:%M}", devolve(r)]
+            for r in prog]
+
+
+def xlsx_rp(linhas):
+    import openpyxl
+    from openpyxl.cell import WriteOnlyCell
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet("Reativação programada")
+    ws.append(list(COLUNAS_RP))
+    for r in linhas:
+        cels = []
+        for v in r:
+            c = WriteOnlyCell(ws, value=v)
+            if isinstance(v, str):
+                c.data_type = "s"            # nº de anúncio é texto, nunca 2,29E+10
+            cels.append(c)
+        ws.append(cels)
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def filtrar_rp(prog, ops, dias):
+    """Recorte da tela por operação e por dia (dd/mm/aaaa); vazio = todos. Pura."""
+    return [r for r in prog if (not ops or str(r.get("lote") or "") in ops)
+            and (not dias or f"{r['_hora']:%d/%m/%Y}" in dias)]
+
+
 # ── Baixar Excel dos anúncios (dono, 18/12) ──────────────────────────────────
 # Do ÍNDICE em memória: o clique não vai à rede (a primeira vez depois de um
 # deploy lê a aba, como a busca).
@@ -358,7 +480,7 @@ def desativados_pelo_studio(registros):
     fora = {}
     for r in registros:
         quando = str(r.get("pausado_em") or "").strip()
-        if not quando or str(r.get("reativado_em") or "").strip():
+        if not quando or _pa.reativado(r):      # cancelada continua desativada
             continue
         antes = str(r.get("status_antes") or "")
         if antes == _pa.ANTES_ESTOQUE:
@@ -933,6 +1055,11 @@ def _ao_carregar_operacoes():
         st.session_state.pop("anu_marc_r", None)
     except Exception as e:
         st.session_state["anu_aviso_r"] = f"não li a memória: {type(e).__name__}"
+    try:
+        import pouco_estoque as _pe
+        st.session_state["anu_pe_estado"] = _pe.ler_estado()
+    except Exception:
+        st.session_state["anu_pe_estado"] = None      # sem os grupos, a Reativação trava
     _versao()
 
 
@@ -1121,6 +1248,7 @@ def regra_nova(mem, indice):
         conta = str(r.get("conta") or "")
         var = _txt_id(r.get("variacao"))
         if not conta.startswith("shp") or not var or str(r.get("reativado_em") or "").strip():
+            # reativada OU com a reativação cancelada: o dono já decidiu o destino dela
             continue
         if str(r.get("resultado") or "").startswith("sem acesso"):
             continue        # nunca chegou à Shopee (o cron sem chave, 18/12): nada guardado nela
@@ -1531,6 +1659,208 @@ def _xlsx_op(chave):
     return xlsx_da_operacao([dict(r) for r in chave])
 
 
+def _rp_calc(mem, fuso):
+    """`programadas` e a contagem UMA vez por memória carregada — não a cada
+    marca (12 mil linhas com strptime a cada clique)."""
+    c = st.session_state.get("anu_rp_calc")
+    if not c or c[0] != id(mem):
+        prog, sem = programadas(mem, fuso), sem_data(mem, fuso)
+        c = (id(mem), prog, contagem_programada(prog, mem, sem), sem)
+        st.session_state["anu_rp_calc"] = c
+    return c[1], c[2], c[3]
+
+
+def _rp_marcados(prog):
+    m = st.session_state.get("anu_rp_marc") or {}
+    return [r for r in prog if m.get(_chave_r(r))]
+
+
+def _ao_rp_armar(qual, op=""):
+    """Arma a confirmação com a data CONGELADA no clique: na passada da
+    confirmação os campos de data não se desenham, e o Streamlit apaga o
+    valor de widget que não se desenhou — o «Confirmar» leria vazio."""
+    d, h = st.session_state.get("anu_rp_dia"), st.session_state.get("anu_rp_hora")
+    st.session_state["anu_rp_armado"] = (qual, op, f"{d:%d/%m/%Y} {h:%H:%M}" if d and h else "")
+
+
+def _ao_rp_gerar_xlsx(vis):
+    st.session_state["anu_rp_xlsx"] = {"dados": xlsx_rp(linhas_rp(vis)), "n": len(vis),
+                                       "chave": tuple(_chave_r(r) for r in vis)}
+
+
+def _ao_rp_confirmar(alvo, qual, quem):
+    """Grava (uma escrita) e RELÊ a memória: a tela passa a mostrar o que a
+    rotina das 15 min vai ler na próxima rodada."""
+    import placar_core as _pc
+    agora = _pc.agora_br()
+    linhas = sorted({l for r in alvo for l in r["_linhas"]})
+    ss = st.session_state
+    try:
+        if qual == "data":
+            q = (ss.get("anu_rp_armado") or ("", "", ""))[2]
+            if quando(q, agora.tzinfo)[0] is None or quando(q, agora.tzinfo)[0] <= agora:
+                raise ValueError("data vazia ou no passado")   # NUNCA «vazio = agora»
+            _pa.mudar_reativar_em(linhas, [q] * len(linhas))
+            ss["anu_rp_aviso"] = f"✅ {len(alvo)} programado(s) para {q}."
+        else:
+            _pa.cancelar_reativacao(linhas, agora, quem)
+            ss["anu_rp_aviso"] = (f"✅ Reativação cancelada: {len(alvo)} anúncio(s)/variação(ões) "
+                                  "ficam desativados — a rotina não os pega mais.")
+    except Exception as e:
+        ss["anu_rp_aviso"] = f"NÃO gravei: {type(e).__name__} — nada mudou"
+    try:
+        ss["anu_mem"] = _pa.memoria()
+    except Exception as e:
+        ss["anu_rp_aviso"] += f" (não reli a memória: {type(e).__name__})"
+    for k in ("anu_rp_armado", "anu_rp_marc", "anu_rp_xlsx", "anu_marc_r"):
+        ss.pop(k, None)
+    ss["anu_rp_aberto"] = True
+    _versao()
+
+
+def _rp_data_nova(agora):
+    """A data dos campos «Nova data / Hora» — só se for FUTURA."""
+    d, h = st.session_state.get("anu_rp_dia"), st.session_state.get("anu_rp_hora")
+    nova = datetime.combine(d, h).replace(tzinfo=agora.tzinfo) if d and h else None
+    return nova if nova and nova > agora else None
+
+
+def _rp_sem_data(sem, agora, prog=()):
+    """Os desativados SEM data: não voltam sozinhos. Programar a operação
+    inteira de uma vez, com lista de confirmação (nada muda sem o clique).
+    Os campos nascem com a `data_sugerida` — escrita ANTES dos widgets e só
+    quando a chave ainda não existe: o que a pessoa escolheu ou apagou fica."""
+    ss = st.session_state
+    sug = data_sugerida(prog, agora)
+    if sug and "anu_rp_dia" not in ss and "anu_rp_hora" not in ss:
+        ss["anu_rp_dia"], ss["anu_rp_hora"] = sug.date(), sug.time().replace(tzinfo=None)
+    ops = {}
+    for r in sem:
+        ops[str(r.get("lote") or "")] = ops.get(str(r.get("lote") or ""), 0) + 1
+    st.warning(f"⚠️ {len(sem)} desativado(s) pelo Studio SEM data de reativação — não voltam sozinhos. "
+               "Para programar, escolha a operação e a data:")
+    rot = {f"{op or '(sem nome)'} · {n} sem data": op for op, n in ops.items()}
+    s1, s2, s3, s4 = st.columns([3, 2, 2, 2])
+    esc = s1.selectbox("Operação sem data", list(rot), key="anu_rp_sd_op")
+    s2.date_input("Nova data", key="anu_rp_dia", format="DD/MM/YYYY", value=None)
+    s3.time_input("Hora (Brasília)", key="anu_rp_hora", step=900, value=None)
+    s4.button("📅 Programar os sem data desta operação", key="anu_rp_sd",
+              disabled=_rp_data_nova(agora) is None, on_click=_ao_rp_armar, args=("sem_data", rot[esc]),
+              help="Escolha uma data FUTURA; a lista aparece para confirmar")
+    if sug:
+        st.caption(f"Data sugerida: {sug:%d/%m/%Y %H:%M} — quando volta a maior parte do que já está "
+                   "programado. Pode trocar; nada muda sem confirmar a lista.")
+
+
+def _rp_bloco(mem, agora, usuario_logado):
+    """📅 Reativação programada: fechado, só o título; aberto, a tabela."""
+    import pandas as pd
+    ss = st.session_state
+    prog, cont, sem = _rp_calc(mem, agora.tzinfo)
+    n_an = len({(str(r.get("conta")), str(r.get("item"))) for r in prog})
+    n_var = sum(1 for r in prog if r.get("variacao"))
+    # O título muda com a contagem — e o Streamlit trata título novo como
+    # expander novo, FECHADO (21/12, navegador real: cancelar fechava a caixa
+    # e escondia o aviso). Depois de uma ação, ele nasce aberto.
+    with st.expander(f"📅 Reativação programada · {n_an} anúncios / {n_var} variações",
+                     expanded=bool(ss.get("anu_rp_aberto"))):
+        if ss.get("anu_rp_aviso"):
+            st.info(ss["anu_rp_aviso"])
+        if cont:
+            st.dataframe(pd.DataFrame([{"Operação": op or "(sem nome)", "Vão reativar": v,
+                                        "Não vão (já inativos / estoque 0)": nv,
+                                        "Sem data (não voltam)": sd}
+                                       for op, v, nv, sd in cont]), hide_index=True,
+                         use_container_width=True)
+        armado = ss.get("anu_rp_armado")
+        if sem and not armado:
+            _rp_sem_data(sem, agora, prog)
+        if not prog and not (armado and armado[0] == "sem_data"):
+            st.caption("Nada programado para reativar.")
+            return
+        ops = list(dict.fromkeys(str(r.get("lote") or "") for r in prog))
+        dias = sorted({f"{r['_hora']:%d/%m/%Y}" for r in prog},
+                      key=lambda d: datetime.strptime(d, "%d/%m/%Y"))
+        f1, f2 = st.columns(2)
+        f1.multiselect("Operação", ops, key="anu_rp_ops", placeholder="Todas")
+        f2.multiselect("Data", dias, key="anu_rp_dias", placeholder="Todas")
+        vis = filtrar_rp(prog, ss.get("anu_rp_ops") or [], ss.get("anu_rp_dias") or [])
+        if not vis:
+            st.caption("Nada no filtro.")
+            return
+        fotos = ss.get("anu_fotos") or {}
+        marc = ss.setdefault("anu_rp_marc", {})
+        sig = f"{'|'.join(ss.get('anu_rp_ops') or [])}_{'|'.join(ss.get('anu_rp_dias') or [])}"
+        pg, pag = _pagina(vis, f"anu_rp_pag_{sig}")
+
+        def _absorver(r, cols):
+            if "☐" in cols:
+                marc[_chave_r(r)] = bool(cols["☐"])
+            return False
+        _editor_por_id(
+            "anu_rp_cong", f"anu_rp_{ss.get('anu_v', 0)}_{sig}_{pag}", pg, _chave_r,
+            lambda rs: pd.DataFrame([{
+                "☐": bool(marc.get(_chave_r(r))), "Foto": fotos.get(_chave_r(r)[:2]) or "",
+                "Plataforma": "Mercado Livre" if str(r.get("conta")).startswith("ml") else "Shopee",
+                "Conta": NOMES_CONTA.get(str(r.get("conta")), r.get("conta")),
+                "Nº do anúncio": str(r.get("item")), "Título": r.get("titulo"),
+                "Variação": str(r.get("variacao") or ""),
+                "Reativar em": f"{r['_hora']:%d/%m/%Y %H:%M}", "Estoque que volta": devolve(r),
+                "Operação": r.get("lote")} for r in rs]),
+            ("☐",), {}, _absorver)
+        sel = _rp_marcados(vis)
+        st.markdown(f"**{len(sel)} marcado(s)** de {len(vis)} no filtro")
+        bx = ss.get("anu_rp_xlsx")
+        x1, x2 = st.columns(2)
+        x1.button("⬇ Baixar Excel da reativação programada", key="anu_rp_gerar",
+                  on_click=_ao_rp_gerar_xlsx, args=(vis,))
+        if bx and bx["chave"] == tuple(_chave_r(r) for r in vis):
+            x2.download_button(f"💾 Salvar o arquivo — {bx['n']} linha(s)", data=bx["dados"],
+                               file_name="reativacao_programada.xlsx", key="anu_rp_salvar",
+                               on_click="ignore", type="primary",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        if armado:
+            qual, op, q_arm = armado
+            alvo = ([r for r in prog if str(r.get("lote") or "") == op] if qual == "cancelar_op"
+                    else [r for r in sem if str(r.get("lote") or "") == op] if qual == "sem_data"
+                    else sel)
+            if qual in ("data", "sem_data"):
+                st.warning(f"Confirma? **{len(alvo)}** passam a reativar em **{q_arm}**. "
+                           "Confira a lista:")
+            else:
+                st.warning(f"Confirma? **{len(alvo)}** NÃO vão mais reativar (ficam desativados; "
+                           "a rotina e o «Reativar os N» não os pegam). Confira a lista:")
+            _conferir_lista([{"conta": str(r.get("conta")), "item": str(r.get("item")),
+                              "variacao": str(r.get("variacao") or ""), "acao_txt": devolve(r),
+                              "titulo": r.get("titulo"), "foto": fotos.get(_chave_r(r)[:2]) or ""}
+                             for r in alvo])
+            b1, b2 = st.columns(2)
+            b1.button("✅ Confirmar", key="anu_rp_sim", type="primary", on_click=_ao_rp_confirmar,
+                      args=(alvo, "data" if qual in ("data", "sem_data") else "cancelar",
+                            str(usuario_logado or "")))
+            b2.button("Voltar", key="anu_rp_nao", on_click=lambda: ss.pop("anu_rp_armado", None))
+            return
+        d1, d2, d3 = st.columns([2, 2, 3])
+        if not sem:                       # com «sem data», os campos de data já estão lá em cima
+            d1.date_input("Nova data", key="anu_rp_dia", format="DD/MM/YYYY", value=None)
+            d2.time_input("Hora (Brasília)", key="anu_rp_hora", step=900, value=None)
+        nova = _rp_data_nova(agora)
+        if ss.get("anu_rp_dia") and ss.get("anu_rp_hora") and nova is None:
+            d3.caption("⚠️ data no passado: escolha uma data futura")
+        d3.button(f"📅 Mudar data dos {len(sel)} marcado(s) (para a data acima)", key="anu_rp_mudar",
+                  disabled=not sel or nova is None, on_click=_ao_rp_armar, args=("data",))
+        c1, c2 = st.columns(2)
+        c1.button(f"❌ Cancelar reativação dos {len(sel)} marcado(s)", key="anu_rp_cancelar",
+                  disabled=not sel, on_click=_ao_rp_armar, args=("cancelar",))
+        so_op = ss.get("anu_rp_ops") or []
+        if len(so_op) == 1:
+            n_op = sum(1 for r in prog if str(r.get("lote") or "") == so_op[0])
+            c2.button(f"❌ Cancelar todas desta operação ({n_op})", key="anu_rp_cancelar_op",
+                      on_click=_ao_rp_armar, args=("cancelar_op", so_op[0]))
+        else:
+            c2.caption("Para «Cancelar todas desta operação», escolha UMA operação no filtro.")
+
+
 @st.fragment
 def _reativacao(usuario_logado):
     """Fragmento sem run_every: marcar redesenha só a Reativação."""
@@ -1544,7 +1874,9 @@ def _reativacao(usuario_logado):
         st.warning(st.session_state["anu_aviso_r"])
     mem = st.session_state.get("anu_mem")
     if mem is None:
+        st.caption("📅 Reativação programada: carregue as operações gravadas para ver o que vai reativar.")
         return
+    _rp_bloco(mem, agora, usuario_logado)
     ops = _pa.operacoes(mem)
     if not ops:
         st.info("Nada desativado pelo Studio esperando reativação.")
@@ -1555,6 +1887,13 @@ def _reativacao(usuario_logado):
     pend = [r for r in _pa.pendentes(mem)
             if str(r.get("lote") or "") == rot[escolha]
             or (busca and busca in norm(f"{r.get('titulo')} {r.get('item')}"))]
+    pend, n_pe = sem_o_pouco_estoque(pend, st.session_state.get("anu_pe_estado"))
+    if n_pe is None:
+        st.warning("Não li os grupos do Pouco estoque — a reativação fica travada (um anúncio de "
+                   "grupo voltaria com o estoque fictício). 📂 Carregar de novo.")
+    elif n_pe:
+        st.info(f"{n_pe} anúncio(s) desta lista estão no **Pouco estoque** — saem daqui: o grupo "
+                "controla o estoque deles (voltariam com o estoque fictício guardado).")
     if not pend:
         return
     fotos = st.session_state.get("anu_fotos") or {}
@@ -1706,6 +2045,9 @@ def pagina(usuario_logado=None):
     elif sub == "Histórico":
         import anuncios_historico as _ah
         _ah.secao()
+    elif sub == "Pouco estoque":
+        import pouco_estoque_tela as _pet
+        _pet.secao(usuario_logado)
     else:
         _exclusao(usuario_logado)
 
@@ -2133,5 +2475,71 @@ if __name__ == "__main__":
     _xf = list(openpyxl.load_workbook(io.BytesIO(xlsx_fora_da_lista(_rg[_op_r][1]))).active.iter_rows(values_only=True))
     ok("Excel fora da lista: conta, nº e variação em texto", _xf[1][:6] == ("Shopee 2", "23739587994",
                                                                            "Cesto de Lixo 12L", "2", "Branco", 9))
+    # ── 📅 REATIVAÇÃO PROGRAMADA (dono, 21/12): memória pelos escritores reais ──
+    from datetime import timedelta as _td
+    _fz = timezone(_td(hours=-3))
+    _ag = datetime(2026, 12, 18, 15, 42, tzinfo=_fz)
+    _op = "Desativação fim de ano 2026"
+    _vb = {"item": "MLB3000272545", "titulo": "Banco Retrátil + (2)", "variacao": "175929942766",
+           "status_antes": _pa.ANTES_ESTOQUE, "estoque_antes": 1}
+    _mrp = [dict(zip(_pa.COLUNAS, l)) for l in (
+        _pa.linha_da_memoria(_op, "ml2", _vb, "Léo", _ag, "01/01/2027 15:00"),
+        _pa.linha_da_memoria(_op, "ml2", _vb, "Léo", _ag, "01/01/2027 15:00"),      # repetida
+        _pa.linha_da_memoria(_op, "shp1", {"item": "22912345678", "titulo": "Porta 2 Relógio + Jóias",
+                                           "status_antes": "NORMAL"}, "Léo", _ag, "02/01/2027 09:00"),
+        _pa.linha_de_falha(_op, "shp2", {"item": "58219968914", "titulo": "Dados Coloridos"}, "Léo",
+                           _ag, "01/01/2027 15:00", "já estava desativado — o Studio não mexeu"),
+        _pa.linha_de_falha(_op, "ml1", {"item": "MLB77", "variacao": "9", "titulo": "Kit"}, "Léo", _ag,
+                           "01/01/2027 15:00", "variação 9 já estava com estoque 0 — não mexi"))]
+    _mrp[2]["item"] = 22912345678                      # o gspread devolve número
+    _prg = programadas(_mrp, _fz)
+    ok("programada: UMA linha por variação (a repetida não conta em dobro) e o cancelar pega as duas",
+       [(r["conta"], r["item"], r["variacao"], r["_linhas"]) for r in _prg]
+       == [("ml2", "MLB3000272545", "175929942766", [2, 3]), ("shp1", "22912345678", "", [4])])
+    _rot = {(str(r["conta"]), _txt_id(r["item"]), _txt_id(r["variacao"]))
+            for r in _pa.a_reativar(_mrp, datetime(2030, 1, 1, tzinfo=_fz))}
+    ok("programada: a tela mostra EXATAMENTE o que a rotina reativa (um nome, uma resposta)",
+       {(r["conta"], r["item"], r["variacao"]) for r in _prg} == _rot)
+    ok("programada: «já estava desativado / com estoque 0» não aparecem e são contados à parte",
+       contagem_programada(_prg, _mrp) == [(_op, 2, 2, 0)])
+    _msd = _mrp + [dict(zip(_pa.COLUNAS, _pa.linha_da_memoria(
+        "Shopee desativação fim de ano 2026", "shp2", {"item": "58210274379", "titulo": "Porta 2 Relógio + Jóias",
+                                                      "status_antes": "NORMAL"}, "Léo", _ag, "")))]
+    _sd = sem_data(_msd, _fz)
+    ok("sem data: o desativado SEM reativar_em não volta sozinho — fica à parte, contado por operação",
+       [(r["item"], r["_linhas"]) for r in _sd] == [("58210274379", [7])]
+       and programadas(_msd, _fz) == _prg
+       and contagem_programada(programadas(_msd, _fz), _msd, _sd)[-1]
+       == ("Shopee desativação fim de ano 2026", 0, 0, 1))
+    _hs = sorted({r["_hora"] for r in _prg})
+    ok("sem data: a data sugerida é a hora futura em que MAIS programados voltam (empate: a mais cedo)",
+       data_sugerida(_prg, _ag) == _hs[0]
+       and data_sugerida(_prg + [{**_prg[1]}], _ag) == _prg[1]["_hora"]
+       and data_sugerida(_prg, _hs[-1]) is None and data_sugerida([], _ag) is None)
+    _lrp = linhas_rp(_prg)
+    ok("programada: Excel com data, hora, estoque que volta e ID como texto",
+       _lrp[0][4:] == ["175929942766", "01/01/2027", "15:00", "Volta a 1 na variação 175929942766"]
+       and _lrp[1][0] == "22912345678" and _lrp[1][2] == "Shopee 1")
+    _xr = list(_opx.load_workbook(io.BytesIO(xlsx_rp(_lrp))).active.iter_rows(values_only=True))
+    ok("programada: o .xlsx abre, nas colunas do escopo, e o nº continua texto",
+       _xr[0] == COLUNAS_RP and _xr[2][0] == "22912345678")
+    ok("programada: filtro por operação e por dia",
+       len(filtrar_rp(_prg, [_op], [])) == 2 and [r["item"] for r in filtrar_rp(_prg, [], ["02/01/2027"])]
+       == ["22912345678"] and filtrar_rp(_prg, ["outra"], []) == [])
+    # POUCO ESTOQUE (21/12): a Reativação tira o anúncio de grupo ativo, e
+    # TRAVA sem o estado. Memória pela função que grava (linha_da_memoria).
+    import pouco_estoque as _pe
+    _t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    _mem_pe = [dict(zip(_pa.COLUNAS, _pa.linha_da_memoria(
+        "Desativação fim de ano 2026", c, {"item": i, "status_antes": "active"}, "Léo", _t0,
+        "01/01/2027 15:00"))) for c, i in (("ml2", "MLB1"), ("ml4", "MLB5"))]
+    _est_pe = [dict(zip(_pe.COLUNAS, l)) for l in _pe.linhas_do_grupo(
+        "PE-1", "Porta 2 Relógio + Jóias", 2, [{"conta": "ml2", "item": "MLB1", "variacao": ""}],
+        {("ml2", "MLB1", ""): 2}, "Léo", _t0)]
+    ok("Reativação: anúncio do Pouco estoque sai da lista",
+       [r["item"] for r in sem_o_pouco_estoque(_mem_pe, _est_pe)[0]] == ["MLB5"]
+       and sem_o_pouco_estoque(_mem_pe, _est_pe)[1] == 1)
+    ok("Reativação: sem ler os grupos, trava (lista vazia)", sem_o_pouco_estoque(_mem_pe, None) == ([], None))
+    ok("sub-aba Pouco estoque no menu", "Pouco estoque" in SUBABAS)
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

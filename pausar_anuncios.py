@@ -602,30 +602,71 @@ def mudar_shopee(cred, itens, tirar, escrever):
             for i in itens]
 
 
+# CANCELAR A REATIVAÇÃO (dono, 21/12): a linha ganha `reativado_em` =
+# «NÃO REATIVAR · data · quem» e perde `reativar_em`. Quem pergunta «vai
+# reativar?» (a rotina, o «Reativar os N», a tela) deixa de pegá-la; quem
+# pergunta «já voltou ao ar?» (`reativado`) continua vendo-a desativada.
+NAO_REATIVAR = "NÃO REATIVAR"
+
+
+def cancelada(r):
+    """A reativação desta linha foi cancelada na tela. Pura."""
+    return str(r.get("reativado_em") or "").strip().startswith(NAO_REATIVAR)
+
+
+def reativado(r):
+    """A linha VOLTOU ao ar pelo Studio (não conta a reativação cancelada). Pura."""
+    return bool(str(r.get("reativado_em") or "").strip()) and not cancelada(r)
+
+
+def hora_de_reativar(r, fuso):
+    """Quando o Studio VAI reativar a linha — datetime — ou None (não vai:
+    já reativada, cancelada, nunca esteve no ar antes, sem data válida).
+    A MESMA regra da rotina (`a_reativar`) e da tela «Reativação
+    programada»: se as duas discordassem, a tela mentiria. Pura."""
+    if str(r.get("reativado_em") or "").strip():
+        return None                      # reativada OU cancelada
+    if str(r.get("status_antes") or "") not in REATIVAVEIS:
+        return None                      # «já estava desativado / com estoque 0»
+    try:
+        return datetime.strptime(str(r.get("reativar_em") or "").strip(), FORMATO).replace(tzinfo=fuso)
+    except ValueError:
+        return None
+
+
 def a_reativar(registros, agora):
     """As linhas da memória cuja hora chegou e que ainda não foram reativadas.
     Só o que o Studio pausou e estava ativo antes. Pura."""
     fora = []
     for i, r in enumerate(registros, 2):
-        if str(r.get("reativado_em") or "").strip():
-            continue
-        if str(r.get("status_antes") or "") not in REATIVAVEIS:
-            continue
-        quando = str(r.get("reativar_em") or "").strip()
-        try:
-            hora = datetime.strptime(quando, FORMATO).replace(tzinfo=agora.tzinfo)
-        except ValueError:
-            continue
-        if hora <= agora:
+        hora = hora_de_reativar(r, agora.tzinfo)
+        if hora is not None and hora <= agora:
             fora.append({**r, "_linha": i})
     return fora
 
 
 def pendentes(registros):
-    """O que o Studio pausou e ainda não reativou (para «Reativar agora»)."""
+    """O que o Studio pausou e ainda não reativou (para «Reativar agora»).
+    A cancelada fica de fora: «Reativar os N» não a pega."""
     return [{**r, "_linha": i} for i, r in enumerate(registros, 2)
             if str(r.get("status_antes") or "") in REATIVAVEIS
             and not str(r.get("reativado_em") or "").strip()]
+
+
+def faixas_cancelar(linhas, agora, quem):
+    """O corpo do batch_update que CANCELA a reativação: `reativar_em`
+    vazio e `reativado_em` = NÃO REATIVAR. Nunca «vazio = agora»: na tela
+    da Reativação, apagar a data reativava NA HORA. Pura."""
+    ia, ib = COLUNAS.index("reativar_em"), COLUNAS.index("reativado_em")
+    ca, cb = chr(ord("A") + ia), chr(ord("A") + ib)
+    marca = f"{NAO_REATIVAR} · {agora.strftime(FORMATO)}" + (f" · {quem}" if quem else "")
+    return [{"range": f"{ca}{l}:{cb}{l}", "values": [["", marca]]} for l in linhas]
+
+
+def cancelar_reativacao(linhas, agora, quem=""):
+    """Grava o cancelamento (uma escrita só para todas as linhas)."""
+    if linhas:
+        _aba().batch_update(faixas_cancelar(linhas, agora, quem), value_input_option="RAW")
 
 
 def linha_da_memoria(lote, conta, it, quem, agora, reativar_em):
@@ -1115,7 +1156,7 @@ def zeradas_a_conferir(registros):
     return [{**r, "_linha": i, "item": str(r.get("item"))} for i, r in enumerate(registros, 2)
             if str(r.get("status_antes") or "") == ANTES_ESTOQUE
             and str(r.get("variacao") or "").strip()
-            and not str(r.get("reativado_em") or "").strip()
+            and not reativado(r)
             and not str(r.get("resultado") or "").startswith((ESTOQUE_VOLTOU, ACEITO))]
 
 
@@ -1129,7 +1170,7 @@ def aceitos_a_conferir(registros):
         res = str(r.get("resultado") or "")
         antes = str(r.get("status_antes") or "")
         if (not str(r.get("conta") or "").startswith("shp") or not str(r.get("variacao") or "").strip()
-                or str(r.get("reativado_em") or "").strip()):
+                or reativado(r)):
             continue
         try:
             guardado = int(float(r.get("estoque_antes") or 0))
@@ -1297,20 +1338,36 @@ def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
         pausar_agendados(regs, agora, log, simular, req, escrever)
     except Exception as e:
         log(f"Pausas programadas: caíram ({type(e).__name__}).")
+    # POUCO ESTOQUE (21/12): o anúncio de um grupo ativo tem o estoque posto
+    # pelo próprio Studio. A reativação o devolveria com o estoque FICTÍCIO
+    # (venderia o que não existe); as conferências de zeragem o acusariam
+    # de «ESTOQUE VOLTOU» e o mandariam ao «Tentar de novo». As três o tiram
+    # — e, sem ler os grupos, as três esperam a próxima rodada (15 min).
+    try:
+        import pouco_estoque as _pe
+        estado_pe = _pe.ler_estado()
+    except Exception as e:
+        log(f"Pausas: não li o Pouco estoque ({type(e).__name__}) — reativação e conferências adiadas.")
+        return 0, 0
+    livres, tirados = _pe.tirar_controlados(regs, estado_pe)
+    no_grupo = {id(r) for r in regs} - {id(r) for r in livres}
     if not simular:
         try:
-            conferir_aceitos(regs, agora, log)
+            conferir_aceitos(_sem_linhas(regs, no_grupo), agora, log)
         except Exception as e:
             log(f"Zeragens aceitas: não conferi ({type(e).__name__}).")
         try:
-            conferir_zeradas(regs, log, req)
+            conferir_zeradas(_sem_linhas(regs, no_grupo), log, req)
         except Exception as e:
             log(f"Variações zeradas: não conferi ({type(e).__name__}).")
     try:
-        venc = a_reativar(regs, agora)
+        venc = a_reativar(_sem_linhas(regs, no_grupo), agora)
+        presos = len(a_reativar(regs, agora)) - len(venc) if tirados else 0
     except Exception as e:
         log(f"Pausas: não li a memória ({type(e).__name__}).")
         return 0, 0
+    if presos:
+        log(f"Pausas: {presos} linha(s) no Pouco estoque — não reativo (o grupo controla o estoque).")
     if not venc:
         return 0, 0
     oks = falhas = 0
@@ -1342,6 +1399,13 @@ def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
     _marcar_log(marcas, agora, log)
     log(f"Pausas: {oks} reativado(s), {falhas} falha(s).")
     return oks, falhas
+
+
+def _sem_linhas(regs, fora):
+    """A memória com as linhas de `fora` (ids) APAGADAS — no lugar, não
+    removidas: as funções de conferência numeram a linha da planilha pela
+    posição (`enumerate(registros, 2)`). Pura."""
+    return [{} if id(r) in fora else r for r in regs]
 
 
 def _marcar_log(marcas, agora, log):
@@ -1508,13 +1572,58 @@ if __name__ == "__main__":
     globals()["marcar_reativados"] = lambda ms, a: _marc.extend(ms)
     _tk = _ml.token
     _ml.token = lambda c: ("t", "")
+    import pouco_estoque as _pe
+    _le = _pe.ler_estado
+    _pe.ler_estado = lambda: []
     try:
         _log = []
         _r = rodar_agendado(_ag, _log.append, req=lambda *a, **k: ({"status": "active"}, ""))
+        # POUCO ESTOQUE (21/12): o MESMO anúncio num grupo ativo não volta
+        # (a memória devolveria o estoque fictício) — o estado vem de
+        # `linhas_do_grupo`, a função que grava o grupo de verdade.
+        _pe.ler_estado = lambda: [dict(zip(_pe.COLUNAS, l)) for l in _pe.linhas_do_grupo(
+            "PE-1", "Gato", 2, [{"conta": "ml1", "item": "A", "variacao": ""}], {("ml1", "A", ""): 1},
+            "Léo", _ag)]
+        _marc2, _log2, _cz, _ca = [], [], [], []
+        globals()["marcar_reativados"] = lambda ms, a: _marc2.extend(ms)
+        _gz, _ga = conferir_zeradas, conferir_aceitos
+        globals()["conferir_zeradas"] = lambda regs, log, req=None: _cz.append(regs)
+        globals()["conferir_aceitos"] = lambda regs, agora, log: _ca.append(regs)
+        try:
+            _r2 = rodar_agendado(_ag, _log2.append, req=lambda *a, **k: ({"status": "active"}, ""))
+        finally:
+            globals()["conferir_zeradas"], globals()["conferir_aceitos"] = _gz, _ga
+
+        def _quebra():
+            raise RuntimeError("planilha fora")
+        _pe.ler_estado = _quebra
+        _marc3 = []
+        globals()["marcar_reativados"] = lambda ms, a: _marc3.extend(ms)
+        _r3 = rodar_agendado(_ag, [].append, req=lambda *a, **k: ({"status": "active"}, ""))
     finally:
         globals()["memoria"], globals()["marcar_reativados"] = _g["memoria"], _g["marcar_reativados"]
         _ml.token = _tk
+        _pe.ler_estado = _le
     ok("agendado: reativa A e marca a linha 2", _r == (1, 0) and _marc == [(2, "reativado")])
+    ok("agendado: anúncio no Pouco estoque NÃO volta com o estoque guardado",
+       _r2 == (0, 0) and _marc2 == [] and any("Pouco estoque" in x for x in _log2))
+    ok("agendado: as conferências de zeragem recebem a linha do grupo APAGADA (e as outras no lugar)",
+       _cz and _ca and _cz[0][0] == {} and _ca[0][0] == {} and len(_cz[0]) == len(_mem)
+       and _cz[0][1] == _mem[1])
+    ok("agendado: sem ler o Pouco estoque, não reativa nada (adia)", _r3 == (0, 0) and _marc3 == [])
+    # As conferências de zeragem também não olham o anúncio do grupo — e a
+    # linha seguinte mantém o número dela na planilha.
+    _mz = [dict(zip(COLUNAS, linha_da_memoria("Fim de ano", c, {"item": i, "variacao": v,
+                                                             "status_antes": ANTES_ESTOQUE,
+                                                             "estoque_antes": 100}, "Léo", _ag, "")))
+           for c, i, v in (("ml1", "A", "7"), ("ml2", "B", "8"))]
+    _ez = [dict(zip(_pe.COLUNAS, l)) for l in _pe.linhas_do_grupo(
+        "PE-1", "Gato", 2, [{"conta": "ml1", "item": "A", "variacao": "7"}], {("ml1", "A", "7"): 2},
+        "Léo", _ag)]
+    _lz, _tz = _pe.tirar_controlados(_mz, _ez)
+    _sz = _sem_linhas(_mz, {id(r) for r in _mz} - {id(r) for r in _lz})
+    ok("zeradas: a variação do grupo não é conferida, e a outra fica na linha 3",
+       _tz == 1 and [(r["item"], r["_linha"]) for r in zeradas_a_conferir(_sz)] == [("B", 3)])
 
     ok("marcar: uma escrita com todas as linhas, data só no que voltou",
        faixas_reativado([(2, "reativado"), (5, "403")], _ag)
@@ -2201,5 +2310,69 @@ if __name__ == "__main__":
                                                 {"item": "R2", "resultado": SEM_FISICO},
                                                 {"item": "R3", "resultado": ""}])] == ["R1"])
 
+    # ── REATIVAÇÃO PROGRAMADA E CANCELAR (dono, 21/12) ──
+    # A memória pelos ESCRITORES reais, lida como o gspread devolve (dict por
+    # coluna, ID da Shopee int), com a variação REPETIDA (duas linhas, como as
+    # 4 do Banco Retrátil na ML2) e o «já estava desativado» da desativação.
+    _fz = timezone(timedelta(hours=-3))
+    _ag = datetime(2026, 12, 18, 15, 42, tzinfo=_fz)
+    _op = "Desativação fim de ano 2026"
+    _lin = [linha_da_memoria(_op, "ml2", {"item": "MLB3000272545", "titulo": "Banco Retrátil + (2)",
+                                          "variacao": "175929942766", "status_antes": ANTES_ESTOQUE,
+                                          "estoque_antes": 1}, "Léo", _ag, "01/01/2027 15:00"),
+            linha_da_memoria(_op, "ml2", {"item": "MLB3000272545", "titulo": "Banco Retrátil + (2)",
+                                          "variacao": "175929942766", "status_antes": ANTES_ESTOQUE,
+                                          "estoque_antes": 1}, "Léo", _ag, "01/01/2027 15:00"),
+            linha_da_memoria(_op, "shp1", {"item": "22912345678", "titulo": "Porta 2 Relógio + Jóias",
+                                           "status_antes": "NORMAL"}, "Léo", _ag, "01/01/2027 15:00"),
+            linha_de_falha(_op, "shp2", {"item": "58219968914", "titulo": "Dados Coloridos"}, "Léo", _ag,
+                           "01/01/2027 15:00", "já estava desativado — o Studio não mexeu"),
+            linha_de_falha(_op, "ml1", {"item": "MLB77", "variacao": "9", "titulo": "Kit"}, "Léo", _ag,
+                           "01/01/2027 15:00", "variação 9 já estava com estoque 0 — não mexi")]
+    _mrp = [dict(zip(COLUNAS, l)) for l in _lin]
+    _mrp[2]["item"] = 22912345678                      # o gspread devolve número
+    _fim = datetime(2027, 1, 1, 15, 0, tzinfo=_fz)
+    ok("vai reativar: a regra da tela (hora_de_reativar) é a da rotina (a_reativar), sem o corte da hora",
+       [r["_linha"] for r in a_reativar(_mrp, _fim)]
+       == [i for i, r in enumerate(_mrp, 2) if hora_de_reativar(r, _fz)] == [2, 3, 4])
+    ok("vai reativar: «já estava desativado» e «já estava com estoque 0» NÃO voltam",
+       hora_de_reativar(_mrp[3], _fz) is None and hora_de_reativar(_mrp[4], _fz) is None)
+    ok("vai reativar: antes da hora, a rotina não pega", a_reativar(_mrp, _fim - timedelta(minutes=1)) == [])
+
+    def _aplica(mem, corpo):
+        """O batch_update da planilha, numa cópia da memória (A1:B1 → colunas)."""
+        mem = [dict(r) for r in mem]
+        for f in corpo:
+            ini, fim_ = f["range"].split(":")
+            c0, c1 = ord(ini[0]) - ord("A"), ord(fim_[0]) - ord("A")
+            for j, v in enumerate(f["values"][0][:c1 - c0 + 1]):
+                mem[int(ini[1:]) - 2][COLUNAS[c0 + j]] = v
+        return mem
+    _cx = _aplica(_mrp, faixas_cancelar([2, 3], datetime(2027, 1, 1, 14, 59, tzinfo=_fz), "Léo"))
+    ok("cancelar às 14:59: a rodada das 15:00 NÃO reativa, e o «Reativar os N» não pega",
+       [r["_linha"] for r in a_reativar(_cx, _fim)] == [4]
+       and [r["_linha"] for r in pendentes(_cx)] == [4])
+    ok("cancelar: as duas linhas repetidas da variação, e a linha continua DESATIVADA (não «reativada»)",
+       all(cancelada(_cx[i]) and not reativado(_cx[i]) and not str(_cx[i]["reativar_em"]) for i in (0, 1))
+       and _cx[0]["reativado_em"].startswith("NÃO REATIVAR · 01/01/2027 14:59 · Léo"))
+    ok("cancelar: a conferência das zeradas continua vigiando a variação cancelada",
+       [r["_linha"] for r in zeradas_a_conferir(_cx)] == [2, 3])
+    # A ESCRITA do cancelar: uma batch_update só, com o corpo de faixas_cancelar
+    # (a aba trocada por um duplo — o auto-teste nunca toca a planilha).
+    _gravou = []
+
+    class _AbaDupla:
+        def batch_update(self, corpo, value_input_option=None):
+            _gravou.append((corpo, value_input_option))
+    _aba_real, _aba = _aba, (lambda: _AbaDupla())
+    cancelar_reativacao([], _fim, "Léo")
+    cancelar_reativacao([7, 9], _fim, "Léo")
+    _aba = _aba_real
+    ok("cancelar_reativacao: nada a cancelar não escreve; senão UMA escrita, RAW, com o NÃO REATIVAR",
+       _gravou == [(faixas_cancelar([7, 9], _fim, "Léo"), "RAW")]
+       and _gravou[0][0][1]["values"][0][1].startswith(NAO_REATIVAR))
+    ok("reativado: o que voltou de verdade (faixas_reativado) é reativado e não cancelado",
+       reativado(_aplica(_mrp, faixas_reativado([(4, "reativado")], _fim))[2])
+       and not cancelada(_aplica(_mrp, faixas_reativado([(4, "reativado")], _fim))[2]))
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

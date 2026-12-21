@@ -121,9 +121,13 @@ def fixos(ano, meses, fontes=None):
 # APLICACAO) e o IOF como "IOF" (finalidade OUTROS).
 _RX_RENDIMENTO = re.compile(r"RENDIMENT")
 _RX_JUROS = re.compile(r"\bJUROS\b|\bMULTA\b|\bENCARGO|\bIOF\b|\bMORA\b")
-# Já contados numa linha de cima da DRE — somá-los aqui pagaria duas vezes.
-_JA_NA_DRE = ("CUSTO FIXO", "TARIFA BANCARIA", "FOLHA", "SERVICO", "SERVICOS",
-              "PAGINA DO ML", "NAO OPERACIONAL")
+# JÁ CONTADOS NUMA LINHA DA DRE — pelo MAPA do Studio (`composicao.lado`), e
+# não por uma lista daqui. Até 21/12 era uma lista própria, e ela esqueceu o
+# OUTROS: o IOF da conta (marcado OUTROS) entrava no C.O. pela BASE E no
+# resultado financeiro — R$ 19,80 duas vezes em nov/2026. Um mapa, uma
+# resposta (Forma 5). Só entra aqui o que não tem linha: `fora` ou sem
+# finalidade/desconhecida.
+_SEM_LINHA_NA_DRE = ("fora", "desconhecida")
 
 
 def _chave(txt):
@@ -131,14 +135,22 @@ def _chave(txt):
     return re.sub(r"\s+", " ", t.upper()).strip()
 
 
+def _sem_linha(finalidade):
+    """A saída com esta finalidade NÃO está em linha nenhuma da DRE?"""
+    import composicao as _cp
+    if not str(finalidade or "").strip():
+        return True
+    return _cp.lado(finalidade) in _SEM_LINHA_NA_DRE
+
+
 def financeiro(lancamentos):
     """{"rendimento", "juros", "n_rendimento", "n_juros", "itens"} do extrato. Pura.
 
     Rendimento é ENTRADA com "RENDIMENT" na descrição; juros é SAÍDA com
     juros, multa, encargo, mora ou IOF — fora o que o extrato já marcou com uma
-    finalidade que a DRE conta em outra linha (`_JA_NA_DRE`)."""
-    rend = juros = 0.0
-    n_r = n_j = 0
+    finalidade que a DRE já conta em outra linha (`composicao.lado`)."""
+    rend = juros = retirada = cheques = 0.0
+    n_r = n_j = n_ch = 0
     itens = []
     for l in lancamentos or []:
         try:
@@ -147,16 +159,30 @@ def financeiro(lancamentos):
             continue
         d = _chave(l.get("descricao"))
         fin = _chave(l.get("finalidade"))
+        # PELA FINALIDADE PRIMEIRO (dono, 21/12): o que a equipe marcou manda.
+        if v < 0 and fin == "JUROS E IOF":
+            juros += -v
+            n_j += 1
+            itens.append(("juros", l))
+            continue
+        if v < 0 and fin in ("RETIRADA DE SOCIOS",):
+            retirada += -v
+            itens.append(("retirada", l))
+            continue
+        if v < 0 and fin == "CHEQUES":
+            cheques += -v
+            n_ch += 1
         if v > 0 and _RX_RENDIMENTO.search(d):
             rend += v
             n_r += 1
             itens.append(("rendimento", l))
-        elif v < 0 and _RX_JUROS.search(d) and fin not in _JA_NA_DRE:
+        elif v < 0 and _RX_JUROS.search(d) and _sem_linha(l.get("finalidade")):
             juros += -v
             n_j += 1
             itens.append(("juros", l))
     return {"rendimento": _r2(rend), "juros": _r2(juros), "n_rendimento": n_r,
-            "n_juros": n_j, "itens": itens}
+            "n_juros": n_j, "itens": itens, "retirada": _r2(retirada),
+            "cheques_sem_destino": _r2(cheques), "n_cheques": n_ch}
 
 
 def aliquota_por_mes(registros, colunas):
@@ -225,6 +251,10 @@ def torneiras_do_periodo(regs, cols, ano, meses, lancs_ant, fin):
         return [dict(t, valor=None, falta=sem[t["n"]]) if t["n"] in sem else t for t in lista]
     atual = _faltas(_tn.montar(devs or [], per, aliq, bx(per) if bx else None,
                                None if fin is None else fin["juros"]))
+    if fin is not None:
+        for t in atual:
+            if t["n"] == 7:
+                t["lancamentos"] = [l for k, l in fin.get("itens") or [] if k == "juros"]
     f_ant = financeiro(lancs_ant) if lancs_ant is not None else None
     anterior = _faltas(_tn.montar(devs or [], ant, aliq, bx(ant) if bx else None,
                                   None if f_ant is None else f_ant["juros"]))
@@ -252,6 +282,7 @@ def montar(v, fx, fin=None):
     calculadas na tela (`margem`). `fin` é o de `financeiro`; sem ele, zero.
     """
     fin = fin or {"rendimento": 0.0, "juros": 0.0}
+    retirada = float(fin.get("retirada") or 0.0)
     rb = v["fat"]
     rl = _r2(rb - v["dev"] - v["nf"])
     lb = _r2(rl - v["ct"])
@@ -287,6 +318,10 @@ def montar(v, fx, fin=None):
             ("Resultado financeiro — PRONAMP: parcela inteira, juros e principal juntos",
              fx["nao_operacional"], "Studio · Não operacional — falta a tabela de amortização"),
             ("IRPJ / CSLL — no Simples já estão na NF", 0.0, "não desconta de novo")]},
+        # ABAIXO DO LUCRO (dono, 21/12): a retirada não é despesa da empresa;
+        # é o lucro indo para o sócio. Sai depois do lucro líquido.
+        {"n": 7, "nome": "Lucro que ficou na empresa", "valor": _r2(ll - retirada), "deducoes": [
+            ("Retirada dos sócios", retirada, "Extratos · finalidade RETIRADA DE SÓCIOS")]},
     ]
 
 
@@ -337,6 +372,10 @@ def atencao(etapas, info=None, fin=None, erros=()):
                         "cada venda.")
     if fin is None:
         fora.append("Não li os Extratos: o resultado financeiro está sem rendimento e sem juros.")
+    elif fin.get("cheques_sem_destino"):
+        fora.append(f"{fin.get('n_cheques', 0)} cheque(s) ({_r(fin['cheques_sem_destino'])}) sem dizer o "
+                    "que pagaram: marque a finalidade de cada um nos Extratos para ele entrar na "
+                    "linha certa.")
     elif erros:
         fora.append(f"Uma fonte não foi lida ({erros[0]}): o número abaixo está incompleto.")
     return fora[:4]
@@ -467,11 +506,62 @@ def _r(v):
     return ("− " if v < 0 else "") + "R$ " + f"{abs(v):,.0f}".replace(",", ".")
 
 
+def _txt(t):
+    """Texto da equipe dentro do HTML: escapado, e o "$" também — dois "$"
+    na mesma linha viram fórmula no markdown do Streamlit."""
+    import html as _h
+    return _h.escape(str(t or "")).replace("$", "&#36;")
+
+
+def linha_lancamento(l, conta=False):
+    """Uma linha de extrato no detalhe: data · descrição · valor · o que é.
+    Pura. Sem justificativa onde ela é exigida, diz "⚠️ falta justificar"
+    (dono, 21/12) — e não esconde a linha."""
+    import lancamentos as _lc
+    j = " ".join(str(l.get("justificativa") or "").split())
+    if j:
+        oq = f' · <i style="color:#9fd3d8">{_txt(j[:120])}</i>'
+    elif _lc.exige_justificativa(l):
+        oq = ' · <span style="color:#f0c060">⚠️ falta justificar</span>'
+    else:
+        oq = ""
+    onde = f'{_txt(l.get("conta", ""))} · ' if conta else ""
+    return (f'<div style="padding-left:18px;font-size:12px;color:#c9ced4">'
+            f'{_txt(l.get("data", ""))} · {onde}{_txt(str(l.get("descricao", ""))[:50])} · '
+            f'{_r(abs(float(l.get("valor") or 0)))}{oq}</div>')
+
+
+MAX_LINHAS_JUSTIFICATIVA = 150
+
+
+def justificativas_html(lancs):
+    """A DRE detalhada: o que é cada saída do período. Pura.
+
+    Só as saídas que têm justificativa ou que a exigem (`lancamentos.
+    exige_justificativa`) — transferência, folha, custo fixo e as outras
+    isentas ficam de fora, como na regra. Maior primeiro."""
+    import lancamentos as _lc
+    ls = [l for l in (lancs or []) if float(l.get("valor") or 0) < 0
+          and (str(l.get("justificativa") or "").strip() or _lc.exige_justificativa(l))]
+    if not ls:
+        return ""
+    falta = _lc.falta_justificar(ls)
+    ls = sorted(ls, key=lambda l: float(l.get("valor") or 0))
+    det = "".join(linha_lancamento(l, conta=True) for l in ls[:MAX_LINHAS_JUSTIFICATIVA])
+    mais = (f'<div style="padding-left:18px;font-size:11px;color:#9aa0a6">… e mais '
+            f'{len(ls) - MAX_LINHAS_JUSTIFICATIVA}</div>' if len(ls) > MAX_LINHAS_JUSTIFICATIVA else "")
+    aviso = (f' · <span style="color:#f0c060">⚠️ falta justificar: {len(falta)} saída(s), '
+             f'{_r(sum(-float(l.get("valor") or 0) for l in falta))}</span>' if falta else "")
+    return (f'<details style="border-top:1px solid rgba(255,255,255,.08);padding:8px 0;margin-top:12px">'
+            f'<summary style="cursor:pointer;font-size:13px;font-weight:800;color:#9aa0a6">📝 O QUE É '
+            f'CADA GASTO · {len(ls) - len(falta)} justificado(s){aviso}</summary>{det}{mais}</details>')
+
+
 def _pct(p):
     return "não se aplica" if p is None else f"{p:.1f}%".replace(".", ",")
 
 
-def html(etapas, titulo, plataformas=None, info=None, erros=()):
+def html(etapas, titulo, plataformas=None, info=None, erros=(), lancs=None):
     """O funil e o que saiu entre as etapas. Uma linha só de HTML. Pura."""
     import html as _h
     import visao_faturamento as _vf
@@ -535,7 +625,7 @@ def html(etapas, titulo, plataformas=None, info=None, erros=()):
             f'color:{SEC};margin-bottom:8px">O FUNIL · % DENTRO DA BARRA = QUANTO SOBRA DA RECEITA BRUTA</div>'
             f'{fun}</div><div style="{V};padding:16px 20px;margin-top:12px"><div style="font-size:12px;'
             f'font-weight:800;letter-spacing:.14em;color:{SEC};margin-bottom:4px">O QUE SAIU ENTRE UMA ETAPA E '
-            f'OUTRA · CLIQUE PARA ABRIR</div>{det}</div>{avisos}'
+            f'OUTRA · CLIQUE PARA ABRIR</div>{det}{justificativas_html(lancs)}</div>{avisos}'
             f'<div style="font-size:12px;color:{SEC};margin-top:10px">Margens à direita sobre a RECEITA LÍQUIDA. '
             f'As DESPESAS OPERACIONAIS são tudo o que a empresa gasta para funcionar, entre o lucro bruto e o '
             f'lucro operacional: as VARIÁVEIS (crescem com a venda) saem antes da margem de contribuição, e as '
@@ -568,6 +658,8 @@ def torneiras_html(lista, torn_ant=None):
             det = "".join(f'<div style="padding-left:18px;font-size:12px;color:#c9ced4">'
                           f'Pedido {_h.escape(p)} · {_h.escape(pr[:40])} · {_r(v)} × '
                           f'{_pct(a * 100)} = {_r(i)}</div>' for p, pr, v, a, i in d)
+        # As linhas do extrato por trás da torneira, com o que é cada uma.
+        det += "".join(linha_lancamento(l, conta=True) for l in (t.get("lancamentos") or [])[:60])
         lin += (f'<details style="border-top:1px solid {BOR};padding:8px 0"><summary style="cursor:'
                 f'pointer;display:grid;grid-template-columns:1fr 260px;gap:12px;font-size:14px;'
                 f'color:#E8EAED">{t["n"]}. {_h.escape(t["nome"])}<span style="text-align:right">'
@@ -604,10 +696,7 @@ def fluxo_html(f, lucro):
         for rot, v in d.items():
             cor = AMB if rot == _fc.SEM_FINALIDADE else "#E8EAED"
             ls = f["linhas"].get((lado, rot), [])
-            det = "".join(f'<div style="padding-left:18px;font-size:12px;color:#c9ced4">'
-                          f'{_h.escape(str(l.get("data", "")))} · {_h.escape(str(l.get("conta", "")))} · '
-                          f'{_h.escape(str(l.get("descricao", ""))[:50])} · {_r(abs(float(l.get("valor") or 0)))}</div>'
-                          for l in ls[:60])
+            det = "".join(linha_lancamento(l, conta=True) for l in ls[:60])
             mais = (f'<div style="padding-left:18px;font-size:11px;color:{SEC}">… e mais {len(ls) - 60}</div>'
                     if len(ls) > 60 else "")
             lin += (f'<details style="border-top:1px solid {BOR};padding:6px 0"><summary style="cursor:'
@@ -698,11 +787,10 @@ def pagina(ano, hoje):
         st.markdown(torneiras_html(d.get("torneiras") or [], d.get("torneiras_anterior")),
                     unsafe_allow_html=True)
     else:
-        st.markdown(html(etapas, titulo, d["plataformas"], d["info"], erros),
-                    unsafe_allow_html=True)
-    st.caption("Ainda não entram: a taxa de antecipação do Mercado Pago (o Studio não lê) e a "
-               "retirada dos sócios (os Extratos não têm finalidade para ela). Sem elas, o lucro "
-               "líquido não é o lucro que ficou na empresa.")
+        st.markdown(html(etapas, titulo, d["plataformas"], d["info"], erros,
+                         d.get("lancamentos")), unsafe_allow_html=True)
+    st.caption("Ainda não entra: a taxa de antecipação do Mercado Pago (o Studio não lê). A "
+               "retirada dos sócios sai do que estiver marcado RETIRADA DE SÓCIOS nos Extratos.")
 
 
 # ── Conferência ──────────────────────────────────────────────────────────────
@@ -824,14 +912,18 @@ if __name__ == "__main__":
     _fin = financeiro(_NOV)
     ok("rendimento: só a ENTRADA com RENDIMENT na descrição (o resgate não é rendimento)",
        _fin["rendimento"] == 0.99 and _fin["n_rendimento"] == 2)
-    ok("juros e IOF: o da conta entra; o do cartão já está no custo fixo e NÃO entra de novo",
-       _fin["juros"] == 19.80 and _fin["n_juros"] == 2)
+    ok("juros e IOF: o marcado OUTROS já está no C.O. e NÃO entra de novo (21/12: R$ 19,80 "
+       "contados duas vezes em nov); o do cartão já é custo fixo", _fin["juros"] == 0.0)
+    _fin_sem = financeiro(_NOV + [{"conta": "itau-0099275-0", "data": "2026-11-28", "valor": -7.50,
+                                   "descricao": "JUROS LIMITE", "finalidade": ""}])
+    ok("juro SEM finalidade não tem linha na DRE: entra no resultado financeiro",
+       _fin_sem["juros"] == 7.50 and _fin_sem["n_juros"] == 1)
     ok("a parcela do PRONAMP no extrato não vira juros (ela vem pelo Não operacional)",
        all(l["descricao"] != "PARCELA GIRO 15/48" for _k, l in _fin["itens"]))
     _ef = montar(_v, _fx, _fin)
     ok("com o financeiro, o funil continua fechando (o rendimento soma)", _fecha(_ef))
     ok("lucro líquido = EBIT + rendimento − juros − PRONAMP",
-       _ef[5]["valor"] == round(_ef[4]["valor"] + 0.99 - 19.80 - _fx["nao_operacional"], 2))
+       _ef[5]["valor"] == round(_ef[4]["valor"] + 0.99 - _fin["juros"] - _fx["nao_operacional"], 2))
     ok("sem financeiro, o lucro é o de antes (nada muda para quem não lê o extrato)",
        montar(_v, _fx)[5]["valor"] == _e[5]["valor"])
     _hf = html(_ef, "NOV 2026")
@@ -917,6 +1009,23 @@ if __name__ == "__main__":
     ok("Controle MS fora: as torneiras de devolução são falta, e não a soma das linhas do Studio",
        all(_n3[k]["valor"] is None for k in (1, 2, 9)) and any("Devoluções" in e for e in _er3))
 
+    # ── FINALIDADES NOVAS (dono, 21/12) ───────────────────────────────────
+    _fin_n = financeiro([
+        {"valor": -12.40, "descricao": "DEBITO AUTOMATICO BANCO", "finalidade": "JUROS E IOF"},
+        {"valor": -9.73, "descricao": "IOF", "finalidade": "OUTROS"},
+        {"valor": -151.19, "descricao": "OBA HORTIFRU-CT BITIRA", "finalidade": "RETIRADA DE SÓCIOS"},
+        {"valor": -1605.80, "descricao": "CH COMPENSADO 001 000504", "finalidade": "CHEQUES"}])
+    ok("JUROS E IOF conta pela FINALIDADE, mesmo sem a palavra na descrição; OUTROS segue no C.O.",
+       _fin_n["juros"] == 12.40 and _fin_n["n_juros"] == 1)
+    _e7 = montar(_v, _fx, _fin_n)
+    ok("a retirada sai DEPOIS do lucro líquido: (7) Lucro que ficou na empresa",
+       len(_e7) == 7 and _e7[6]["valor"] == round(_e7[5]["valor"] - 151.19, 2) and _fecha(_e7))
+    ok("a retirada NÃO mexe no lucro líquido nem no «De cada R$ 100»",
+       _e7[5]["valor"] == montar(_v, _fx, dict(_fin_n, retirada=0.0))[5]["valor"]
+       and cada_100(_e7)[-1][1] == _e7[5]["valor"])
+    ok("cheque ainda CHEQUES vira alerta de quanto falta dizer o que pagou",
+       any("cheque(s)" in t and "sem dizer o que pagaram" in t for t in atencao(_e7, _info, _fin_n)))
+
     # ── FLUXO DE CAIXA (18/12, fase 3a) ───────────────────────────────────
     import fluxo_caixa as _fc_t
     _lfc = [{"conta": "itau-0099659-5", "data": "2026-11-03", "valor": 5000.0,
@@ -933,6 +1042,65 @@ if __name__ == "__main__":
     ok("fluxo: o lucro do lucro × caixa é o MESMO do funil", _r(_ef[5]["valor"]) in _hfc)
     ok("fluxo: nada navega e nenhuma linha só de espaço",
        all(l.strip() for l in _hfc.split("\n")) and "<a " not in _hfc)
+
+    # ── JUSTIFICATIVA (dono, 21/12) ───────────────────────────────────────
+    # As linhas na forma de `lancamentos.carregar` (13 colunas, texto; valor
+    # float), passando por `lancamentos.gravar` numa aba falsa: a mesma
+    # cadeia que a tela lê.
+    import lancamentos as _lc_j
+    class _AbaJ:
+        def __init__(self):
+            self.linhas = [_lc_j.COLUNAS]
+        def get_all_records(self):
+            return [dict(zip(self.linhas[0], l)) for l in self.linhas[1:]]
+        def append_rows(self, ls, **kw):
+            self.linhas += [[str(c) for c in l] for l in ls]
+    _aj = _AbaJ()
+    _g_aba_j = _lc_j._aba
+    try:
+        _lc_j._aba = lambda: _aj
+        _lc_j.carregar.clear()
+        _lc_j.gravar([
+            {"data": "2026-12-22", "valor": -350.0, "descricao": "PIX ENVIADO FORNECEDOR",
+             "finalidade": "MERCADORIA", "justificativa": "Canecas <b>R$ 3,50</b> e $ 2"},
+            {"data": "2026-12-23", "valor": -80.0, "descricao": "PIX ENVIADO GRAFICA",
+             "finalidade": "SERVIÇO"},
+            {"data": "2026-12-23", "valor": -500.0, "descricao": "TED MESMA TITULARIDADE",
+             "finalidade": "TRANSFERENCIA ENTRE CONTAS"},
+            {"data": "2026-12-23", "valor": -19.8, "descricao": "IOF ADICIONAL",
+             "finalidade": "JUROS E IOF"},
+            {"data": "2026-11-10", "valor": -60.0, "descricao": "POSTO SHELL",
+             "finalidade": "OUTROS"}], "itau-0099275-0", "leo")
+        _lc_j.carregar.clear()
+        _lj = _lc_j.carregar()
+    finally:
+        _lc_j._aba = _g_aba_j
+        _lc_j.carregar.clear()
+    _hj = justificativas_html(_lj)
+    ok("justificativa: a DRE detalhada mostra o que é, escapado (tag e $)",
+       "Canecas &lt;b&gt;R&#36; 3,50&lt;/b&gt; e &#36; 2" in _hj and "<b>R$" not in _hj)
+    ok("justificativa: a que falta aparece com ⚠️ e a contagem (serviço e o IOF de 22/12+)",
+       "⚠️ falta justificar: 2 saída(s)" in _hj and _hj.count("⚠️ falta justificar</span>") == 2)
+    ok("justificativa: a transferência (isenta) e o passado (antes de 22/12) ficam fora",
+       "TED MESMA" not in _hj and "POSTO SHELL" not in _hj)
+    ok("justificativa: a DRE detalhada leva o bloco quando recebe os lançamentos",
+       "O QUE É CADA GASTO" in html(_ef, "DEZ 2026", lancs=_lj)
+       and "O QUE É CADA GASTO" not in html(_ef, "DEZ 2026"))
+    _hfj = fluxo_html(_fc_t.fluxo(_lj), _ef[5]["valor"])
+    ok("justificativa: o fluxo de caixa mostra o que é cada saída",
+       "Canecas &lt;b&gt;" in _hfj and "⚠️ falta justificar" in _hfj)
+    _fin_j = financeiro(_lj)
+    _g_tj = (_devolucoes, _movs_estoque)
+    try:
+        globals()["_devolucoes"] = lambda: []
+        globals()["_movs_estoque"] = lambda: []
+        _tj, _, _ = torneiras_do_periodo(_reg, _cols, 2026, [12], [], _fin_j)
+    finally:
+        globals()["_devolucoes"], globals()["_movs_estoque"] = _g_tj
+    _htj = torneiras_html(_tj)
+    ok("justificativa: a torneira de juros lista as linhas do extrato e o que falta dizer",
+       "IOF ADICIONAL" in _htj and "⚠️ falta justificar" in _htj
+       and all(l.strip() for l in _htj.split("\n")))
 
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)

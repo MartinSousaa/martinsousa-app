@@ -67,6 +67,9 @@ FINALIDADES_BASE = (
     # TARIFA BANCÁRIA entrou em 20/10, quando o dono disse que é custo fixo
     # (`composicao.NUMERADOR`).
     "CHEQUES", "FATURA DO CARTÃO", "BOLETO", "TARIFA BANCÁRIA",
+    # As da DRE (dono, 21/12): a retirada sai ABAIXO do lucro, e o juro/IOF
+    # no resultado financeiro — nenhuma das duas é custo de operar.
+    "RETIRADA DE SÓCIOS", "JUROS E IOF",
 )
 
 
