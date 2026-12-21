@@ -6305,9 +6305,9 @@ MUTACOES = [
         'a tela da reativacao programada volta a contar a variacao repetida em dobro',
         "anuncios_tela.py",
         [('        k = (str(r.get("conta")), _txt_id(r.get("item")), _txt_id(r.get("variacao")))\n'
-          '        por.setdefault(k, []).append(r)',
+          '        por.setdefault(k, []).append(r)\n    fora = []',
           '        k = (str(r.get("conta")), _txt_id(r.get("item")), _txt_id(r.get("variacao")), r["_linha"])\n'
-          '        por.setdefault(k, []).append(r)')],
+          '        por.setdefault(k, []).append(r)\n    fora = []')],
         None,
         ["python3", "anuncios_tela.py"],
     ),
