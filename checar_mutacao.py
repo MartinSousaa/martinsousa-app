@@ -6305,6 +6305,57 @@ MUTACOES = [
         '                    pass\n',
         ["python3", "extratos_tela.py"],
     ),
+    # ── Reativacao programada e CANCELAR (21/12) ──
+    (
+        'o cancelar volta a ser «vazio = agora»: so apaga a data, e o «Reativar os N» pega a linha',
+        "pausar_anuncios.py",
+        [('    return [{"range": f"{ca}{l}:{cb}{l}", "values": [["", marca]]} for l in linhas]',
+          '    return [{"range": f"{ca}{l}:{cb}{l}", "values": [["", ""]]} for l in linhas]')],
+        None,
+        ["python3", "pausar_anuncios.py"],
+    ),
+    (
+        'a reativacao cancelada passa a contar como «reativada» (o Excel e a conferencia das zeradas a perdem)',
+        "pausar_anuncios.py",
+        [('    return bool(str(r.get("reativado_em") or "").strip()) and not cancelada(r)',
+          '    return bool(str(r.get("reativado_em") or "").strip())')],
+        None,
+        ["python3", "pausar_anuncios.py"],
+    ),
+    (
+        'a tela da reativacao programada volta a contar a variacao repetida em dobro',
+        "anuncios_tela.py",
+        [('        k = (str(r.get("conta")), _txt_id(r.get("item")), _txt_id(r.get("variacao")))\n'
+          '        por.setdefault(k, []).append(r)\n    fora = []',
+          '        k = (str(r.get("conta")), _txt_id(r.get("item")), _txt_id(r.get("variacao")), r["_linha"])\n'
+          '        por.setdefault(k, []).append(r)\n    fora = []')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
+    (
+        'o Historico volta a mostrar a reativacao cancelada como «aguardando»',
+        "anuncios_historico.py",
+        [('            if _pa.cancelada(r):\n                sit = CANCELADA\n            elif reat:',
+          '            if reat:')],
+        None,
+        ["python3", "anuncios_historico.py"],
+    ),
+    (
+        'a data sugerida volta a ser a mais cedo, e nao a da maioria (o ML)',
+        'anuncios_tela.py',
+        [('    return min(c, key=lambda h: (-c[h], h)) if c else None',
+          '    return min(c) if c else None')],
+        None,
+        ["python3", 'anuncios_tela.py'],
+    ),
+    (
+        'a data sugerida volta a aceitar hora no passado',
+        'anuncios_tela.py',
+        [('r.get("_hora") and r["_hora"] > agora)',
+          'r.get("_hora"))')],
+        None,
+        ["python3", 'anuncios_tela.py'],
+    ),
 ]
 
 
