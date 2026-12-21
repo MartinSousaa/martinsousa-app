@@ -363,6 +363,17 @@ def sem_data(registros, fuso):
             for k, rs in por.items() if all(_pa.hora_de_reativar(x, fuso) is None for x in rs)]
 
 
+def data_sugerida(prog, agora):
+    """A data que o «Programar os sem data» já traz preenchida: a hora FUTURA
+    em que mais anúncios programados voltam (empate: a mais cedo). É o
+    «volta junto com o ML» da Triagem (21/12: a Shopee do fim de ano volta
+    01/01/2027 15:00 com o ML) sem data escrita no código — a sugestão sai
+    do que já está programado. Nada programado no futuro: None. Pura."""
+    from collections import Counter
+    c = Counter(r["_hora"] for r in prog if r.get("_hora") and r["_hora"] > agora)
+    return min(c, key=lambda h: (-c[h], h)) if c else None
+
+
 def nao_vao(registros):
     """{operação: nº de (conta, nº, variação)} que o dono subiu mas que o
     Studio NÃO mexeu porque já estavam inativos ou com estoque 0. Pura."""
@@ -1699,10 +1710,15 @@ def _rp_data_nova(agora):
     return nova if nova and nova > agora else None
 
 
-def _rp_sem_data(sem, agora):
+def _rp_sem_data(sem, agora, prog=()):
     """Os desativados SEM data: não voltam sozinhos. Programar a operação
-    inteira de uma vez, com lista de confirmação (nada muda sem o clique)."""
+    inteira de uma vez, com lista de confirmação (nada muda sem o clique).
+    Os campos nascem com a `data_sugerida` — escrita ANTES dos widgets e só
+    quando a chave ainda não existe: o que a pessoa escolheu ou apagou fica."""
     ss = st.session_state
+    sug = data_sugerida(prog, agora)
+    if sug and "anu_rp_dia" not in ss and "anu_rp_hora" not in ss:
+        ss["anu_rp_dia"], ss["anu_rp_hora"] = sug.date(), sug.time().replace(tzinfo=None)
     ops = {}
     for r in sem:
         ops[str(r.get("lote") or "")] = ops.get(str(r.get("lote") or ""), 0) + 1
@@ -1716,6 +1732,9 @@ def _rp_sem_data(sem, agora):
     s4.button("📅 Programar os sem data desta operação", key="anu_rp_sd",
               disabled=_rp_data_nova(agora) is None, on_click=_ao_rp_armar, args=("sem_data", rot[esc]),
               help="Escolha uma data FUTURA; a lista aparece para confirmar")
+    if sug:
+        st.caption(f"Data sugerida: {sug:%d/%m/%Y %H:%M} — quando volta a maior parte do que já está "
+                   "programado. Pode trocar; nada muda sem confirmar a lista.")
 
 
 def _rp_bloco(mem, agora, usuario_logado):
@@ -1740,7 +1759,7 @@ def _rp_bloco(mem, agora, usuario_logado):
                          use_container_width=True)
         armado = ss.get("anu_rp_armado")
         if sem and not armado:
-            _rp_sem_data(sem, agora)
+            _rp_sem_data(sem, agora, prog)
         if not prog and not (armado and armado[0] == "sem_data"):
             st.caption("Nada programado para reativar.")
             return
@@ -2467,6 +2486,11 @@ if __name__ == "__main__":
        and programadas(_msd, _fz) == _prg
        and contagem_programada(programadas(_msd, _fz), _msd, _sd)[-1]
        == ("Shopee desativação fim de ano 2026", 0, 0, 1))
+    _hs = sorted({r["_hora"] for r in _prg})
+    ok("sem data: a data sugerida é a hora futura em que MAIS programados voltam (empate: a mais cedo)",
+       data_sugerida(_prg, _ag) == _hs[0]
+       and data_sugerida(_prg + [{**_prg[1]}], _ag) == _prg[1]["_hora"]
+       and data_sugerida(_prg, _hs[-1]) is None and data_sugerida([], _ag) is None)
     _lrp = linhas_rp(_prg)
     ok("programada: Excel com data, hora, estoque que volta e ID como texto",
        _lrp[0][4:] == ["175929942766", "01/01/2027", "15:00", "Volta a 1 na variação 175929942766"]

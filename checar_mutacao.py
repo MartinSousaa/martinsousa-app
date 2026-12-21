@@ -6319,6 +6319,22 @@ MUTACOES = [
         None,
         ["python3", "anuncios_historico.py"],
     ),
+    (
+        'a data sugerida volta a ser a mais cedo, e nao a da maioria (o ML)',
+        'anuncios_tela.py',
+        [('    return min(c, key=lambda h: (-c[h], h)) if c else None',
+          '    return min(c) if c else None')],
+        None,
+        ["python3", 'anuncios_tela.py'],
+    ),
+    (
+        'a data sugerida volta a aceitar hora no passado',
+        'anuncios_tela.py',
+        [('r.get("_hora") and r["_hora"] > agora)',
+          'r.get("_hora"))')],
+        None,
+        ["python3", 'anuncios_tela.py'],
+    ),
 ]
 
 
