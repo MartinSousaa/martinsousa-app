@@ -121,9 +121,13 @@ def fixos(ano, meses, fontes=None):
 # APLICACAO) e o IOF como "IOF" (finalidade OUTROS).
 _RX_RENDIMENTO = re.compile(r"RENDIMENT")
 _RX_JUROS = re.compile(r"\bJUROS\b|\bMULTA\b|\bENCARGO|\bIOF\b|\bMORA\b")
-# Já contados numa linha de cima da DRE — somá-los aqui pagaria duas vezes.
-_JA_NA_DRE = ("CUSTO FIXO", "TARIFA BANCARIA", "FOLHA", "SERVICO", "SERVICOS",
-              "PAGINA DO ML", "NAO OPERACIONAL")
+# JÁ CONTADOS NUMA LINHA DA DRE — pelo MAPA do Studio (`composicao.lado`), e
+# não por uma lista daqui. Até 21/12 era uma lista própria, e ela esqueceu o
+# OUTROS: o IOF da conta (marcado OUTROS) entrava no C.O. pela BASE E no
+# resultado financeiro — R$ 19,80 duas vezes em nov/2026. Um mapa, uma
+# resposta (Forma 5). Só entra aqui o que não tem linha: `fora` ou sem
+# finalidade/desconhecida.
+_SEM_LINHA_NA_DRE = ("fora", "desconhecida")
 
 
 def _chave(txt):
@@ -131,12 +135,20 @@ def _chave(txt):
     return re.sub(r"\s+", " ", t.upper()).strip()
 
 
+def _sem_linha(finalidade):
+    """A saída com esta finalidade NÃO está em linha nenhuma da DRE?"""
+    import composicao as _cp
+    if not str(finalidade or "").strip():
+        return True
+    return _cp.lado(finalidade) in _SEM_LINHA_NA_DRE
+
+
 def financeiro(lancamentos):
     """{"rendimento", "juros", "n_rendimento", "n_juros", "itens"} do extrato. Pura.
 
     Rendimento é ENTRADA com "RENDIMENT" na descrição; juros é SAÍDA com
     juros, multa, encargo, mora ou IOF — fora o que o extrato já marcou com uma
-    finalidade que a DRE conta em outra linha (`_JA_NA_DRE`)."""
+    finalidade que a DRE já conta em outra linha (`composicao.lado`)."""
     rend = juros = 0.0
     n_r = n_j = 0
     itens = []
@@ -151,7 +163,7 @@ def financeiro(lancamentos):
             rend += v
             n_r += 1
             itens.append(("rendimento", l))
-        elif v < 0 and _RX_JUROS.search(d) and fin not in _JA_NA_DRE:
+        elif v < 0 and _RX_JUROS.search(d) and _sem_linha(l.get("finalidade")):
             juros += -v
             n_j += 1
             itens.append(("juros", l))
@@ -824,14 +836,18 @@ if __name__ == "__main__":
     _fin = financeiro(_NOV)
     ok("rendimento: só a ENTRADA com RENDIMENT na descrição (o resgate não é rendimento)",
        _fin["rendimento"] == 0.99 and _fin["n_rendimento"] == 2)
-    ok("juros e IOF: o da conta entra; o do cartão já está no custo fixo e NÃO entra de novo",
-       _fin["juros"] == 19.80 and _fin["n_juros"] == 2)
+    ok("juros e IOF: o marcado OUTROS já está no C.O. e NÃO entra de novo (21/12: R$ 19,80 "
+       "contados duas vezes em nov); o do cartão já é custo fixo", _fin["juros"] == 0.0)
+    _fin_sem = financeiro(_NOV + [{"conta": "itau-0099275-0", "data": "2026-11-28", "valor": -7.50,
+                                   "descricao": "JUROS LIMITE", "finalidade": ""}])
+    ok("juro SEM finalidade não tem linha na DRE: entra no resultado financeiro",
+       _fin_sem["juros"] == 7.50 and _fin_sem["n_juros"] == 1)
     ok("a parcela do PRONAMP no extrato não vira juros (ela vem pelo Não operacional)",
        all(l["descricao"] != "PARCELA GIRO 15/48" for _k, l in _fin["itens"]))
     _ef = montar(_v, _fx, _fin)
     ok("com o financeiro, o funil continua fechando (o rendimento soma)", _fecha(_ef))
     ok("lucro líquido = EBIT + rendimento − juros − PRONAMP",
-       _ef[5]["valor"] == round(_ef[4]["valor"] + 0.99 - 19.80 - _fx["nao_operacional"], 2))
+       _ef[5]["valor"] == round(_ef[4]["valor"] + 0.99 - _fin["juros"] - _fx["nao_operacional"], 2))
     ok("sem financeiro, o lucro é o de antes (nada muda para quem não lê o extrato)",
        montar(_v, _fx)[5]["valor"] == _e[5]["valor"])
     _hf = html(_ef, "NOV 2026")

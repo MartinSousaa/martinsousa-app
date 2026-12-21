@@ -6111,7 +6111,7 @@ MUTACOES = [
     (
         "o juro que o extrato ja marcou como custo fixo volta a entrar de novo no financeiro (18/12)",
         "dre.py",
-        "        elif v < 0 and _RX_JUROS.search(d) and fin not in _JA_NA_DRE:\n",
+        "        elif v < 0 and _RX_JUROS.search(d) and _sem_linha(l.get(\"finalidade\")):\n",
         "        elif v < 0 and _RX_JUROS.search(d):\n",
         ["python3", "dre.py"],
     ),
