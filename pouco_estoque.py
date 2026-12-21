@@ -663,6 +663,10 @@ def ler_para_sugerir(alvos, agora, acesso=None, uid=None, req=None, chamar=None)
             continue
         try:
             info = ler_anuncios(conta, cred, als, req, chamar)
+        except Exception as e:
+            erros.append(f"{conta.upper()}: {type(e).__name__}: {str(e)[:160]}")
+            continue
+        try:
             if conta.startswith("ml"):
                 peds = pedidos_ml(conta, cred, uid(conta), [a["item"] for a in als],
                                   agora - timedelta(days=60), agora, req or pa.req_de_fundo(conta),
@@ -673,8 +677,11 @@ def ler_para_sugerir(alvos, agora, acesso=None, uid=None, req=None, chamar=None)
                                       chamar or _sp.chamar, campo="create_time",
                                       itens=[a["item"] for a in als])
         except Exception as e:
-            erros.append(f"{conta.upper()}: {type(e).__name__}: {str(e)[:160]}")
-            continue
+            # Sem os pedidos, o ranking desce para o total (dito na tela) —
+            # o estoque e o status lidos valem: o Aplicar não trava por isso.
+            peds = []
+            erros.append(f"{conta.upper()}: vendas de 30/60 dias não lidas ({type(e).__name__}: "
+                         f"{str(e)[:120]}) — o ranking usa o total")
         jan = vendas_por_janela(peds, agora)
         for a in als:
             k = chave(a)
@@ -1508,6 +1515,17 @@ if __name__ == "__main__":
     ok("ler_anuncios Shopee: estoque do modelo, status, vendas e as outras variações",
        _ls[("shp1", "22", "7")] == {"estoque": 2, "status": "UNLIST", "full": False, "total": 31,
                                     "modelos": {"7": 2, "8": 100}})
+
+    # Pedidos que não vêm: o estoque lido vale, e o ranking desce para o total.
+    def _req_quebra(met, conta, tok, cam, params=None, corpo=None):
+        if cam == "/orders/search":
+            return None, "400: invalid filter"
+        return _req_it(met, conta, tok, cam, params, corpo)
+    _rs, _es = ler_para_sugerir([{"conta": "ml2", "item": "MLB1", "variacao": "5"}], T0,
+                                acesso=lambda c: ("tok", ""), uid=lambda c: "u", req=_req_quebra)
+    ok("sem os pedidos: lê o estoque, ranking pelo total, e diz",
+       _rs[("ml2", "MLB1", "5")]["estoque"] == 3 and _rs[("ml2", "MLB1", "5")]["criterio"] == "total"
+       and _rs[("ml2", "MLB1", "5")]["vendas_ref"] == 12 and "o ranking usa o total" in _es[0])
 
     # Faixas: coluna certa.
     ok("faixas: cota na coluna H", faixas([(5, "cota", 2)]) == [{"range": "H5", "values": [[2]]}])
