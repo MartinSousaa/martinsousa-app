@@ -119,40 +119,75 @@ def ranquear(anuncios):
     return vivos
 
 
-def peso(a):
-    """O peso na divisão do que sobra depois do 1 de cada. Pura."""
-    return _int(a.get("vendido_grupo")) * 1000 + _int(a.get("vendas_ref")) + 1
-
-
-def _faixa(a):
-    """A faixa do ranking: vendeu no grupo (0), 30d (1), 60d (2), total (3)."""
-    return 0 if _int(a.get("vendido_grupo")) else 1 + NIVEL.get(a.get("criterio"), 2)
+def pesos(anuncios):
+    """{chave: peso} — as vendas do critério MAIS FORTE presente no grupo
+    (30d; sem ninguém com 30d, 60d; senão o total), mais a venda dentro do
+    grupo. Quem só tem venda num critério mais fraco pesa 0 (o total de
+    anos não divide com quem vende este mês). Ninguém vendeu nada: pesos
+    iguais. Pura."""
+    vivos = [a for a in anuncios if not a.get("full")]
+    com = [NIVEL.get(a.get("criterio"), 3) for a in vivos if _int(a.get("vendas_ref")) > 0]
+    melhor = min(com) if com else None
+    w = {chave(a): _int(a.get("vendido_grupo"))
+         + (_int(a.get("vendas_ref")) if NIVEL.get(a.get("criterio"), 3) == melhor else 0)
+         for a in vivos}
+    if vivos and not any(w.values()):
+        w = {k: 1 for k in w}
+    return w
 
 
 def sugerir(fisico, anuncios):
-    """{chave: cota} com a soma == físico (o MODELO DIVIDIR). Primeiro 1 para
-    cada um, na ordem do ranking, enquanto houver (mais anúncios no ar); o
-    que sobra vai pelo peso das vendas (D'Hondt: o que vende mais leva mais).
-    Full: fora. Pura."""
+    """{chave: cota} com a soma == físico (MODELO DIVIDIR — o adendo do
+    dono, 21/12: QUEM DECIDE É O STUDIO). A cota é proporcional ao peso
+    (`pesos`), arredondada pelo MAIOR RESTO; anúncio cuja parte daria menos
+    de 1 fica com 0 e não entra (a parte dele volta para os outros). Pode
+    concentrar tudo num só. Se ninguém chega a 1 (pouco físico para muitos
+    iguais), 1 para cada um na ordem do ranking. Full: fora. Pura."""
     ordem = ranquear([dict(a) for a in anuncios])
     cotas = {chave(a): 0 for a in ordem}
     n = max(0, _int(fisico))
-    for a in ordem:
-        if not n:
+    if not n or not ordem:
+        return cotas
+    w = pesos(ordem)
+    eleg = [a for a in ordem if w[chave(a)] > 0]
+    while True:
+        tot = sum(w[chave(a)] for a in eleg)
+        parte = {chave(a): n * w[chave(a)] / tot for a in eleg}
+        fica = [a for a in eleg if parte[chave(a)] >= 1]
+        if not fica:
+            for a in eleg[:n]:
+                cotas[chave(a)] = 1
+            return cotas
+        if len(fica) == len(eleg):
             break
-        cotas[chave(a)] = 1
-        n -= 1
-    # O que sobra vai SÓ para a melhor faixa presente (quem vende no grupo;
-    # senão 30d; senão 60d; senão total) — dentro dela, pelo peso (D'Hondt).
-    # Total de anos não passa à frente de quem vendeu este mês.
-    topo = [a for a in ordem if ordem and _faixa(a) == min(_faixa(x) for x in ordem)]
-    while n > 0 and topo:
-        def quociente(a):
-            return peso(a) / (cotas[chave(a)] + 1)
-        melhor = max(topo, key=lambda a: (quociente(a), -a["ranking"]))
-        cotas[chave(melhor)] += 1
-        n -= 1
+        eleg = fica
+    for a in eleg:
+        cotas[chave(a)] = int(parte[chave(a)])
+    sobra = n - sum(cotas.values())
+    resto = sorted(eleg, key=lambda a: (-(parte[chave(a)] - int(parte[chave(a)])), a["ranking"]))
+    for a in resto[:sobra]:
+        cotas[chave(a)] += 1
     return cotas
+
+
+def porque(anuncios, cotas, fisico):
+    """{chave: texto} — o PORQUÊ da cota, para a tela. Pura."""
+    vivos = [a for a in anuncios if not a.get("full")]
+    w = pesos(vivos)
+    tot = sum(w.values()) or 1
+    fora = {}
+    for a in vivos:
+        k = chave(a)
+        pct = round(100 * w.get(k, 0) / tot)
+        crit = a.get("criterio") or "total"
+        base = (f"vende {pct}% do grupo ({crit})" if w.get(k) else
+                f"sem venda no critério mais forte do grupo")
+        q = _int(cotas.get(k))
+        fora[k] = (f"{base} → {q} de {_int(fisico)}" if q else f"{base} → fica fora (parte menor que 1)")
+    for a in anuncios:
+        if a.get("full"):
+            fora[chave(a)] = FULL
+    return fora
 
 
 def movimentos(atual, alvo):
@@ -331,7 +366,12 @@ def situacao(linhas, log):
     g = _txt(linhas[0].get("grupo"))
     ult = [r for r in log if _txt(r.get("grupo")) == g and r.get("acao") == REMANEJOU]
     if ult:
-        return f"Remanejado: {ult[-1].get('de')} → {ult[-1].get('para')}"
+        mesma = [r for r in ult if r.get("quando") == ult[-1].get("quando")]
+        subiu = [r for r in mesma if _int(r.get("para"), -1) < 0]          # «para» = o nome de quem ganhou
+        saiu = [_nome(r) for r in mesma if _int(r.get("para"), -1) == 0]
+        txt = (f"Remanejado: {subiu[-1].get('de')} → {subiu[-1].get('para')}" if subiu
+               else "Remanejado")
+        return txt + (f"; {', '.join(saiu)} desativado" if saiu else "")
     return "Acompanhando"
 
 
@@ -479,6 +519,15 @@ def _shopee_estoque_inteiro(cred, item, qtd, escrever, chamar):
     return True, f"estoque {int(qtd)}"
 
 
+def sem_estoque_no_anuncio(info, var):
+    """Depois de zerar `var`, o anúncio fica sem NENHUMA variação com
+    estoque? (Então ele sai do ar: nunca «ativo com 0».) Anúncio sem
+    variação: sempre. Pura."""
+    if not var:
+        return True
+    return not any(_int(q) > 0 for v, q in (info.get("modelos") or {}).items() if v != var)
+
+
 def mudar_cota(conta, cred, alvo, qtd, info, req=None, escrever=None, chamar=None):
     """(ok, msg): põe `qtd` no anúncio (ou variação) e o deixa no ar se
     qtd > 0; qtd 0 tira do ar (anúncio inteiro) ou zera (variação).
@@ -506,7 +555,7 @@ def mudar_cota(conta, cred, alvo, qtd, info, req=None, escrever=None, chamar=Non
                                f"{soltas[:3]} iriam à venda — inclua-as ou zere")
             ok2, m2 = pa.mudar_ml(conta, cred, item, "active", req)
             return ok2, f"{m} · {m2}"
-        if qtd == 0 and not var and info.get("status") == "active":
+        if qtd == 0 and info.get("status") == "active" and sem_estoque_no_anuncio(info, var):
             ok2, m2 = pa.mudar_ml(conta, cred, item, "paused", req)
             return ok2, f"{m} · {m2}"
         return True, m
@@ -517,6 +566,14 @@ def mudar_cota(conta, cred, alvo, qtd, info, req=None, escrever=None, chamar=Non
     if tirar:
         res = pa.mudar_shopee(cred, [{"item": item}], True, escrever)
         return res[0][1], res[0][2]
+    if var and qtd == 0 and info.get("status") == "NORMAL" and sem_estoque_no_anuncio(info, var):
+        # NUNCA «ativo com 0» (adendo do dono, 21/12): a última variação com
+        # estoque zera E o anúncio sai (UNLIST) — a reativação devolve.
+        okk, m = pa.mudar_estoque_shopee(cred, item, var, 0, escrever, chamar)
+        if not okk:
+            return okk, m
+        res = pa.mudar_shopee(cred, [{"item": item}], True, escrever)
+        return res[0][1], f"{m} · {res[0][2]}"
     if var:
         okk, m = pa.mudar_estoque_shopee(cred, item, var, qtd, escrever, chamar)
     else:
@@ -1095,23 +1152,44 @@ if __name__ == "__main__":
     ok("ranking: venda no grupo passa na frente",
        [x["item"] for x in ranquear([dict(A), {**C, "vendido_grupo": 1}])] == ["MLB3", "MLB1"])
 
-    # Sugerir: soma == físico, 1 para cada um primeiro, Full nunca.
-    s3 = sugerir(3, [A, B, C, F])
-    ok("sugerir 3 em 3 anúncios: 1+1+1, Full fora",
-       s3 == {("ml2", "MLB1", ""): 1, ("shp1", "22", "7"): 1, ("ml3", "MLB3", ""): 1})
-    s2 = sugerir(2, [A, B, C])
-    ok("sugerir 2 em 3: os dois melhores", s2[("ml3", "MLB3", "")] == 0 and sum(s2.values()) == 2)
-    s10 = sugerir(10, [A, B, C])
-    ok("sugerir 10: soma 10, 1 para cada, e o resto para a melhor faixa (30d)",
-       sum(s10.values()) == 10 and s10 == {("ml2", "MLB1", ""): 8, ("shp1", "22", "7"): 1,
-                                           ("ml3", "MLB3", ""): 1})
-    _d = [{**A, "item": "X1", "vendas_ref": 6}, {**A, "item": "X2", "vendas_ref": 2}]
-    ok("sugerir: dentro da faixa, pelo peso (D'Hondt)",
-       sugerir(6, _d) == {("ml2", "X1", ""): 4, ("ml2", "X2", ""): 2})
+    # SUGERIR (adendo do dono, 21/12): quem decide é o Studio — proporcional
+    # ao peso, maior resto, parte < 1 fica fora; soma == físico sempre.
+    def _an(i, v, crit="30d", **k):
+        return {"conta": "ml1" if i % 2 else "shp1", "item": f"I{i}", "variacao": "",
+                "vendas_ref": v, "criterio": crit, **k}
+    seis = [_an(1, 14), _an(2, 4), _an(3, 2), _an(4, 0), _an(5, 9, "60d"), _an(6, 300, "total")]
+    s7 = sugerir(7, seis)
+    ok("7 un. / 6 anúncios: 5+2 nos que vendem em 30d, os outros fora (soma 7)",
+       [s7[chave(a)] for a in seis] == [5, 2, 0, 0, 0, 0] and sum(s7.values()) == 7)
+    iguais = [_an(i, 1) for i in range(1, 7)]
+    s2 = sugerir(2, iguais)
+    _top2 = {chave(a) for a in ranquear([dict(x) for x in iguais])[:2]}
+    ok("2 un. / 6 anúncios iguais: 1 para os 2 primeiros do ranking (soma 2)",
+       sum(s2.values()) == 2 and {k for k, q in s2.items() if q} == _top2 and max(s2.values()) == 1)
+    ok("concentra tudo no que vende muito mais", sugerir(7, [_an(1, 30), _an(2, 1)])
+       == {("ml1", "I1", ""): 7, ("shp1", "I2", ""): 0})
+    ok("Full nunca entra", sugerir(3, [A, F]) == {("ml2", "MLB1", ""): 3})
+    ok("ninguém vendeu nada: partes iguais", sorted(sugerir(3, [_an(i, 0, "total") for i in (1, 2, 3)]).values()) == [1, 1, 1])
     ok("sugerir 0: ninguém no ar", sum(sugerir(0, [A, B]).values()) == 0)
-    _s4 = sugerir(4, [A, C])                       # 2 vendas em 30d contra 500 no total
-    ok("sugerir: venda de 30 dias pesa mais que o total antigo",
-       _s4[("ml2", "MLB1", "")] > _s4[("ml3", "MLB3", "")])
+    ok("o critério mais forte manda: 30d vence o total de anos",
+       sugerir(4, [A, C]) == {("ml2", "MLB1", ""): 4, ("ml3", "MLB3", ""): 0})
+    # A SOMA NUNCA PASSA DO RESTANTE EM NENHUMA PASSADA: de cada divisão para
+    # a seguinte (uma venda por vez), aplicando os movimentos na ordem.
+    _max = 0
+    for _cj in (seis, iguais):
+        for _f in (7, 2):
+            _at = {k: 0 for k in sugerir(_f, _cj)}
+            for _r in range(_f, -1, -1):
+                _alvo = sugerir(_r, _cj)
+                _soma = sum(_at.values())
+                for _k, _de, _para in movimentos(_at, _alvo):
+                    _soma += _para - _de
+                    _max = max(_max, _soma - max(_r, sum(_at.values())))
+                _at = _alvo
+    ok("a soma nunca passa do restante no meio do caminho (7 e 2 un., 6 anúncios)", _max <= 0)
+    _pq = porque(seis, s7, 7)
+    ok("o porquê: «vende 70% do grupo (30d) → 5 de 7» e «fica fora»",
+       _pq[chave(seis[0])] == "vende 70% do grupo (30d) → 5 de 7" and "fica fora" in _pq[chave(seis[3])])
 
     # Movimentos: diminui antes de aumentar.
     mv = movimentos({"a": 1, "b": 0, "c": 1}, {"a": 0, "b": 1, "c": 1})
@@ -1192,10 +1270,11 @@ if __name__ == "__main__":
 
     kA, kB, kC = ("ml2", "MLB1", ""), ("shp1", "22", "7"), ("ml3", "MLB3", "")
     plat = Plat({kA: (100, "paused"), kB: (50, "NORMAL"), kC: (0, "paused")})
-    esc = [{**A, "estoque": 100, "status": "paused", "titulo": "Porta 2 Relógio + Jóias"},
-           {**B, "estoque": 50, "status": "NORMAL", "titulo": "Porta 2 Relógio + Jóias"},
+    esc = [{**A, "vendas_ref": 1, "estoque": 100, "status": "paused", "titulo": "Porta 2 Relógio + Jóias"},
+           {**B, "vendas_ref": 1, "criterio": "30d", "estoque": 50, "status": "NORMAL",
+            "titulo": "Porta 2 Relógio + Jóias"},
            {**C, "estoque": 0, "status": "paused", "titulo": "Porta 2 Relógio + Jóias"}]
-    cot = sugerir(2, esc)                                   # MLB1 (30d) e 22 (60d)
+    cot = sugerir(2, esc)                                   # MLB1 e 22 (30d, 1 cada)
     est_g, log_g = [], []
     aplicar("PE-2", "Porta 2 Relógio + Jóias", 2, esc, cot, "Léo", T0,
             executar=plat.executar, anotar=log_g.extend, anotar_e=est_g.extend)
@@ -1236,7 +1315,8 @@ if __name__ == "__main__":
     ok("venda: a soma nas plataformas = restante",
        sum(v[0] for v in plat.est.values()) == 1)
     ok("situação: Remanejado A → B",
-       situacao(grupos(estado)["PE-2"], log).startswith("Remanejado: ML2 MLB1 → Shopee 1 22/7"))
+       situacao(grupos(estado)["PE-2"], log) == "Remanejado: ML2 MLB1 → Shopee 1 22/7; ML2 MLB1 desativado"
+       and plat.est[kA][1] == "paused")
     ok("rodada seguinte: nada (a base acompanhou)", rodada(T0 + timedelta(minutes=45)) == "nada")
     # Cancelamento devolve: a Shopee devolve o estoque e o restante volta a 2.
     pedidos[0] = {**pedidos[0], "cancelado": True}
@@ -1363,6 +1443,28 @@ if __name__ == "__main__":
     r2 = mudar_cota("ml2", "tok", {"item": "MLB1", "variacao": "7", "_variacoes_do_grupo": ["7", "8"]}, 1,
                     {"status": "paused", "modelos": {"7": 0, "8": 0}}, req=lambda *a: (None, ""))
     _pa_.mudar_estoque_variacao, _pa_.mudar_ml = _o
+    # NUNCA «ATIVO COM 0» (adendo, 21/12): a última variação com estoque que
+    # zera tira o anúncio do ar; com uma irmã vendendo, só zera.
+    _ch2 = []
+    _o2 = (_pa_.mudar_estoque_variacao, _pa_.mudar_ml, _pa_.mudar_estoque_shopee, _pa_.mudar_shopee)
+    _pa_.mudar_estoque_variacao = lambda *a: (True, "variação zerada")
+    _pa_.mudar_ml = lambda c, t, i, st_, r: (_ch2.append(("ml", st_)), (True, st_))[1]
+    _pa_.mudar_estoque_shopee = lambda *a: (True, "variação zerada")
+    _pa_.mudar_shopee = lambda cred, its, tirar, esc: (_ch2.append(("shp", tirar)), [(its[0], True, "pausado")])[1]
+    _z1 = mudar_cota("ml2", "tok", {"item": "MLB1", "variacao": "7"}, 0,
+                     {"status": "active", "modelos": {"7": 1, "8": 0}}, req=lambda *a: (None, ""))
+    _z2 = mudar_cota("ml2", "tok", {"item": "MLB1", "variacao": "7"}, 0,
+                     {"status": "active", "modelos": {"7": 1, "8": 2}}, req=lambda *a: (None, ""))
+    _z3 = mudar_cota("shp1", {}, {"item": "22", "variacao": "7"}, 0,
+                     {"status": "NORMAL", "modelos": {"7": 1, "8": 0}}, escrever=lambda *a: ({}, ""),
+                     chamar=lambda *a: ({}, ""))
+    _z4 = mudar_cota("ml2", "tok", {"item": "MLB2"}, 0, {"status": "active"},
+                     req=lambda m, c, t, cam, p=None, corpo=None: (
+                         ([{"code": 200, "body": {"id": "MLB2", "available_quantity": 0}}], "")
+                         if m == "GET" else ({}, "")))
+    (_pa_.mudar_estoque_variacao, _pa_.mudar_ml, _pa_.mudar_estoque_shopee, _pa_.mudar_shopee) = _o2
+    ok("cota 0 nunca fica ativa: pausa no ML, UNLIST na Shopee, anúncio inteiro pausa",
+       _ch2 == [("ml", "paused"), ("shp", True), ("ml", "paused")] and _z1[0] and _z2[0] and _z3[0] and _z4[0])
     ok("religar recusa com variação fora do grupo em estoque; aceita sem ela",
        not r1[0] and "NÃO religuei" in r1[1] and r2[0] and len(_chamou) == 1)
 

@@ -73,9 +73,11 @@ def sugerir_nas_linhas(linhas, fisico):
     marc = [l for l in linhas if l["marcado"] and not l["full"]]
     cotas = _pe.sugerir(fisico, marc)
     rank = {_pe.chave(a): a["ranking"] for a in _pe.ranquear([dict(l) for l in marc])}
+    pq = _pe.porque(marc, cotas, fisico)
     for l in linhas:
         l["sugerido"] = cotas.get(_pe.chave(l), 0)
         l["ranking"] = rank.get(_pe.chave(l))
+        l["porque"] = pq.get(_pe.chave(l), "")
     return linhas
 
 
@@ -307,7 +309,11 @@ def _absorver(l, cols):
             return True
         l["marcado"] = quer
     if "Sugerido" in cols:
-        l["sugerido"] = max(0, _pe._int(cols["Sugerido"]))
+        novo = max(0, _pe._int(cols["Sugerido"]))
+        if novo != _pe._int(l["sugerido"]):
+            l["sugerido"] = novo
+            l["porque"] = "ajustado à mão"
+            return True                   # o «Por quê» muda: refaz a tabela
     return False
 
 
@@ -381,7 +387,7 @@ def _tabela(linhas, quem):
             "30d": l["v30"], "60d": l["v60"], "Total": l["total"],
             "Critério": l["criterio"] if l["criterio"] in ("60d", "total") else (l["criterio"] or ""),
             "Estoque no anúncio": l["estoque"], "Físico (cadastro)": l["fisico_cad"],
-            "Ranking": l["ranking"], "Sugerido": int(l["sugerido"]),
+            "Ranking": l["ranking"], "Sugerido": int(l["sugerido"]), "Por quê": l.get("porque", ""),
             "Situação": _pe.FULL if l["full"] else ("" if l["lido"] else "não lido ainda")}
             for l in ls])
     if vis:
@@ -562,14 +568,15 @@ if __name__ == "__main__":
     com_leitura(ls, lidos)
     ok("leitura: Full sai da marca", not ls[2]["marcado"] and ls[2]["full"])
     sugerir_nas_linhas(ls, 3)
-    ok("sugerir: soma = físico, 30d no topo", [l["sugerido"] for l in ls] == [2, 1, 0]
-       and ls[0]["ranking"] == 1)
-    ok("cartões", cartoes(ls, 3) == (2, 3, 0))
+    ok("sugerir: soma = físico, quem vende em 30d leva, o porquê na linha",
+       [l["sugerido"] for l in ls] == [3, 0, 0] and ls[0]["ranking"] == 1
+       and ls[0]["porque"] == "vende 100% do grupo (30d) → 3 de 3" and "fica fora" in ls[1]["porque"])
+    ok("cartões: o que fica com 0 é contado como fora do ar", cartoes(ls, 3) == (2, 3, 1))
     ok("aplicar liberado", pode_aplicar(ls, 3, set()) == (True, ""))
-    ls[0]["sugerido"] = 5
+    ls[1]["sugerido"] = 3
     ok("soma acima do físico bloqueia", not pode_aplicar(ls, 3, set())[0]
        and "passa do físico" in pode_aplicar(ls, 3, set())[1])
-    ls[0]["sugerido"] = 2
+    ls[1]["sugerido"] = 0
     ok("anúncio já em grupo ativo bloqueia",
        not pode_aplicar(ls, 3, {("ml2", "4000000001", "")})[0])
     ok("Full marcado à mão não entra", _absorver(ls[2], {"☐": True}) and not ls[2]["marcado"])
