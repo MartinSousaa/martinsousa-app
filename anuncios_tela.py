@@ -2421,9 +2421,13 @@ if __name__ == "__main__":
     ok("baixar: nome do arquivo com a data da base",
        nome_do_arquivo("Ativos", ("ml1", "shp1"), "18/12 15:30", 2026)
        == "anuncios_ativos_ML1-Shopee1_base-18-12_15h30-2026.xlsx")
-    _t = __import__("time").monotonic()
+    # Tempo de CPU, não de relógio (23/12): o @ roda os 135 auto-testes em 4
+    # processadores ao mesmo tempo, e o relógio contava a espera na fila (2,2 s
+    # sozinho estourava 8 s). A lentidão vigiada é de CPU — reler a planilha a
+    # cada linha deu 72 s de CPU — e process_time a vê inteira. 1 chamada: ~1,5 s.
+    _t = __import__("time").process_time()
     xlsx_dos_anuncios(linhas_para_baixar(_ind, "Todos", _tod) * 3000)
-    ok("baixar: 12 mil linhas em poucos segundos", __import__("time").monotonic() - _t < 8)
+    ok("baixar: 12 mil linhas em poucos segundos (CPU)", __import__("time").process_time() - _t < 8)
     # REGRA NOVA NA OPERAÇÃO FEITA (18/12): memória pelas funções que a
     # gravam, índice pela função que o monta, IDs como o gspread devolve.
     _agr = datetime(2026, 12, 18, 20, 5)

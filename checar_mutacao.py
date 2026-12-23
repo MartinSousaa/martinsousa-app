@@ -6577,6 +6577,14 @@ MUTACOES = [
         '            erro_conferencia = ""\n',
         ["python3", "checar_tela.py"],
     ),
+    (
+        'o Excel do Baixar volta a ficar LENTO por linha — o teste de tempo, medido em CPU, tem de ver',
+        'anuncios_tela.py',
+        [('            cels.append(cel)\n        ws.append(cels)',
+          '            cels.append(cel)\n        sum(range(len(cels) * 4000))   # trabalho de CPU a cada linha\n        ws.append(cels)')],
+        None,
+        ["python3", 'anuncios_tela.py'],
+    ),
 ]
 
 
