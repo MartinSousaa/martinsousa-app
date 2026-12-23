@@ -36,6 +36,7 @@ ATRASADO por até `DIAS_PARA_TRAS` dias; mais velho que isso some sozinho, para
 o primeiro dia no ar não despejar meses de lembretes que ninguém marcou.
 """
 
+import re
 from datetime import date, datetime, timedelta
 
 import streamlit as st
@@ -173,6 +174,7 @@ def do_nao_operacional(linhas, inicio, fim):
             fora.append({"chave": f"naoop:{prog}|{d.isoformat()}", "data": d,
                          "nome": f"Não operacional · {prog}",
                          "detalhe": f"conta {conta}" if conta else "conta do débito",
+                         "conta": conta,
                          "valor": round(parcela, 2)})
     return fora
 
@@ -229,6 +231,8 @@ COMO_ACHAR = {
     "tm_05": ("nome", ("TM LOGISTICA",)),
     "tm_20": ("nome", ("TM LOGISTICA",)),
     "das_20": ("nome", NOMES_DAS),
+    # Pela finalidade OU pelo nome (23/12): o DARF de 18/12 foi gravado sem
+    # finalidade, como "RECEITA FED-DARF NUMERADO-CB". O DAS fica de fora.
     "impostos_20": ("finalidade", "IMPOSTO"),
     "salarios": ("folha", None),
 }
@@ -236,6 +240,68 @@ COMO_ACHAR = {
 # (o extrato do banco às vezes registra no dia útil seguinte). Mais largo que
 # isso, o TM do dia 05 casaria com o pagamento do dia 20.
 JANELA_ANTES, JANELA_DEPOIS = 10, 5
+NOMES_DEMAIS_IMPOSTOS = ("DARF", "RECEITA FED")
+# A parcela do contrato no extrato (23/12). O valor do cadastro é calculado
+# pela taxa e não reproduz a parcela real (R$ 3.304,86 previsto, 3.532,63
+# debitado): o valor vira conferência, e quem casa é o texto + a conta + a data.
+_RX_PARCELA = re.compile(r"(?<![A-Z])(GIRO|PRONAMP)(?![A-Z])")
+
+
+def _banco_empresa_do_contrato(conta_aporte):
+    """("itau"|"inter"|"", "LG"|"MS"|"") de "Itaú LG", "Inter MS"… Pura."""
+    import assinaturas as _as
+    t = " " + " ".join(re.sub(r"[^A-Z0-9]+", " ", _as._chave(conta_aporte)).split()) + " "
+    banco = "itau" if " ITAU " in t else ("inter" if " INTER " in t else "")
+    emp = "LG" if " LG " in t else ("MS" if " MS " in t else "")
+    return banco, emp
+
+
+def _banco_empresa_do_lanc(conta):
+    """A conta gravada ("itau-0099659-5") no mesmo par. A empresa vem da
+    lista de contas LG que já existe (`visao_geral.BANCOS_LG`): conta do
+    banco que não está lá é da MS. Pura."""
+    import visao_geral as _vg
+    c = str(conta or "").strip().lower()
+    banco = "itau" if c.startswith("itau") else ("inter" if c.startswith("inter") else "")
+    if not banco:
+        return "", ""
+    return banco, ("LG" if _vg.banco_da_conta(c) else "MS")
+
+
+def casar_contratos(contratos, lancs):
+    """{chave do lembrete: lançamento} das parcelas de contrato. Pura.
+
+    Um a um: cada débito serve a UM contrato. Cinco contratos do Itaú LG
+    vencem entre 17 e 23 — "PARCELA GIRO 08/48" sai em 17/12 e em 22/12, de
+    contratos diferentes. Casa o par de data mais próxima primeiro, na mesma
+    conta (banco e empresa), entre os débitos com GIRO/PRONAMP na descrição.
+    """
+    pares = []
+    for x in contratos or []:
+        d = x.get("data")
+        if not isinstance(d, date) or not str(x.get("chave", "")).startswith("naoop:"):
+            continue
+        banco, emp = _banco_empresa_do_contrato(x.get("conta"))
+        alvo = float(x.get("valor") or 0)
+        for i, l in enumerate(lancs or []):
+            dl = _data_do_lanc(l)
+            if _saida(l) <= 0 or dl is None or not (
+                    d - timedelta(days=JANELA_ANTES) <= dl <= d + timedelta(days=JANELA_DEPOIS)):
+                continue
+            import assinaturas as _as
+            if not _RX_PARCELA.search(_as._chave(l.get("descricao"))):
+                continue
+            bl, el = _banco_empresa_do_lanc(l.get("conta"))
+            if (banco and bl and banco != bl) or (emp and el and emp != el):
+                continue
+            pares.append((abs((dl - d).days), abs(_saida(l) - alvo), x["chave"], i))
+    fora, usados = {}, set()
+    for _dd, _dv, ch, i in sorted(pares):
+        if ch in fora or i in usados:
+            continue
+        fora[ch] = lancs[i]
+        usados.add(i)
+    return fora
 
 
 def _data_do_lanc(l):
@@ -255,7 +321,7 @@ def _saida(l):
     return -v if v < 0 else 0.0
 
 
-def pago_no_extrato(item, lancs, folha_falta=None):
+def pago_no_extrato(item, lancs, folha_falta=None, contratos=None):
     """(pago, como_soube). Pura.
 
     `lancs`: lançamentos na forma de `lancamentos.do_mes` (data, valor
@@ -276,6 +342,14 @@ def pago_no_extrato(item, lancs, folha_falta=None):
 
     if id_.startswith("naoop:"):
         alvo = float(item.get("valor") or 0)
+        par = (casar_contratos([item], lancs) if contratos is None else contratos).get(item.get("chave"))
+        if par is not None:
+            def _br(v, f):
+                return format(v, f).replace(",", "X").replace(".", ",").replace("X", ".")
+            prev = (f" · previsto R$ {_br(alvo, ',.2f')}, diferença R$ "
+                    f"{_br(_saida(par) - alvo, '+,.2f')}") if alvo > 0 else ""
+            return True, achou(par)[1] + prev
+        # Sem GIRO/PRONAMP no texto (o Inter): o valor, como antes.
         for l in na_janela:
             if alvo > 0 and abs(_saida(l) - alvo) <= max(1.0, alvo * 0.01):
                 return achou(l)
@@ -287,7 +361,8 @@ def pago_no_extrato(item, lancs, folha_falta=None):
                 return achou(l)
     elif tipo == "finalidade":
         for l in na_janela:
-            if (str(l.get("finalidade") or "").strip().upper() == arg
+            if ((str(l.get("finalidade") or "").strip().upper() == arg
+                 or any(_as._casa(l, {"favorecido": n}) for n in NOMES_DEMAIS_IMPOSTOS))
                     and not any(_as._casa(l, {"favorecido": n}) for n in NOMES_DAS)):
                 return achou(l)
     elif tipo == "folha":
@@ -297,11 +372,16 @@ def pago_no_extrato(item, lancs, folha_falta=None):
     return False, ""
 
 
-def separar_pagos(itens, lancs, folha_falta=None):
-    """(a_mostrar, retirados) — retirados = [(item, como_soube)]. Pura."""
+def separar_pagos(itens, lancs, folha_falta=None, contratos=None):
+    """(a_mostrar, retirados) — retirados = [(item, como_soube)]. Pura.
+
+    `contratos`: TODOS os contratos da janela, e não só os que vão para a
+    Home — o débito de um contrato que não está no quadro não pode ser dado
+    ao vizinho. None = os contratos que estão em `itens`."""
     fica, sai = [], []
+    mapa = casar_contratos(contratos if contratos is not None else itens, lancs)
     for x in itens:
-        pago, como = pago_no_extrato(x, lancs, folha_falta)
+        pago, como = pago_no_extrato(x, lancs, folha_falta, mapa)
         (sai.append((x, como)) if pago else fica.append(x))
     return fica, sai
 
@@ -516,6 +596,7 @@ def mostrar(st_, usuario, hoje):
     # O QUE O EXTRATO JÁ MOSTRA PAGO SAI DAQUI (dono, 23/10). Só lê — cache
     # de `lancamentos.carregar` (2 min) e de `previsto.do_mes` (5 min).
     retirados = []
+    erro_conferencia = ""
     if perto:
         try:
             import lancamentos as _lan
@@ -533,9 +614,17 @@ def mostrar(st_, usuario, hoje):
                     _comb, _t = _pv.combinar(_lan.resumo_por_finalidade(_lm) if _lm else {},
                                              _prev, _lan.cartao_detalhado(_lm))
                     folha[(a, m)] = sum(c["falta_sair"] for c in _comb if c["finalidade"] == "FOLHA")
-            perto, retirados = separar_pagos(perto, lancs, folha)
-        except Exception:
-            pass        # o extrato fora do ar não esconde lembrete: mostra todos
+            # Todo contrato que poderia disputar um débito dos que estão na
+            # janela de algum cartão do quadro.
+            _larg = timedelta(days=JANELA_ANTES + JANELA_DEPOIS)
+            _ini = min(x["data"] for x in perto) - _larg
+            _fim = max(x["data"] for x in perto) + _larg
+            perto, retirados = separar_pagos(perto, lancs, folha,
+                                             do_nao_operacional(nao_op, _ini, _fim))
+        except Exception as _e_conf:
+            # O extrato fora do ar não esconde lembrete: mostra todos — e DIZ
+            # (23/12). Era `pass`, e erro na conferência parecia "não pago".
+            erro_conferencia = f"{type(_e_conf).__name__}: {str(_e_conf)[:120]}"
     if not perto:
         return          # nada vence amanhã: a Home não mostra o quadro
     perto = com_valores(perto)
@@ -546,6 +635,9 @@ def mostrar(st_, usuario, hoje):
         if erro:
             st_.caption(f"Não consegui ler o que já foi marcado como feito "
                         f"({erro}) — mostrando todos.")
+        if erro_conferencia:
+            st_.caption(f"⚠️ Não consegui conferir no extrato: {erro_conferencia} — "
+                        "mostrando todos.")
         if retirados:
             st_.caption("✓ Já pagos, retirados pelo extrato: "
                         + " · ".join(f"{x['nome']} ({como})" for x, como in retirados))
@@ -749,6 +841,280 @@ if __name__ == "__main__":
        {x["chave"].split("|")[0] for x, _c in _sai} == {"das_20", "tm_20", "bling", "impostos_20"}
        and all("visto no extrato" in c for _x, c in _sai)
        and "bonus_headcount" in {x["chave"].split("|")[0] for x in _fica})
+
+    # ── 23/12: OS 7 CARTÕES QUE FICARAM NA HOME, PELA CADEIA INTEIRA ──────
+    # O dono importou os extratos Itaú LG e MS de 01 a 23/12 e nenhum cartão
+    # saiu. As linhas são as dos arquivos reais (Extrato_LG/MS_23-12-2026,
+    # transcritas na Triagem e conferidas com o gravado na aba): .xlsx no
+    # layout do Itaú → `extrato_itau.ler` → `favorecidos.classificar` →
+    # `lancamentos.gravar` numa aba falsa → `carregar`. Os contratos são os 7
+    # da aba real (programa, conta, dia do débito) e as parcelas previstas
+    # que o quadro mostrava.
+    import io as _io
+    import openpyxl as _ox
+    import extrato_itau as _ei
+    import favorecidos as _fv
+    import lancamentos as _lan_t
+
+    # Os dois arquivos REAIS, célula por célula (openpyxl, na Triagem), sem a
+    # coluna CPF/CNPJ. O LG vem do mais novo para o mais velho; o MS, ao
+    # contrário. Os GIRO trazem "ITAU UNIBANCO S/A" na Razão Social — e o de
+    # 07/12, nada: o casamento é pela descrição.
+    _REAIS = """=== Extrato_LG_23-12-2026.xlsx ===
+Atualização:|23/12/2026 11:11:23||||
+Nome:|LITTLE GLASS||||
+Agência:|8136||||
+Conta:|0099659-5||||
+Lançamentos|||||
+Periodo:|01/12/2026 até 23/12/2026||||
+Data|Lançamento|Razão Social|CPF/CNPJ|Valor (R$)|Saldo (R$)
+23/12/2026|SALDO EM CONTA CORRENTE||||48467.79
+23/12/2026|PIX ENVIADO|MARTINSOUSA||-1200.0|
+23/12/2026|PIX RECEBIDO MARTINS23/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||1574.7|
+23/12/2026|PIX RECEBIDO MARTINS23/12|MARTINSOUSA||7696.93|
+23/12/2026|PIX RECEBIDO LITTLE 23/12|LITTLE GLASS||6076.88|
+23/12/2026|PIX RECEBIDO LITTLE 23/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||3086.76|
+23/12/2026|PARCELA GIRO 14/48|ITAU UNIBANCO S/A||-1350.14|
+22/12/2026|SALDO TOTAL DISPONÍVEL DIA||||32582.25
+22/12/2026|REND PAGO APLIC AUT APR|||0.03|
+22/12/2026|PARCELA GIRO 08/48|ITAU UNIBANCO S/A||-1977.35|
+22/12/2026|SISPAG VISA CD0004058194|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||35.99|
+22/12/2026|SISPAG MAST CD0004058194|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||21.99|
+21/12/2026|SALDO TOTAL DISPONÍVEL DIA||||34501.59
+21/12/2026|CH COMPENSADO 341 000620|||-940.55|
+21/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.12|
+21/12/2026|PIX RECEBIDO MARTINS21/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||1827.36|
+21/12/2026|PIX RECEBIDO MARTINS21/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||6261.75|
+21/12/2026|PIX RECEBIDO LITTLE 21/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||3437.95|
+21/12/2026|TED RECEBIDA 745.0001.MODA M B I|MODA MUNDIAL BRASIL INTERMEDIACAO DE MEIOS ELETRON||38.69|
+21/12/2026|PAGAMENTOS|DAS-SIMPLES NACIONAL-COD BARRAS||-9423.91|
+21/12/2026|PAGAMENTOS|DAS-SIMPLES NACIONAL-COD BARRAS||-10883.78|
+18/12/2026|SALDO TOTAL DISPONÍVEL DIA||||44183.96
+18/12/2026|SABESP 0212932284|||-163.96|
+18/12/2026|RESGATE CDB|||3591.63|
+18/12/2026|CH COMPENSADO 341 000606|||-1664.09|
+18/12/2026|CH COMPENSADO 341 000608|||-1348.81|
+18/12/2026|PIX ENVIADO|APEXIMP||-3364.8|
+18/12/2026|SISPAG SALARIOS|||-1250.0|
+18/12/2026|PAGAMENTOS|RECEITA FED-DARF NUMERADO-CB||-356.62|
+18/12/2026|SISPAG SALARIOS|||-1350.0|
+18/12/2026|SISPAG SALARIOS|||-668.86|
+18/12/2026|SISPAG SALARIOS|||-334.43|
+18/12/2026|SISPAG SALARIOS|||-334.43|
+18/12/2026|BOLETO PAGO|TM LOGISTICA||-1408.44|
+18/12/2026|PIX ENVIADO|MYRELLA DE SOUZA CANDIDO||-1003.29|
+18/12/2026|PIX RECEBIDO MARTINS18/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||1902.19|
+18/12/2026|PIX RECEBIDO LITTLE 18/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||656.7|
+18/12/2026|PIX RECEBIDO MARTINS18/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||4630.53|
+18/12/2026|PIX RECEBIDO LITTLE 18/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||3820.33|
+17/12/2026|SALDO TOTAL DISPONÍVEL DIA||||42830.31
+17/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.04|
+17/12/2026|PARCELA GIRO 08/48|ITAU UNIBANCO S/A||-971.13|
+16/12/2026|SALDO TOTAL DISPONÍVEL DIA||||43801.4
+16/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.14|
+16/12/2026|PARCELA GIRO 27/48|ITAU UNIBANCO S/A||-3532.63|
+15/12/2026|SALDO TOTAL DISPONÍVEL DIA||||47333.89
+15/12/2026|PAGAMENTOS|IFOOD.COM AGENCIA DE RESTAURANTES ONLINE S.A.||-60.02|
+15/12/2026|SISPAG VISA CD0004058194|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||24.69|
+15/12/2026|SISPAG MAST CD0004058194|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||24.69|
+14/12/2026|SALDO TOTAL DISPONÍVEL DIA||||47344.53
+14/12/2026|PIX RECEBIDO MARTINS14/12|MARTINSOUSA||16664.68|
+14/12/2026|PIX RECEBIDO LITTLE 14/12|LITTLE GLASS||8000.0|
+14/12/2026|PIX RECEBIDO MARTINS14/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||2467.65|
+14/12/2026|PIX RECEBIDO LITTLE 14/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||8599.83|
+14/12/2026|PIX RECEBIDO MARTINS14/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||6697.46|
+14/12/2026|TED RECEBIDA 745.0001.MODA M B I|MODA MUNDIAL BRASIL INTERMEDIACAO DE MEIOS ELETRON||145.17|
+11/12/2026|SALDO TOTAL DISPONÍVEL DIA||||4769.74
+11/12/2026|BUSINESS 4004-7311|||-5.2|
+11/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.04|
+11/12/2026|BOLETO PAGO|TRES AO CUBO CONSULTORIA CONTABIL L||-1813.64|
+11/12/2026|BOLETO PAGO|LWSA S A||-200.0|
+11/12/2026|TAR CH VALOR SUP 000586|ITAU UNIBANCO S/A||-51.0|
+11/12/2026|PIX ENVIADO|ROBSON SOUSA DOS SANTOS||-150.0|
+10/12/2026|SALDO TOTAL DISPONÍVEL DIA||||6989.54
+10/12/2026|CH COMPENSADO 077 000586|||-5302.45|
+10/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.02|
+10/12/2026|PIX RECEBIDO MARTINS10/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||4233.76|
+09/12/2026|SALDO TOTAL DISPONÍVEL DIA||||8058.21
+09/12/2026|CH COMPENSADO 001 000597|||-1202.05|
+09/12/2026|CH COMPENSADO 001 000605|||-1456.37|
+09/12/2026|CH COMPENSADO 001 000598|||-1619.46|
+09/12/2026|CH COMPENSADO 001 000603|||-1245.61|
+09/12/2026|CH COMPENSADO 001 000596|||-1174.29|
+09/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.5|
+09/12/2026|PIX RECEBIDO LITTLE 09/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||2819.57|
+09/12/2026|PIX ENVIADO|BEELINE BRASIL||-11555.0|
+08/12/2026|SALDO TOTAL DISPONÍVEL DIA||||23490.92
+08/12/2026|CH COMPENSADO 001 000593|||-1745.4|
+08/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.08|
+08/12/2026|PIX ENVIADO|MARTINSOUSA||-2000.0|
+08/12/2026|PIX ENVIADO|MYRELLA DE SOUZA CANDIDO||-274.32|
+08/12/2026|SISPAG SALARIOS|||-254.93|
+08/12/2026|SISPAG SALARIOS|||-361.18|
+08/12/2026|SISPAG SALARIOS|||-601.97|
+08/12/2026|SISPAG SALARIOS|||-89.79|
+08/12/2026|PIX RECEBIDO MARTINS08/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||4147.28|
+08/12/2026|SISPAG VISA CD0004058194|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||35.99|
+08/12/2026|SISPAG MAST CD0004058194|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||24.69|
+07/12/2026|SALDO TOTAL DISPONÍVEL DIA||||24610.47
+07/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.25|
+07/12/2026|PARCELA GIRO 16/48|||-4980.36|
+07/12/2026|SISPAG SALARIOS|||-1500.0|
+07/12/2026|SISPAG SALARIOS|||-3000.0|
+07/12/2026|PIX RECEBIDO LITTLE 07/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||4017.86|
+07/12/2026|RECEBIMENTOS|MARTINS E SOUSA IMPORTACAO E REPRESENTACAO LTDA||2000.0|
+04/12/2026|SALDO TOTAL DISPONÍVEL DIA||||28072.72
+04/12/2026|CH COMPENSADO 001 000591|||-1450.25|
+04/12/2026|CH COMPENSADO 001 000592|||-1332.43|
+04/12/2026|CH COMPENSADO 341 000590|||-2571.95|
+04/12/2026|BOLETO PAGO|TM LOGISTICA||-1429.48|
+04/12/2026|PIX RECEBIDO LITTLE 04/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||1000.0|
+04/12/2026|PIX RECEBIDO MARTINS04/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||3389.29|
+04/12/2026|PIX RECEBIDO LITTLE 04/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||2708.41|
+03/12/2026|SALDO TOTAL DISPONÍVEL DIA||||27759.13
+03/12/2026|CH COMPENSADO 237 000585|||-2651.22|
+03/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.14|
+02/12/2026|SALDO TOTAL DISPONÍVEL DIA||||30410.21
+02/12/2026|DA VIVO FIXO 924889|||-99.99|
+02/12/2026|IOF|||-0.4|
+02/12/2026|RESGATE CDB|||14617.47|
+02/12/2026|SISPAG SALARIOS|||-1350.0|
+02/12/2026|PIX ENVIADO|GRUPO GARCIA IMOBILIARIA||-1340.0|
+02/12/2026|PIX ENVIADO|GRUPO GARCIA IMOBILIARIA||-1360.0|
+02/12/2026|PIX ENVIADO|VALDENIRA COELHO RAMOS||-200.0|
+01/12/2026|SALDO TOTAL DISPONÍVEL DIA||||20143.13
+01/12/2026|CH COMPENSADO 001 000578|||-1661.6|
+01/12/2026|CH COMPENSADO 001 000580|||-1505.69|
+01/12/2026|BUSINESS 6202-5907|||-14870.94|
+01/12/2026|BUSINESS 4005-0759|||-1538.7|
+01/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||1.32|
+01/12/2026|SISPAG VISA CD0004058194|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||85.37|
+01/12/2026|SISPAG MAST CD0004058194|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||52.39|
+30/11/2026|SALDO ANTERIOR||||39580.98
+=== Extrato_MS_23-12-2026.xlsx ===
+Atualização:|23/12/2026 11:13:06||||
+Nome:|MARTINSOUSA||||
+Agência:|8136||||
+Conta:|0099275-0||||
+Lançamentos|||||
+Periodo:|01/12/2026 até 23/12/2026||||
+Data|Lançamento|Razão Social|CPF/CNPJ|Valor (R$)|Saldo (R$)
+30/11/2026|SALDO ANTERIOR||||94.76
+01/12/2026|SISPAG MAST CD0004325826|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||69.79|
+01/12/2026|SALDO TOTAL DISPONÍVEL DIA||||164.55
+02/12/2026|IOF|||-34.18|
+02/12/2026|SALDO TOTAL DISPONÍVEL DIA||||130.37
+04/12/2026|PIX RECEBIDO BYTEDAN04/12|BYTEDANCE BRASIL TECNOLOGIA LTDA.||611.65|
+04/12/2026|PIX RECEBIDO BRUNO C04/12|BRUNO CESAR CANDIDO||849.0|
+04/12/2026|PIX RECEBIDO LITTLE 04/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||260.85|
+04/12/2026|SISPAG FORNECEDORES|||-1637.59|
+04/12/2026|SALDO TOTAL DISPONÍVEL DIA||||214.28
+07/12/2026|TED RECEBIDA 745.0001.MODA M B I|MODA MUNDIAL BRASIL INTERMEDIACAO DE MEIOS ELETRON||28.69|
+07/12/2026|TED RECEBIDA 745.0001.MODA M B I|MODA MUNDIAL BRASIL INTERMEDIACAO DE MEIOS ELETRON||68.79|
+07/12/2026|SISPAG FORNECEDORES|||-2132.36|
+07/12/2026|JUROS LIMITE DA CONTA|||-179.44|
+07/12/2026|SALDO TOTAL DISPONÍVEL DIA||||-2000.04
+08/12/2026|SISPAG MAST CD0004325826|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||16.5|
+08/12/2026|RECEBIMENTOS|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||2000.0|
+08/12/2026|SALDO TOTAL DISPONÍVEL DIA||||16.46
+10/12/2026|PIX RECEBIDO LITTLE 10/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||584.14|
+10/12/2026|SISPAG FORNECEDORES PAG TIT 794456539000|||-200.0|
+10/12/2026|SALDO TOTAL DISPONÍVEL DIA||||400.6
+11/12/2026|PIX RECEBIDO BYTEDAN11/12|BYTEDANCE BRASIL TECNOLOGIA LTDA.||974.09|
+11/12/2026|SALDO TOTAL DISPONÍVEL DIA||||1374.69
+14/12/2026|TED RECEBIDA 745.0001.MODA M B I|MODA MUNDIAL BRASIL INTERMEDIACAO DE MEIOS ELETRON||79.29|
+14/12/2026|SALDO TOTAL DISPONÍVEL DIA||||1453.98
+15/12/2026|SISPAG MAST CD0004325826|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||122.18|
+15/12/2026|SISPAG VISA CD0004325826|SHEIN MODA MUNDIAL BRASIL PAGAMENTOS LTDA||68.79|
+15/12/2026|SALDO TOTAL DISPONÍVEL DIA||||1644.95
+18/12/2026|PIX RECEBIDO BYTEDAN18/12|BYTEDANCE BRASIL TECNOLOGIA LTDA.||1056.95|
+18/12/2026|SISPAG FORNECEDORES|||-1604.02|
+18/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.01|
+18/12/2026|SALDO TOTAL DISPONÍVEL DIA||||1097.89
+21/12/2026|TED RECEBIDA 745.0001.MODA M B I|MODA MUNDIAL BRASIL INTERMEDIACAO DE MEIOS ELETRON||69.79|
+21/12/2026|PARCELA GIRO 22/48|ITAU UNIBANCO S/A||-3475.47|
+21/12/2026|RENDIMENTOS REND PAGO APLIC AUT MAIS|||0.02|
+21/12/2026|SALDO TOTAL DISPONÍVEL DIA||||-2307.77
+23/12/2026|PIX RECEBIDO MARTINS23/12|MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA||624.85|
+23/12/2026|PIX RECEBIDO LITTLE 23/12|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||564.62|
+23/12/2026|RECEBIMENTOS|LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA||1200.0|
+23/12/2026|SALDO EM CONTA CORRENTE||||81.7"""
+
+    def _xlsx(bloco):
+        wb = _ox.Workbook()
+        ws = wb.active
+        for lin in bloco.split("\n")[1:]:
+            cel = lin.split("|")
+            ws.append([(float(v) if k in (4, 5) and v and v[0] in "-0123456789" else (v or None))
+                       for k, v in enumerate(cel)])
+        b = _io.BytesIO()
+        wb.save(b)
+        return b.getvalue()
+    _LG, _MS = [_xlsx(b) for b in _REAIS.split("=== ")[1:]]
+
+    class _AbaT:
+        def __init__(self):
+            self.linhas = [_lan_t.COLUNAS]
+        def get_all_records(self):
+            return [dict(zip(self.linhas[0], l)) for l in self.linhas[1:]]
+        def append_rows(self, ls, **kw):
+            self.linhas += [[str(c) for c in l] for l in ls]
+    _at = _AbaT()
+    _g_at = _lan_t._aba
+    try:
+        _lan_t._aba = lambda: _at
+        _lan_t.carregar.clear()
+        for _arq in (_LG, _MS):
+            _ls, _cab, _err = _ei.ler(_arq)
+            _cl, _fila = _fv.classificar(_ls, {})
+            _lan_t.gravar(_cl, f"itau-{_cab.get('conta', '?')}", "leo")
+        _lan_t.carregar.clear()
+        _grav = _lan_t.carregar()
+    finally:
+        _lan_t._aba = _g_at
+        _lan_t.carregar.clear()
+    ok("23/12: o arquivo real inteiro entra (105 no LG, 27 no MS), sem duplicar",
+       len(_grav) == 132 and len({l["id"] for l in _grav}) == 132)
+    ok("23/12: o nome do Itaú (Razão Social) chega ao favorecido gravado",
+       any(l["favorecido"] == "TM LOGISTICA" for l in _grav)
+       and any(l["favorecido"] == "RECEITA FED-DARF NUMERADO-CB" for l in _grav))
+
+    _contratos = [
+        {"programa": p_, "conta_aporte": c_, "dia_debito": d_, "parcela": v_,
+         "data_contratacao": "2025-06-01", "carencia_meses": 0, "prazo_meses": 48}
+        for p_, c_, d_, v_ in (("PRONAMP LG", "Itaú LG", 18, 3304.86),
+                               ("PRONAMP LG2", "Itaú LG", 23, 1263.80),
+                               ("PRONAMP MS", "Itaú MS", 20, 3254.01),
+                               ("PRONAMP MS2", "Inter MS", 26, 2000.00),
+                               ("PRONAMP LG3", "Itaú LG", 17, 900.00),
+                               ("PRONAMP LG4", "Itaú LG", 22, 1754.30),
+                               ("PRONAMP LG5", "Itaú LG", 7, 800.00))]
+    _hoje = date(2026, 12, 23)
+    _sete = [x for x in pendentes(_hoje, set(), [], _contratos)
+             if x["data"] <= date(2026, 12, 23)
+             and x["chave"].split("|")[0] in ("tm_20", "das_20", "impostos_20",
+                                              "naoop:PRONAMP LG", "naoop:PRONAMP MS",
+                                              "naoop:PRONAMP LG4", "naoop:PRONAMP LG2")]
+    _todos = do_nao_operacional(_contratos, date(2026, 11, 20), date(2027, 1, 10))
+    _f7, _s7 = separar_pagos(_sete, _grav, None, _todos)
+    _como = {x["chave"].split("|")[0]: c for x, c in _s7}
+    ok("23/12: os 7 cartões da Home saem pelo extrato real, nenhum fica",
+       len(_sete) == 7 and not _f7 and len(_s7) == 7, )
+    ok("23/12: cada contrato pega o SEU débito, um a um (LG3 fica com 17/12; LG com 16/12)",
+       "16/12 · R$ 3.532,63" in _como.get("naoop:PRONAMP LG", "")
+       and "21/12 · R$ 3.475,47" in _como.get("naoop:PRONAMP MS", "")
+       and "22/12 · R$ 1.977,35" in _como.get("naoop:PRONAMP LG4", "")
+       and "23/12 · R$ 1.350,14" in _como.get("naoop:PRONAMP LG2", ""))
+    ok("23/12: o contrato mostra previsto × debitado",
+       "previsto R$ 3.304,86, diferença R$ +227,77" in _como.get("naoop:PRONAMP LG", ""))
+    ok("23/12: TM pelo nome, DAS pelo nome, o DARF sem finalidade pelo nome (e não o DAS)",
+       "18/12 · R$ 1.408,44" in _como.get("tm_20", "")
+       and "21/12" in _como.get("das_20", "")
+       and "18/12 · R$ 356,62" in _como.get("impostos_20", ""))
+    ok("23/12: débito da MS não serve a contrato da LG",
+       not casar_contratos([x for x in _todos if "PRONAMP LG|" in x["chave"]
+                            and x["data"] == date(2026, 12, 18)],
+                           [l for l in _grav if l["conta"] == "itau-0099275-0"]))
 
     print(f"\nfalhas: {falhas}")
     sys.exit(1 if falhas else 0)
