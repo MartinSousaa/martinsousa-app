@@ -4231,8 +4231,8 @@ MUTACOES = [
     (
         "a Home volta a mostrar lembrete que o extrato ja mostra pago",
         "lembretes.py",
-        "            perto, retirados = separar_pagos(perto, lancs, folha)\n",
-        "            retirados = []\n",
+        "            perto, retirados = separar_pagos(perto, lancs, folha,\n",
+        "            perto, retirados = (lambda *a: (perto, []))(perto, lancs, folha,\n",
         ["python3", "checar_tela.py"],
     ),
     (
