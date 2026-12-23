@@ -6542,6 +6542,41 @@ MUTACOES = [
         None,
         ["python3", 'pouco_estoque.py'],
     ),
+    (
+        "o nome do Itau (Razao Social) volta a nao chegar ao favorecido gravado (23/12)",
+        "extrato_itau.py",
+        '                "favorecido": celulas[2] if len(celulas) > 2 else "",\n',
+        '',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "dois contratos voltam a poder pegar o MESMO debito do extrato (23/12)",
+        "lembretes.py",
+        '        if ch in fora or i in usados:\n',
+        '        if ch in fora:\n',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "o debito da conta MS volta a servir a contrato da LG (23/12)",
+        "lembretes.py",
+        '            if (banco and bl and banco != bl) or (emp and el and emp != el):\n',
+        '            if False:\n',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "o DARF gravado sem finalidade volta a nao baixar os demais impostos (23/12)",
+        "lembretes.py",
+        '                 or any(_as._casa(l, {"favorecido": n}) for n in NOMES_DEMAIS_IMPOSTOS))\n',
+        '                 )\n',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "o erro da conferencia no extrato volta a sumir calado do quadro (23/12)",
+        "lembretes.py",
+        '            erro_conferencia = f"{type(_e_conf).__name__}: {str(_e_conf)[:120]}"\n',
+        '            erro_conferencia = ""\n',
+        ["python3", "checar_tela.py"],
+    ),
 ]
 
 
