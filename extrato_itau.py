@@ -169,8 +169,8 @@ def numero_do_cheque(descricao):
 def ler(dados):
     """(lançamentos, cabeçalho, erro) do `.xlsx` do Itaú.
 
-    Cada lançamento: {"data", "descricao", "razao_social", "cnpj", "valor",
-    "tipo", "cheque"}. `valor` negativo é saída.
+    Cada lançamento: {"data", "descricao", "razao_social", "favorecido",
+    "cnpj", "valor", "tipo", "cheque"}. `valor` negativo é saída.
     """
     try:
         # ATÉ A ÚLTIMA LINHA (13/10): o Itaú declara o tamanho da tabela
@@ -214,6 +214,12 @@ def ler(dados):
                 "data": data,
                 "descricao": desc,
                 "razao_social": celulas[2] if len(celulas) > 2 else "",
+                # O NOME VAI NO CAMPO QUE TODO MUNDO LÊ (23/12). Só havia
+                # `razao_social`, e `lancamentos.gravar` grava o `favorecido`:
+                # as 812 linhas do Itaú foram para a aba sem nome, e a baixa
+                # dos lembretes, as assinaturas e o cadastro viam só "BOLETO
+                # PAGO" e "PAGAMENTOS". O Inter já devolvia `favorecido`.
+                "favorecido": celulas[2] if len(celulas) > 2 else "",
                 "cnpj": celulas[3] if len(celulas) > 3 else "",
                 "valor": valor,
                 "tipo": classificar(desc),

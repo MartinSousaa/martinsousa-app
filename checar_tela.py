@@ -5021,6 +5021,19 @@ def _lembrete_pago_no_extrato(conta):
               and any(str(b).startswith("lem_tm_20|") for b in _bot), str(_bot))
         conta("Lembretes: o quadro diz o que tirou e por quê",
               "Já pagos, retirados pelo extrato" in _j and "DAS" in _j and "visto no extrato 19/10" in _j, _j[-200:])
+        # 23/12: a conferência que QUEBRA aparece no quadro. Era `except:
+        # pass`, e o erro parecia "não pago" — os cartões ficavam sem motivo.
+        _txt2 = []
+        f2 = instalar()
+        f2.markdown = lambda t, *a, **k: _txt2.append(str(t))
+        f2.caption = lambda t, *a, **k: _txt2.append(str(t))
+        f2.button = lambda rot, *a, **k: (f2._registra("button", k), False)[1]
+        _lan2.do_mes = lambda a, m, lista=None: (_ for _ in ()).throw(RuntimeError("APIError 503"))
+        _lem2.mostrar(f2, "leo", _d2(2026, 10, 19))
+        _j2 = " ".join(_txt2)
+        conta("Lembretes: extrato que não lê diz o motivo no quadro, e mostra todos (23/12)",
+              "Não consegui conferir no extrato: RuntimeError: APIError 503" in _j2
+              and "Já pagos" not in _j2, _j2[-200:])
     except (_Rerun, _Parou):
         conta("Lembretes: pago no extrato — a tela monta", True, "")
     except Exception as e:
