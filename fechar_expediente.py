@@ -239,6 +239,15 @@ def main(simular=False, agora=None):
     except Exception as e:
         _log(f"Índice de anúncios: não rodou ({type(e).__name__}: {str(e)[:120]}).")
 
+    # O RETRATO DIÁRIO (Triagem, 25/12): o arquivo dos agentes de análise,
+    # gravado de madrugada (4h–6h59) no repositório privado do retrato. Sem o
+    # token no Railway, ele só registra «retrato sem token» e segue.
+    try:
+        import retrato_diario as _rd
+        _rd.rodar(agora, _log, simular=simular)
+    except Exception as e:
+        _log(f"Retrato diário: não rodou ({type(e).__name__}: {str(e)[:120]}).")
+
     # A JANELA DE ANTES (17/12): até hoje era o CRON («*/15 12-23 * * 1-5»
     # UTC) quem impedia o resto desta rotina de rodar de madrugada e no fim
     # de semana. Com o cron 24 h, a trava passa a ser esta linha — e o resto
