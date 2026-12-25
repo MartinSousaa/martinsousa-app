@@ -1051,6 +1051,14 @@ usuario_logado = auth.verificar_login()
 # Comeca a contar esta passada. Toda ida a rede — Trello, planilha, RHiD — se
 # registra sozinha; no fim da tela o painel mostra onde os segundos foram.
 cronometro.zerar()
+# O MEDIDOR (25/12): onde a pessoa está no começo da passada. No fim, a tela
+# lenta e a troca de modo sem clique vão para uma fila em memória — nada de
+# rede aqui (medidor_tela.py).
+try:
+    import medidor_tela as _med
+    _med.inicio(st.session_state, st.query_params)
+except Exception:
+    pass
 
 # ── NOTA: components.html() foi REMOVIDO por causar "SessionInfo before
 # initialized" para colaboradoras (Myrella, etc.) em todas as abas.
@@ -2390,6 +2398,18 @@ if _lugar_do_chat is not None:
 else:
     with st.sidebar:
         chat_assistente.renderizar_chat(usuario_logado)
+
+
+# ── O medidor: a passada que passou de 1 s, ou mudou de tela sem clique ─────
+# Depois do chat, para o tempo ser o da tela inteira — o mesmo relógio do
+# `cronometro` (`CHAVE_T0`, zerado no começo da passada).
+try:
+    import time as _t_med
+    _t0_med = st.session_state.get(cronometro.CHAVE_T0)
+    _med.fim(st.session_state, st.query_params, usuario_logado,
+             (_t_med.perf_counter() - _t0_med) if _t0_med else None)
+except Exception:
+    pass
 
 
 # ── Grava o trabalho no fim de cada passada ──────────────────────────────────
