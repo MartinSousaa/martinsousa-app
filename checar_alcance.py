@@ -782,6 +782,8 @@ def main():
         # por processo (`disparar*` recusa a segunda). A leitura leva o dono
         # (a sessao que pediu): o resultado so entra na tela dele.
         "pouco_estoque.py:_LEITURA": "leitura das vendas nas contas, uma por processo, com a sessao que pediu",
+        "envios_do_dia.py:_LEITURA": "os pedidos a enviar: UMA leitura por processo, a mesma para todos por 5 min",
+        "envios_do_dia.py:_ENVIO_FINAL": "envio do ML que ja saiu (shipped/delivered): nao se rele na proxima atualizacao",
         "pouco_estoque.py:_APLICANDO": "mudanca de estoque nas contas do ML e da Shopee, que sao de todos",
         # O indice dos anuncios (17/12) e das CONTAS, igual para todos; uma
         # atualizacao por processo (`em_fundo` recusa a segunda).
