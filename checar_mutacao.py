@@ -3075,8 +3075,8 @@ MUTACOES = [
     (
         "a parcela mostrada volta a ser a mais antiga",
         "extratos_tela.py",
-        '        it = max(itens, key=lambda x: str(x.get("data") or ""))\n',
-        '        it = min(itens, key=lambda x: str(x.get("data") or ""))\n',
+        '    return max(itens, key=lambda x: str(x.get("data") or "")) if itens else None\n',
+        '    return min(itens, key=lambda x: str(x.get("data") or "")) if itens else None\n',
         ["python3", "extratos_tela.py"],
     ),
     # ── 07/10: A META QUE NÃO SALVOU E A TELA DISSE QUE SALVOU ──────────
@@ -6373,7 +6373,7 @@ MUTACOES = [
     (
         "a transferencia e as outras isentas voltam a exigir justificativa (21/12)",
         "lancamentos.py",
-        '    if _sem_acento(l.get("finalidade")) in ISENTAS_DE_JUSTIFICATIVA:\n',
+        '    if fin in ISENTAS_DE_JUSTIFICATIVA:\n',
         '    if False:\n',
         ["python3", "lancamentos.py"],
     ),
@@ -6546,7 +6546,7 @@ MUTACOES = [
         'o Excel do Baixar volta a ficar LENTO por linha — o teste de tempo, medido em CPU, tem de ver',
         'anuncios_tela.py',
         [('            cels.append(cel)\n        ws.append(cels)',
-          '            cels.append(cel)\n        sum(range(len(cels) * 4000))   # trabalho de CPU a cada linha\n        ws.append(cels)')],
+          '            cels.append(cel)\n        sum(range(len(cels) * 15000))   # trabalho de CPU a cada linha (25/12: com 4000 ficava abaixo de 8 s e o teste seguia verde)\n        ws.append(cels)')],
         None,
         ["python3", 'anuncios_tela.py'],
     ),

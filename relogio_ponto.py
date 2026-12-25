@@ -2501,6 +2501,11 @@ if __name__ == "__main__":
            and _pm[_u_rh]["minutos_trabalhados"] == 480.0)
         # HOJE NÃO FECHOU (13/10): o dia de hoje fica fora das horas
         # fechadas — trabalhado e abono —, e continua no total do dia.
+        # "HOJE" FIXO NUM DIA ÚTIL (25/12): com o hoje de verdade, o teste
+        # quebrava em feriado — o dia não gera hora (FERIADO NÃO GERA HORA,
+        # acima) e o total mudava. O que se mede aqui é o corte do dia aberto.
+        _g_hoje_rh = globals()["hoje_local"]
+        globals()["hoje_local"] = lambda: date(2026, 10, 14)
         _hj = hoje_local()
         _regs_rh.append({"data": _hj, "batidas": ["08:58", "13:00"],
                          "entrada": "08:58", "saida_almoco": "13:00",
@@ -2508,7 +2513,10 @@ if __name__ == "__main__":
                          "minutos_atraso": 0.0, "minutos_trabalhados": 242.0,
                          "faltou": False, "saldo_banco": 0.0,
                          "minutos_abonados": 30.0})
-        _pm2 = get_pontualidade_mes(_hj.year, _hj.month)[_u_rh]
+        try:
+            _pm2 = get_pontualidade_mes(_hj.year, _hj.month)[_u_rh]
+        finally:
+            globals()["hoje_local"] = _g_hoje_rh
         ok("as horas de hoje não entram nas horas fechadas",
            _pm2["min_trab_fechado"] == 480.0
            and _pm2["abono_fechado_min"] == 480.0
