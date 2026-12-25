@@ -114,6 +114,8 @@ if aba == "Estoque":
     _E.carregar = lambda: (list(_db["p"]), list(_db["m"]), list(_db["c"]))
     _E.gravar_produtos = lambda l: _db["p"].extend(l) or len(l)
     _E.gravar_movimentos = lambda l: _db["m"].extend(l) or len(l)
+    # A Saída grava pela fila (25/12); aqui a fila é o mesmo duplo, síncrono.
+    _E.enfileirar_movimentos = _E.gravar_movimentos
     _E.gravar_codigo = lambda l: _db["c"].append(l) or 1
     _E.atualizar_produtos = lambda m: [p.update(m.get(p["id"], {{}})) for p in _db["p"]] and 1
     _E.salvar_foto = lambda d, n: ("", None)
@@ -825,6 +827,40 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"estoque: troca com vários modelos e quantidades num envio só "
                   f"({_tdif}, lista={_tlista}, recargas={len(navegou) - 1})")
+            # BIPES RÁPIDOS NÃO SE PERDEM (Triagem, 25/12). Medido no Chromium
+            # com o código de antes: bipe que chegava com a passada do
+            # anterior rodando, ou com a barra mudando de lugar (o aviso
+            # aparecendo em cima), sumia — 6 de 10 gravados. 12 bipes a 4 por
+            # segundo têm de dar 12 saídas, nem 11 nem 13. E o tempo do Enter
+            # até a tela pronta para o próximo, medido.
+            # Por ÚLTIMO no Estoque: 13 saídas mudam o saldo que os de cima conferem.
+            pg.get_by_text("Saída", exact=True).click()
+            pg.wait_for_timeout(2500)
+            pg.get_by_role("button", name=_re.compile(r"Venda$")).first.click()
+            pg.wait_for_timeout(2000)
+            _emb = lambda: int(_re.search(r"Embaralhador automático:(-?\d+)", _sal()).group(1))
+            _e0 = _emb()
+            # SEM AVISO NA TELA ao começar (a troca de destino o apagou): o
+            # 1º bipe faz o aviso aparecer em cima da barra — é nessa troca
+            # de lugar que o 2º se perdia.
+            pg.locator(".st-key-est_bipe input").click()
+            for _k in range(12):
+                pg.keyboard.type("5901234123457", delay=4)
+                pg.keyboard.press("Enter")
+                pg.wait_for_timeout(250)
+            pg.wait_for_timeout(6000)
+            _e12 = _emb()
+            _t_b = time.time()
+            pg.keyboard.type("5901234123457", delay=4)
+            pg.keyboard.press("Enter")
+            _ate(pg, f"/Embaralhador automático:{_e12 - 1}[^0-9]/.test(document.body.innerText)", 15000)
+            _ms_b = round((time.time() - _t_b) * 1000)
+            pg.wait_for_timeout(1500)
+            _e1 = _emb()
+            ok = _e0 - _e12 == 12 and _e12 - _e1 == 1 and _ms_b < 1500 and len(navegou) == 1
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"estoque: 12 bipes a 4/s viram 12 saídas, nenhum perdido "
+                  f"({_e0 - _e12} de 12; Enter→saldo novo na tela {_ms_b} ms; recargas={len(navegou) - 1})")
             # ── ENVIOS DO DIA (dono, 25/12): a sub-aba e o botão de imprimir ─
             # A ordem de separação se imprime DENTRO da folha (window.print):
             # mede-se que o clique imprime e que nada recarrega o Studio.

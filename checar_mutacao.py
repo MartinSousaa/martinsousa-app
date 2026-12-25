@@ -6713,6 +6713,53 @@ MUTACOES = [
         None,
         ["python3", "checar_tela.py"],
     ),
+    # ── O bipe da Saída não espera a planilha (Triagem, 25/12) ──
+    (
+        'o bipe da Saída volta a gravar SÍNCRONO: a barra espera as três idas à rede antes do próximo bipe',
+        "estoque_tela.py",
+        [("    if not linhas:\n        return None\n    E.enfileirar_movimentos(linhas)",
+          "    if not linhas:\n        return None\n    E.gravar_movimentos(linhas)")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'o reenvio da fila deixa de conferir pelo id: a rede que cai DEPOIS de o Google gravar dobra a saída',
+        "estoque.py",
+        [("    if conferir:\n        ja = {str(x).strip() for x in a.col_values(",
+          "    if False:\n        ja = {str(x).strip() for x in a.col_values(")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a fila deixa de reenviar: o bipe que falhou some (9 saídas para 10 bipes)',
+        "estoque.py",
+        [("            try:\n                esvaziar_fila()\n            except Exception as e:\n                with _TRAVA_FILA:\n",
+          "            try:\n                esvaziar_fila()\n            except Exception as e:\n                with _TRAVA_FILA:\n                    _FILA.clear()\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        # As três defesas se cobrem quando a passada é curta (o duplo do
+        # navegador grava síncrono, sem rede): uma sozinha fora continua 12 de
+        # 12, medido. As três fora = o código de antes, e ele perdia 7 de 12.
+        'bipe rápido na Saída: a barra volta a mudar de lugar, o bipe com o cursor na barra fica com o navegador e o próximo não espera a passada — bipes somem',
+        "estoque_tela.py",
+        [('    with st.container(key="est_sai_avisos"):\n', '    if True:\n'),
+         ("      if (marca() === esperando.n && performance.now() - esperando.t < 20000) return;",
+          "      if (false) return;"),
+         ("      if (bipe) {\n        e.preventDefault(); e.stopPropagation();",
+          "      if (bipe && document.activeElement !== barra) {\n        e.preventDefault(); e.stopPropagation();")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'carregar deixa de somar a fila: o bipe pendente some do saldo e do cartão até gravar',
+        "estoque.py",
+        [("            com_pendentes(com_anexadas(ABA_MOV, COL_MOV, m, lido_em)),",
+          "            com_anexadas(ABA_MOV, COL_MOV, m, lido_em),")],
+        None,
+        ["python3", "estoque.py"],
+    ),
 ]
 
 
