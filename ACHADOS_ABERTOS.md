@@ -33,9 +33,13 @@ motivo — mas é uma resposta honesta, e escrita ela para de ser esquecimento.
 
 ## ABERTOS
 
-### Estoque: bipe durante a passada se PERDE quando a passada passa de ~1 s (jornadas, 25/12)
-ONDE: estoque_tela.py (a barra `est_bipe` e o `_ESCUTA`) · medido por `checar_jornadas.py rajada` com `?lat=0.25`
-POR QUE AINDA NÃO: medido só com lentidão simulada — com a passada de 0,3 s daqui, 10 de 10 gravam; com ~1,3 s, 3 de 10, os outros 7 somem sem aviso. A velocidade da passada em PRODUÇÃO ninguém mediu ainda: o `medidor_tela` (aba `medidor_tela`, 25/12) passa a registrar toda passada acima de 1 s. Sai daqui quando a medida de produção disser se o Estoque passa de 1 s — e, se passar, com a correção (fila de bipes no navegador) e a `rajada` com lentidão entrando no @.
+### Estoque: bipe durante a gravação se PERDE, e bipe + clique em outro modo não vira baixa (jornadas e Testador, 25/12)
+ONDE: estoque_tela.py (a barra `est_bipe` e o `_ESCUTA`) · `checar_jornadas.py rajada` e `clique_no_meio`, com a latência padrão (0,9 s por gravação)
+POR QUE AINDA NÃO: a correção é do Operacional (trabalho/bipe-saida-rapido). Medido na main: 6 bipes a cada 0,6 s viram 3 baixas (saldo −3); bipe e clique em 100 ms viram 0 baixa, sem aviso. As duas jornadas estão em `VERMELHAS_CONHECIDAS`. A latência real de produção o `medidor_tela` passa a medir.
+
+### Seletores de navegação que desmarcam no clique (d do Testador, 25/12)
+ONDE: checar_jornadas.py `SEGMENTADOS_PENDENTES` — 9 seletores em analise_metas, estoque_tela, placar, produtos_analise, promocoes_ml e relogio_ponto
+POR QUE AINDA NÃO: cada tela tem dono de área; a regra trava seletor NOVO sem `on_change` e a lista só desce. Correção de cada um: o `_repor_selecao` do app.py:2024.
 
 ### Estoque: clicar no modo já aceso apaga a seleção e a tela cai na Entrada (jornadas, 25/12)
 ONDE: estoque_tela.py:4860-4861 (`segmented_control` sem repor a seleção, `or MODOS[0]`) · `checar_jornadas.py modo_ativo`

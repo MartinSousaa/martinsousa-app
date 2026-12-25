@@ -6755,6 +6755,13 @@ MUTACOES = [
         "    if segundos is not None and segundos >= 0:\n",
         ["python3", "medidor_tela.py"],
     ),
+    (
+        "um seletor de navegação volta a desmarcar no clique (d do Testador, 25/12)",
+        "app.py",
+        "        on_change=_repor_selecao,\n",
+        "",
+        ["python3", "checar_jornadas.py", "seletor"],
+    ),
 ]
 
 

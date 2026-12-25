@@ -48,6 +48,8 @@ N_PRODUTOS = 689
 N_MOVIMENTOS = 5000
 N_BIPES = 10
 N_ANUNCIOS = 12327
+LAT_GRAVA = 0.9     # s por gravação na planilha (Testador, 25/12)
+LAT_LEITURA = 0.9   # s por leitura fresca (carregar_agora); a em cache não espera
 N_ENVIOS = 400     # pedidos a enviar de UM canal num dia cheio (x2: ML e Shopee)
 NOME_REAL = "Porta 2 Relógio + Jóias"
 
@@ -57,6 +59,13 @@ sys.path.insert(0, {raiz!r})
 import streamlit as st
 import os as _os, time as _t
 _TELA = str(st.query_params.get("tela", "estoque"))
+def _num(chave, env, padrao):
+    try:
+        return float(st.query_params.get(chave, _os.environ.get(env, padrao)) or 0)
+    except ValueError:
+        return float(padrao)
+_LAT_G = _num("latg", "JN_LAT_GRAVA", {lat_g!r})
+_LAT_L = _num("latl", "JN_LAT_LEITURA", {lat_l!r})
 if _TELA == "estoque":
     import estoque as _E, estoque_tela as _ET, auth as _au
 
@@ -81,21 +90,28 @@ if _TELA == "estoque":
     _p0, _m0, _eans = _base()
     _db = st.session_state.setdefault("jn_db", {{"p": [dict(x) for x in _p0], "m": list(_m0), "c": [],
                                                 "ct": [], "cg": [], "grav": 0}})
+    # A LENTIDÃO DA PRODUÇÃO É PADRÃO (Triagem, 25/12: «simular a latência no
+    # duplo da planilha deve ser padrão das jornadas»), no modelo de produção:
+    #   · `carregar()` em cache (2 min, `estoque.py:1592`) não espera nada;
+    #   · `carregar_agora()` joga o cache fora e lê de verdade: LAT_LEITURA;
+    #   · cada gravação vai à rede: LAT_GRAVA (0,9 s, a medida do Testador).
+    # `?latg=` e `?latl=` trocam por sessão; o total esperado fica em JN_REDE,
+    # para o tempo da tela poder ser medido FORA da rede.
+    def _rede(seg):
+        if seg:
+            _db["rede"] = _db.get("rede", 0.0) + seg
+            _t.sleep(seg)
     def _grav(nome=""):
+        _rede(_LAT_G)
         _db["grav"] += 1
         _db.setdefault("gn", []).append(nome)
-    # A LENTIDÃO DA PRODUÇÃO, por sessão (`?lat=0.25`): a passada aqui leva 0,3 s,
-    # e lá ninguém mediu ainda — o medidor (`medidor_tela`) vai dizer. Cada
-    # jornada lenta diz qual latência usou.
-    try:
-        _LAT = float(st.query_params.get("lat", _os.environ.get("JN_LATENCIA", "0")) or 0)
-    except ValueError:
-        _LAT = 0.0
     def _carregar():
         _db["leit"] = _db.get("leit", 0) + 1
-        if _LAT:
-            _t.sleep(_LAT)   # a leitura da planilha em produção (cache vencido, rede)
         return (_db["p"], _db["m"], _db["c"])
+    def _carregar_agora():
+        _rede(_LAT_L)
+        return _carregar()
+    _E.carregar_agora = _carregar_agora
     _E.carregar = _carregar
     _E.gravar_produtos = lambda l: _db["p"].extend(l) or _grav("gravar_produtos")
     _E.gravar_movimentos = lambda l: _db["m"].extend(l) or _grav("gravar_movimentos")
@@ -121,17 +137,24 @@ if _TELA == "estoque":
 
 if _TELA == "extratos":
     import checar_jornadas as _CJ, sheets as _sh, auth as _au
-    @st.cache_resource
     def _pl():
-        return _CJ.Planilha()
+        # UMA PLANILHA POR SESSÃO: a jornada repetida não pode achar os nomes
+        # que a primeira já classificou.
+        if "jn_pl" not in st.session_state:
+            # O cache das leituras (favorecidos, lançamentos) é do PROCESSO:
+            # sem limpar, a sessão nova herdaria o que a outra classificou.
+            st.cache_data.clear()
+            st.session_state["jn_pl"] = _CJ.Planilha()
+        return st.session_state["jn_pl"]
     _sh.planilha = lambda *a, **k: _pl()
     _sh.cliente = lambda *a, **k: None
     _au.eh_dono = lambda u: True
     _au.eh_gestor = lambda u: True
     import extratos_tela as _ext
-    st.session_state["jn_db"] = {{"grav": _CJ._ESCRITAS["n"], "leit": 0}}
+    _CJ._ESCRITAS["lat"] = _LAT_G
+    st.session_state["jn_db"] = {{"grav": _CJ._ESCRITAS["n"], "leit": 0, "rede": _CJ._ESCRITAS.get("rede", 0.0)}}
     _ext.pagina("leo")
-    st.session_state["jn_db"] = {{"grav": _CJ._ESCRITAS["n"], "leit": 0}}
+    st.session_state["jn_db"] = {{"grav": _CJ._ESCRITAS["n"], "leit": 0, "rede": _CJ._ESCRITAS.get("rede", 0.0)}}
     # Onde o pior nome real foi parar: a fila é um canvas, o texto dela não
     # está na página — então quem diz é a planilha.
     _nm = {nome!r}.upper()
@@ -174,6 +197,16 @@ if _TELA == "envios":
     _EV.disparar = lambda *a, **k: False
     _EVT.pagina("Léo")
 
+if _TELA == "seletor":
+    # A PREMISSA DO (d), no Streamlit desta máquina: o seletor puro desmarca
+    # quando se clica no já marcado; o do padrão `app.py:2024` não.
+    st.segmented_control("Puro", ["A", "B"], key="jn_puro")
+    def _repor():
+        if not st.session_state.get("jn_rep"):
+            st.session_state["jn_rep"] = st.session_state.get("jn_rep_ult") or "A"
+    st.segmented_control("Com repor", ["A", "B"], key="jn_rep", on_change=_repor)
+    st.session_state["jn_rep_ult"] = st.session_state.get("jn_rep")
+
 if _TELA == "anuncios":
     # O ÍNDICE DO TAMANHO DA PRODUÇÃO (12.327 linhas na leitura de 25/12),
     # em memória como `indice_anuncios.linhas()` o guarda. Nada vai ao ML,
@@ -206,6 +239,12 @@ st.session_state["jn_passadas"] = st.session_state.get("jn_passadas", 0) + 1
 _dbm = st.session_state.get("jn_db") or {{}}
 st.markdown(f"JN_PASSADA={{st.session_state['jn_passadas']}} JN_GRAV={{_dbm.get('grav', 0)}} JN_LEIT={{_dbm.get('leit', 0)}}")
 st.markdown("JN_GN=" + ",".join((_dbm.get("gn") or [])[-6:]) + ";")
+st.markdown(f"JN_REDE={{_dbm.get('rede', 0.0):.2f}};")
+if _TELA == "estoque":
+    _ix_s = int(st.query_params.get("saldo", "100") or 100)
+    _pid_s = str(_p0[_ix_s]["id"])
+    _sal = sum(v for k, v in _E.saldos(_db["m"]).items() if k[0] == _pid_s and k[1] == _E.FISICO)
+    st.markdown(f"JN_SALDO={{_sal}};")
 '''
 
 # O que o navegador lê. Uma linha cada, para o relatório citar.
@@ -232,7 +271,11 @@ class Aba:
     def row_count(self): return max(len(self.linhas), 1000)
     @property
     def col_count(self): return max([len(r) for r in self.linhas] + [26])
-    def _w(self): _ESCRITAS["n"] += 1
+    def _w(self):
+        _ESCRITAS["n"] += 1
+        if _ESCRITAS.get("lat"):
+            _ESCRITAS["rede"] = _ESCRITAS.get("rede", 0.0) + _ESCRITAS["lat"]
+            time.sleep(_ESCRITAS["lat"])
     def get_all_values(self, *a, **k): return [list(map(str, r)) for r in self.linhas]
     def get_values(self, *a, **k): return self.get_all_values()
     def get_all_records(self, *a, **k):
@@ -349,6 +392,12 @@ class Jornada:
     def estado(self):
         return self.pg.evaluate(JS_PASSADA)
 
+    def rede(self):
+        """Segundos de rede SIMULADA até agora (JN_REDE): o tempo da tela se
+        mede sem ela — a latência é padrão, e o limite é do que o Studio faz."""
+        return self.pg.evaluate("(() => { const m = document.body.innerText.match(/JN_REDE=([\\d.]+);/);"
+                                " return m ? +m[1] : 0; })()")
+
     def esperar(self, antes, ms=8000, foco_barra=False):
         """Segundos até a passada nova acabar (e, se pedido, o foco voltar à
         barra). None quando não acontece dentro de `ms`."""
@@ -371,14 +420,15 @@ class Jornada:
 
     def bipe(self, codigo, rotulo, foco_barra=True, grav_esperada=1):
         """O leitor: 8 ms por tecla e o Enter, SEM clicar em nada antes."""
-        antes = self.estado()
+        antes, r0 = self.estado(), self.rede()
         t0 = time.perf_counter()
         self.pg.keyboard.type(codigo, delay=8)
         self.pg.keyboard.press("Enter")
-        dt = self.esperar(antes, foco_barra=foco_barra)
+        dt = self.esperar(antes, ms=8000 + int(8 * LAT_GRAVA * 1000), foco_barra=foco_barra)
         total = (time.perf_counter() - t0) if dt is not None else None
-        depois = self.estado()
-        passo = {"passo": rotulo, "s": None if total is None else round(total, 3),
+        depois, rede = self.estado(), self.rede() - r0
+        passo = {"passo": rotulo, "s": None if total is None else round(max(total - rede, 0), 3),
+                 "s_com_rede": None if total is None else round(total, 3), "rede": round(rede, 2),
                  "foco": self.pg.evaluate(JS_FOCO), "modo": self.pg.evaluate(JS_MODO),
                  "gravacoes": depois[1] - antes[1],
                  "leituras": depois[2] - antes[2], "passadas": depois[0] - antes[0]}
@@ -401,13 +451,17 @@ class Jornada:
         return None
 
     def clique(self, alvo, rotulo, modo_esperado=None, ms=8000, sinal=None):
-        antes = self.estado()
+        antes, r0 = self.estado(), self.rede()
         s0 = self.pg.evaluate(sinal) if sinal else None
         t0 = time.perf_counter()
         alvo.click()
+        ms = ms + int(8 * LAT_GRAVA * 1000)
         dt = self.esperar_sinal(sinal, s0, ms=ms) if sinal else self.esperar(antes, ms=ms)
+        total = time.perf_counter() - t0
+        rede = self.rede() - r0
         self.pg.wait_for_timeout(400)   # o que muda DEPOIS da passada (o «voltou sozinho»)
-        passo = {"passo": rotulo, "s": None if dt is None else round(time.perf_counter() - t0, 3),
+        passo = {"passo": rotulo, "s": None if dt is None else round(max(total - rede, 0), 3),
+                 "s_com_rede": None if dt is None else round(total, 3), "rede": round(rede, 2),
                  "foco": self.pg.evaluate(JS_FOCO), "modo": self.pg.evaluate(JS_MODO)}
         self.passos.append(passo)
         if modo_esperado and _sem_espaco(passo["modo"]) != _sem_espaco(modo_esperado):
@@ -464,31 +518,42 @@ def jornada_saida(pg, navegou, eans):
     return j.fechar()
 
 
-def jornada_rajada(pg, navegou, eans, intervalo_ms=700):
-    """A RAJADA: o leitor não espera a tela. Dez bipes a cada 0,7 s (o ritmo
-    de quem pega a peça, bipa e põe na caixa), sem olhar. Cada um tem de
-    virar UMA gravação, e o cursor tem de estar na barra no fim."""
-    j = Jornada(pg, "Saída: rajada de 10 bipes sem esperar a tela", navegou)
+def jornada_rajada(pg, navegou, eans, n=6, intervalo_ms=600):
+    """(b) do Testador, 25/12: o leitor não espera a tela. SEIS bipes do
+    MESMO produto a cada 0,6 s, com a gravação levando 0,9 s (a latência
+    padrão). Têm de virar 6 gravações e o saldo cair 6 — bipe perdido some
+    da baixa sem aviso, e é a provável explicação do «cursor não volta»."""
+    j = Jornada(pg, f"Saída: rajada de {n} bipes do mesmo produto a cada {intervalo_ms / 1000:.1f} s", navegou)
     _ir_modo(j, "⬆ Saída")
     pg.wait_for_timeout(800)
-    antes = j.estado()
+    antes, s0 = j.estado(), _saldo(pg)
     t0 = time.perf_counter()
-    for i in range(N_BIPES):
-        pg.keyboard.type(eans[100 + i], delay=8)
+    for i in range(n):
+        pg.keyboard.type(eans[100], delay=8)
         pg.keyboard.press("Enter")
         pg.wait_for_timeout(intervalo_ms)
-    dt = j.esperar((j.estado()[0] - 1, 0), ms=8000, foco_barra=True)
+    fim = time.perf_counter() + 8 + n * 2 * LAT_GRAVA
+    while time.perf_counter() < fim and (pg.evaluate(JS_RODANDO) or j.estado()[1] - antes[1] < n):
+        pg.wait_for_timeout(100)
     pg.wait_for_timeout(1500)
-    depois = j.estado()
+    depois, s1 = j.estado(), _saldo(pg)
     gr = depois[1] - antes[1]
-    j.passos.append({"passo": "rajada", "s": round(time.perf_counter() - t0, 2), "gravacoes": gr,
-                     "foco": pg.evaluate(JS_FOCO), "modo": pg.evaluate(JS_MODO),
+    j.passos.append({"passo": "rajada", "s_com_rede": round(time.perf_counter() - t0, 2), "gravacoes": gr,
+                     "saldo": [s0, s1], "foco": pg.evaluate(JS_FOCO), "modo": pg.evaluate(JS_MODO),
                      "barra": pg.locator(".st-key-est_bipe input").input_value()})
-    if gr != N_BIPES:
-        j.falhas.append(f"{N_BIPES} bipes viraram {gr} gravação(ões) — bipe perdido ou dobrado")
-    if dt is None:
-        j.falhas.append(f"depois da rajada o cursor não voltou à barra (ficou em «{pg.evaluate(JS_FOCO)}»)")
+    if gr != n:
+        j.falhas.append(f"{n} bipes viraram {gr} gravação(ões) — bipe perdido ou dobrado")
+    if s0 is not None and s1 is not None and s1 - s0 != -n:
+        j.falhas.append(f"o saldo foi de {s0} a {s1} ({s1 - s0:+d}); {n} bipes de saída pedem {-n:+d}")
+    if not pg.evaluate(JS_FOCO_BARRA):
+        j.falhas.append(f"depois da rajada o cursor ficou em «{pg.evaluate(JS_FOCO)}», não na barra")
     return j.fechar()
+
+
+def _saldo(pg):
+    v = pg.evaluate("(() => { const m = document.body.innerText.match(/JN_SALDO=(-?\\d+);/);"
+                    " return m ? +m[1] : null; })()")
+    return v
 
 
 def jornada_trocas(pg, navegou, eans, modos):
@@ -554,18 +619,26 @@ def jornada_clique_no_meio(pg, navegou, eans, modos):
         if m == "⬆ Saída":
             continue
         _ir_modo(j, "⬆ Saída")
+        g0 = j.estado()[1]
+        avisos0 = pg.locator('[data-testid="stAlert"]').count()
         pg.keyboard.type(eans[25], delay=8)
         pg.keyboard.press("Enter")
-        pg.wait_for_timeout(150)
+        pg.wait_for_timeout(100)
         nome = m.split(" ", 1)[-1]
         pg.locator(".st-key-est_modo button").filter(has_text=nome).first.click()
         antes = j.estado()
-        j.esperar((antes[0], 0), ms=10000)
+        j.esperar((antes[0], 0), ms=10000 + int(4 * LAT_GRAVA * 1000))
         pg.wait_for_timeout(2500)
         fica = pg.evaluate(JS_MODO)
-        j.passos.append({"passo": f"bipe + {m}", "modo": fica, "foco": pg.evaluate(JS_FOCO)})
+        gr = j.estado()[1] - g0
+        aviso = pg.locator('[data-testid="stAlert"]').count() > avisos0
+        j.passos.append({"passo": f"bipe + {m}", "modo": fica, "foco": pg.evaluate(JS_FOCO),
+                         "gravacoes": gr, "aviso": aviso})
         if _sem_espaco(fica) != _sem_espaco(m):
             j.falhas.append(f"{m}: clicado durante a passada do bipe, o modo ficou «{fica}»")
+        # (c) do Testador: o bipe vira UMA baixa, ou a tela AVISA que não virou.
+        if gr != 1 and not aviso:
+            j.falhas.append(f"{m}: o bipe antes do clique virou {gr} gravação(ões) e nada avisou")
     return j.fechar()
 
 
@@ -628,7 +701,9 @@ def jornada_ean(pg, navegou, eans):
     j = Jornada(pg, "Incluir EAN (bipe no campo)", navegou)
     _ir_modo(j, "📱 Inventário")
     pg.wait_for_timeout(800)
-    j.bipe(eans[80], "bipe do produto", grav_esperada=0)
+    # (a) do Testador: conta o produto A DUAS vezes antes de abrir o editor.
+    j.bipe(eans[80], "bipe do produto (1)", grav_esperada=0)
+    j.bipe(eans[80], "bipe do produto (2)", grav_esperada=0)
     j.clique(pg.get_by_text("✎ Editar este produto"), "abrir o editor")
     pg.get_by_text(re.compile("Códigos de barras — trocar ou incluir")).first.click()
     pg.wait_for_timeout(600)
@@ -655,7 +730,8 @@ def jornada_ean(pg, navegou, eans):
     if not aberto:
         j.falhas.append("o quadro dos códigos de barras fechou")
     if depois[1] != antes[1]:
-        j.falhas.append(f"o bipe no campo do EAN gravou {depois[1] - antes[1]} vez(es) (contou como inventário)")
+        j.falhas.append(f"o bipe no campo do EAN gravou {depois[1] - antes[1]} vez(es) "
+                        f"({', '.join(j.ultimas_gravacoes(depois[1] - antes[1]))}) — contou como inventário")
     return j.fechar()
 
 
@@ -711,14 +787,16 @@ def jornada_extratos(pg, navegou, pasta):
     arq = os.path.join(pasta, "itau_dez.xlsx")
     with open(arq, "wb") as fh:
         fh.write(extrato_itau())
-    antes = j.estado()
+    antes, r0 = j.estado(), j.rede()
     t0 = time.perf_counter()
     pg.locator(".st-key-ext_up input[type=file]").set_input_files(arq)
     dt = j.esperar(antes, ms=30000)
     depois = j.estado()
-    s_up = None if dt is None else round(time.perf_counter() - t0, 3)
+    rede = j.rede() - r0
+    s_up = None if dt is None else round(max(time.perf_counter() - t0 - rede, 0), 3)
     fila = pg.evaluate(JS_FILA_EXT)
-    j.passos.append({"passo": "arrastar o extrato", "s": s_up, "gravacoes": depois[1] - antes[1],
+    j.passos.append({"passo": "arrastar o extrato", "s": s_up, "rede": round(rede, 2),
+                     "gravacoes": depois[1] - antes[1],
                      "fila": fila})
     if s_up is None or s_up > LIMITE_CLIQUE_S:
         j.falhas.append(f"arrastar o extrato: {s_up} s (limite {LIMITE_CLIQUE_S} s)")
@@ -792,10 +870,35 @@ def jornada_envios(pg, navegou):
     return j.fechar()
 
 
+def _aceso(pg, chave):
+    return pg.evaluate("(k) => { const b = document.querySelector('.st-key-' + k + "
+                       "' [data-testid=\"stBaseButton-segmented_controlActive\"]'); "
+                       "return b ? b.innerText.trim() : ''; }", chave)
+
+
+def jornada_seletor(pg, navegou):
+    """(d): clicar DUAS vezes no mesmo botão do seletor. O puro desmarca (a
+    premissa da regra — se um dia não desmarcar, a lista pode sair); o com
+    `on_change` continua marcado (o padrão que a regra manda usar)."""
+    j = Jornada(pg, "Seletor: clicar no já marcado", navegou)
+    for k in ("jn_puro", "jn_rep"):
+        for _ in range(2):
+            j.clique(pg.locator(f".st-key-{k} button").filter(has_text="B").first, f"clique B em {k}")
+            pg.wait_for_timeout(300)
+    puro, rep = _aceso(pg, "jn_puro"), _aceso(pg, "jn_rep")
+    j.passos.append({"passo": "fim", "puro": puro, "com_repor": rep})
+    if rep != "B":
+        j.falhas.append(f"o seletor com on_change (padrão do app.py:2024) ficou «{rep}», não «B»")
+    if puro == "B":
+        j.falhas.append("o seletor puro NÃO desmarcou: a premissa da regra (d) mudou — "
+                        "SEGMENTADOS_PENDENTES pode ser revista")
+    return j.fechar()
+
+
 JORNADAS_ESTOQUE = ("saida", "rajada", "trocas", "desconhecido", "clique_no_meio", "entrada", "inventario",
                     "ean", "modo_ativo")
-JORNADAS = JORNADAS_ESTOQUE + ("anuncios", "extratos", "envios")
-TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "envios"}
+JORNADAS = JORNADAS_ESTOQUE + ("anuncios", "extratos", "envios", "seletor")
+TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "envios", "seletor": "seletor"}
 
 
 # AS VERMELHAS CONHECIDAS: o defeito existe na main e a correção está numa
@@ -805,9 +908,84 @@ TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "en
 VERMELHAS_CONHECIDAS = {
     "ean": "defeito (3) do dono, 25/12: o bipe no «Incluir outro código de barras» "
            "vai para a barra e fecha o quadro — correção na trabalho/bipe-saida-rapido",
+    "rajada": "(b) do Testador, 25/12: com a gravação a 0,9 s, 6 bipes a cada 0,6 s viram 3 "
+              "baixas — os outros somem sem aviso; correção na trabalho/bipe-saida-rapido",
+    "clique_no_meio": "(c) do Testador, 25/12: bipe e clique em outro modo em 100 ms — o bipe "
+                      "não vira baixa e nada avisa; correção na trabalho/bipe-saida-rapido",
     "modo_ativo": "achado das jornadas, 25/12: clicar no modo já aceso apaga a seleção "
                   "(o app.py repõe nas abas dele, a tela do Estoque não) — levado à Triagem",
 }
+
+
+# (d) do Testador, 25/12: «todo segmented_control de navegação: clicar no modo
+# já marcado → continua marcado, mesma tela». O Streamlit DESMARCA (a jornada
+# `seletor` prova no navegador), e quem repõe é um `on_change` — o padrão do
+# `app.py:2024` (`_repor_selecao`). Todo seletor sem `on_change` está numa das
+# duas listas, com motivo; um seletor NOVO fora delas reprova.
+SEGMENTADOS_PENDENTES = {   # navegação que ainda desmarca — a base só desce
+    "analise_metas.py:'am_aba_sel'": "seções da Análise de Metas",
+    "estoque_tela.py:'est_modo'": "os modos do Estoque — jornada `modo_ativo`; com o Operacional",
+    "estoque_tela.py:'est_sai_vista'": "a vista da Saída; com o Operacional",
+    "estoque_tela.py:'est_hist_dest'": "o histórico da Saída por destino; com o Operacional",
+    "placar.py:'pl_cartoes_vista'": "a vista dos cartões do Painel de Metas",
+    "produtos_analise.py:'pa_periodo'": "o período de Produtos",
+    "produtos_analise.py:'pa_plat'": "a plataforma de Produtos",
+    "promocoes_ml.py:'pml_aba'": "as abas de Promoções",
+    "relogio_ponto.py:'ponto_aba'": "as seções do Ponto",
+}
+SEGMENTADOS_ESCOLHA = {     # campo de escolha, não navegação: fora do (d)
+    "estoque_tela.py:'est_origem_entra'": "dono, 15/12: nasce SEM nada marcado de propósito",
+    "estoque_tela.py:'est_var_origem'": "Varejo/Atacado das variações novas: escolha de quem preenche",
+    "estoque_tela.py:'est_onde_entra'": "Físico ou Full: escolha de quem preenche",
+    "estoque_tela.py:'est_dest'": "destino da Saída: escolha de quem preenche",
+    "estoque_tela.py:'est_sai_modo'": "buscar por código ou nome: escolha de quem preenche",
+    "estoque_tela.py:'est_full_dest'": "qual Full: escolha de quem preenche",
+    "estoque_tela.py:'est_motivo'": "motivo da baixa: escolha de quem preenche",
+    "estoque_tela.py:prefixo + 'cs_lado'": "lado do SKU: escolha de quem preenche",
+    "estoque_tela.py:_ch_tr('como', t['id'])": "como trocar: escolha de quem preenche",
+    "relogio_ponto.py:'pt_p_modo'": "tipo de parada: escolha de quem preenche",
+}
+
+
+def segmentados(raiz=RAIZ):
+    """[(id, linha, tem_on_change)] de todo `segmented_control` do Studio. Por
+    AST: comentário e docstring ficam de fora."""
+    import ast
+    import warnings
+    warnings.simplefilter("ignore", SyntaxWarning)
+    fora = []
+    for nome in sorted(os.listdir(raiz)):
+        if not nome.endswith(".py") or nome.startswith("checar_"):
+            continue
+        try:
+            with open(os.path.join(raiz, nome), encoding="utf-8") as fh:
+                arv = ast.parse(fh.read())
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        for n in ast.walk(arv):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "segmented_control"):
+                kw = {k.arg: k.value for k in n.keywords}
+                if "selection_mode" in kw and ast.unparse(kw["selection_mode"]) != "'single'":
+                    continue
+                chave = ast.unparse(kw["key"]) if "key" in kw else "(sem key)"
+                fora.append((f"{nome}:{chave}", n.lineno, "on_change" in kw))
+    return fora
+
+
+def conferir_segmentados(lista=None):
+    """(falhas, avisos) da regra (d). Pura sobre a lista."""
+    falhas, avisos = [], []
+    for ident, linha, repoe in (segmentados() if lista is None else lista):
+        if repoe:
+            if ident in SEGMENTADOS_PENDENTES:
+                avisos.append(f"{ident} já repõe a seleção — tire de SEGMENTADOS_PENDENTES")
+            continue
+        if ident not in SEGMENTADOS_PENDENTES and ident not in SEGMENTADOS_ESCOLHA:
+            falhas.append(f"{ident.split(':')[0]}:{linha} — seletor sem repor a seleção: clicar no já "
+                          "marcado desmarca. Use on_change como app.py:2024 (`_repor_selecao`), ou "
+                          "ponha em SEGMENTADOS_ESCOLHA com o motivo")
+    return falhas, avisos
 
 
 def so_tempo(falhas):
@@ -843,6 +1021,8 @@ def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
             return jornada_inventario(pg, navegou, eans)
         if nome == "extratos":
             return jornada_extratos(pg, navegou, pasta)
+        if nome == "seletor":
+            return jornada_seletor(pg, navegou)
         if nome == "envios":
             return jornada_envios(pg, navegou)
         if nome == "anuncios":
@@ -860,18 +1040,23 @@ def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
 
 
 def main(so=None):
+    _fs, _as = conferir_segmentados()
+    print(("ok    " if not _fs else "FALHA ") + f"seletores: {len(segmentados())} segmented_control, "
+          f"{len(SEGMENTADOS_PENDENTES)} de navegação ainda desmarcam (a base só desce)")
+    for f in _fs + _as:
+        print(f"        {f}")
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         print("PULADO: sem Playwright nesta máquina — as jornadas NÃO foram medidas.")
-        return 0
+        return 1 if _fs else 0
     if not os.path.exists(CHROMIUM):
         print(f"PULADO: sem Chromium em {CHROMIUM} — as jornadas NÃO foram medidas.")
-        return 0
+        return 1 if _fs else 0
     pasta = os.environ.get("JN_PASTA") or tempfile.mkdtemp(prefix="checar_jn_")
     caminho = os.path.join(pasta, "app.py")
     with open(caminho, "w", encoding="utf-8") as fh:
-        fh.write(APP.format(raiz=RAIZ, n_prod=N_PRODUTOS, n_mov=N_MOVIMENTOS, nome=NOME_REAL, n_anu=N_ANUNCIOS, n_env=N_ENVIOS))
+        fh.write(APP.format(raiz=RAIZ, n_prod=N_PRODUTOS, n_mov=N_MOVIMENTOS, nome=NOME_REAL, n_anu=N_ANUNCIOS, n_env=N_ENVIOS, lat_g=LAT_GRAVA, lat_l=LAT_LEITURA))
     porta = _porta_livre()
     proc = subprocess.Popen(
         [sys.executable, "-m", "streamlit", "run", caminho, "--server.port", str(porta),
@@ -931,7 +1116,7 @@ def main(so=None):
     if "--json" in sys.argv:
         print("JSON=" + json.dumps(resultados, ensure_ascii=False))
     print(f"\n{len(resultados)} jornada(s) · {falhas} com falha")
-    return 1 if falhas else 0
+    return 1 if falhas or _fs else 0
 
 
 if __name__ == "__main__":
