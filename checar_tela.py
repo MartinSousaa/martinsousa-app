@@ -5064,7 +5064,7 @@ def _completar_nomes_na_tela(conta):
                for i in _lan_c.com_identidade([{"data": "2026-12-18", "descricao": "BOLETO PAGO",
                                                 "valor": -1408.44}], "itau-0099659-5")]
         _lan_c.carregar = lambda: _gr
-        _lan_c.finalidades_que_mudam = lambda g, p: [(dict(g[0], favorecido="TM LOGISTICA"), "FLEX", "SERVIÇO")]
+        _lan_c.finalidades_que_mudam = lambda g, p, grupo=(): [(dict(g[0], favorecido="TM LOGISTICA"), "FLEX", "SERVIÇO")]
         _et_c._completar_nomes_da_tela(
             [{"data": "2026-12-18", "descricao": "BOLETO PAGO", "valor": -1408.44,
               "favorecido": "TM LOGISTICA"}], "itau-0099659-5", _lan_c, "leo", "Extrato_LG.xlsx")

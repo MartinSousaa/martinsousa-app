@@ -1194,10 +1194,10 @@ def gravar_apelidos(aprendidos, usuario=""):
 _MSG_COMPLETAR = "ext_compl_msg"
 
 
-def _completar_nomes(por_id, usuario_logado):
+def _completar_nomes(por_id, usuario_logado, grupo=()):
     """O clique do «Completar o nome». Callback: grava antes do redesenho."""
     import lancamentos as _lan_c
-    n, erro = _lan_c.completar_favorecidos(por_id, usuario_logado)
+    n, erro = _lan_c.completar_favorecidos(por_id, usuario_logado, grupo)
     st.session_state[_MSG_COMPLETAR] = (
         ("error", f"Não completei os nomes: {erro}") if erro else
         ("success", f"✍️ Nome completado em {n} lançamento(s) já gravado(s)."))
@@ -1213,17 +1213,21 @@ def _completar_nomes_da_tela(classificados, conta, _lan, usuario_logado, nome_ar
     try:
         _grav = _lan.carregar()
         por_id = _lan.nomes_a_completar(classificados, conta, _grav)
-        muda = _lan.finalidades_que_mudam(_grav, por_id) if por_id else []
+        grupo = _lan.do_grupo_a_marcar(classificados, conta, _grav)
+        muda = _lan.finalidades_que_mudam(_grav, por_id, grupo) if (por_id or grupo) else []
     except Exception as e:
         st.caption(f"Não conferi os nomes das linhas já gravadas: {type(e).__name__}")
         return
-    if not por_id:
+    if not por_id and not grupo:
         return
+    _n_ml = sum(1 for _d, _a, _b in muda if str(_b).upper() == "MERCADO LIVRE")
     st.info(_rot.tela(
         f"✍️ **{len(por_id)} lançamento(s) já gravado(s) estão sem o nome** que este "
-        f"arquivo traz. Completar grava SÓ o nome — finalidade fixada, lápis e "
-        f"justificativa ficam como estão. **{len(muda)} mudam de finalidade** "
-        f"(o cadastro passa a reconhecê-los pelo nome)."))
+        f"arquivo traz"
+        + (f", e {len(grupo)} são entrada de empresa do grupo (viram transferência entre "
+           f"contas)" if grupo else "")
+        + f". Completar grava só isso — finalidade fixada, lápis e justificativa ficam "
+        f"como estão. **{len(muda)} mudam de finalidade**, {_n_ml} para MERCADO LIVRE."))
     if muda:
         import pandas as pd
         with st.expander(f"Ver as {len(muda)} que mudam de finalidade", expanded=False):
@@ -1232,9 +1236,9 @@ def _completar_nomes_da_tela(classificados, conta, _lan, usuario_logado, nome_ar
                 "valor": d.get("valor", 0.0), "hoje": a or "—", "passa a ser": b or "—"}
                 for d, a, b in muda]), use_container_width=True, hide_index=True,
                 column_config={"valor": st.column_config.NumberColumn(format="R$ %.2f")})
-    st.button(f"✍️ Completar o nome em {len(por_id)} lançamento(s)",
+    st.button(f"✍️ Completar {len(set(por_id) | set(grupo))} lançamento(s)",
               key=f"ext_compl_{conta}_{nome_arq}", on_click=_completar_nomes,
-              args=(por_id, usuario_logado))
+              args=(por_id, usuario_logado, sorted(grupo)))
 
 
 def _fixos_cadastrados():

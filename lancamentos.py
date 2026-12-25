@@ -285,6 +285,14 @@ def _letra(n):
 # ML. Ela tambem TRAVA a linha: as partes gravadas antes de 02/10 sairam sem
 # `fixada`, e o cadastro as devolvia todas para a finalidade da linha do cartao.
 OBS_QUEBRA_ML = "Quebra da fatura do ML (tela ADS-Cross)"
+# ENTRADA DE EMPRESA DO GRUPO NO ITAÚ (dono via Triagem, 25/12): o Pix que
+# entra no Itaú LG ou MS com o CNPJ da LG ou da MS é dinheiro do grupo
+# mudando de conta — "PIX RECEBIDO LITTLE" e "PIX RECEBIDO MARTINS", R$ 100 a
+# 150 mil por mês. O cadastro, por NOME, diz MERCADO LIVRE para esses nomes,
+# e está certo no INTER (lá eles vêm do Mercado Pago). A conta decide, e o
+# nome não: a marca trava a linha contra o cadastro, como a quebra do ML.
+OBS_CONTA_DO_GRUPO = "Entrada de empresa do grupo no Itaú (CNPJ)"
+FINALIDADE_CONTA_DO_GRUPO = "TRANSFERENCIA ENTRE CONTAS"
 
 
 def _fixada(l):
@@ -295,7 +303,7 @@ def _fixada(l):
 def _eh_fixada(l):
     if str(l.get("fixada", "")).strip().lower() in ("sim", "true", "1"):
         return True
-    return str(l.get("observacao", "")).strip() == OBS_QUEBRA_ML
+    return str(l.get("observacao", "")).strip() in (OBS_QUEBRA_ML, OBS_CONTA_DO_GRUPO)
 
 
 def aplicar_cadastro(linhas):
@@ -806,25 +814,51 @@ def nomes_a_completar(lancamentos, conta, gravados):
     return fora
 
 
-def finalidades_que_mudam(gravados, por_id):
+def do_grupo_a_marcar(lancamentos, conta, gravados):
+    """{id} das linhas JÁ gravadas que o arquivo mostra como entrada de
+    empresa do grupo (`extrato_itau.entrada_do_grupo`) e que ainda não têm a
+    marca. Linha do lápis (fixada à mão) fica de fora: o dono manda. Pura."""
+    por_id = {str(g.get("id")): g for g in (gravados or []) if g.get("id")}
+    fora = set()
+    for l in com_identidade(lancamentos, conta):
+        g = por_id.get(l["id"])
+        if (g is not None and str(l.get("observacao") or "") == OBS_CONTA_DO_GRUPO
+                and not _eh_fixada(g) and not str(g.get("observacao") or "").strip()):
+            fora.add(l["id"])
+    return fora
+
+
+def _completada(g, por_id, grupo):
+    n = dict(g)
+    i = str(g.get("id"))
+    if i in (por_id or {}) and not str(g.get("favorecido") or "").strip():
+        n["favorecido"] = por_id[i]
+    if i in (grupo or ()):
+        n["finalidade"], n["observacao"] = FINALIDADE_CONTA_DO_GRUPO, OBS_CONTA_DO_GRUPO
+    return n
+
+
+def finalidades_que_mudam(gravados, por_id, grupo=()):
     """[(linha, antes, depois)] das linhas cuja finalidade LIDA muda quando
-    ganham o nome. É o que a tela mostra ANTES do clique. Linha fixada à mão
-    não muda (`aplicar_cadastro` a respeita)."""
-    alvo = [g for g in (gravados or []) if str(g.get("id")) in (por_id or {})]
+    ganham o nome (e a marca do grupo). É o que a tela mostra ANTES do
+    clique. Linha fixada à mão não muda (`aplicar_cadastro` a respeita)."""
+    alvo = [g for g in (gravados or []) if str(g.get("id")) in set(por_id or {}) | set(grupo or ())]
     antes = aplicar_cadastro([dict(g) for g in alvo])
-    depois = aplicar_cadastro([dict(g, favorecido=por_id[str(g["id"])]) for g in alvo])
+    depois = aplicar_cadastro([_completada(g, por_id, grupo) for g in alvo])
     return [(d, a["finalidade"], d["finalidade"]) for a, d in zip(antes, depois)
             if str(a.get("finalidade") or "") != str(d.get("finalidade") or "")]
 
 
-def completar_favorecidos(por_id, usuario=""):
-    """Escreve SÓ o favorecido destas linhas, numa ida só. (quantas, erro).
+def completar_favorecidos(por_id, usuario="", grupo=()):
+    """Escreve o favorecido destas linhas, numa ida só. (quantas, erro).
 
-    Não toca finalidade, fixada, observação nem justificativa — nem linha
-    que já tem nome."""
+    Não toca fixada nem justificativa, nem linha que já tem nome. A única
+    finalidade que escreve é a da regra do grupo (`grupo`: ids que o arquivo
+    mostra como entrada de empresa nossa no Itaú), com a marca que a trava."""
     por_id = {str(k).strip(): str(v or "").strip()[:120] for k, v in (por_id or {}).items()
               if str(k).strip() and str(v or "").strip()}
-    if not por_id:
+    grupo = {str(i).strip() for i in (grupo or ()) if str(i).strip()}
+    if not por_id and not grupo:
         return 0, ""
     try:
         aba = _aba()
@@ -833,8 +867,16 @@ def completar_favorecidos(por_id, usuario=""):
         agora = datetime.now(FUSO).strftime("%Y-%m-%d %H:%M")
         for r in registros:
             i = str(r.get("id", "")).strip()
+            mudou = False
             if i in por_id and not str(r.get("favorecido", "") or "").strip():
                 r["favorecido"] = por_id[i]
+                mudou = True
+            if (i in grupo and not _eh_fixada(r)
+                    and not str(r.get("observacao", "") or "").strip()):
+                r["finalidade"] = FINALIDADE_CONTA_DO_GRUPO
+                r["observacao"] = OBS_CONTA_DO_GRUPO
+                mudou = True
+            if mudou:
                 r["atualizado_em"] = agora
                 r["atualizado_por"] = str(usuario or "")[:60]
                 n += 1
@@ -1503,6 +1545,51 @@ if __name__ == "__main__":
     ok("completar: linha que já tem nome não é sobrescrita, e a 2ª vez não acha nada",
        completar_favorecidos({_g0[0]["id"]: "OUTRO NOME"}, "leo") == (0, "")
        and nomes_a_completar(_novas, "itau-0099659-5", list(_g1.values())) == {})
+
+    ok("grupo: a marca do grupo trava a linha como o lápis e a quebra do ML",
+       _eh_fixada({"observacao": OBS_CONTA_DO_GRUPO}) and _eh_fixada({"fixada": "sim"})
+       and not _eh_fixada({"observacao": "outra coisa"}))
+    # A ENTRADA DO GRUPO NO PASSADO (25/12): gravada antes, sem nome e com a
+    # finalidade que o cadastro deu (MERCADO LIVRE). O arquivo reimportado
+    # traz o CNPJ, e `extrato_itau.ler` põe a marca.
+    import extrato_itau as _ei_g
+    _aba_falsa.linhas = [COLUNAS]
+    carregar.clear()
+    _ent = {"data": "2026-12-18", "descricao": "PIX RECEBIDO LITTLE 18/12", "valor": 3820.33}
+    gravar([dict(_ent, finalidade="MERCADO LIVRE"),
+            {"data": "2026-12-18", "descricao": "PIX RECEBIDO MARTINS18/12", "valor": 4630.53,
+             "finalidade": "MERCADO LIVRE", "fixada": "sim"}], "itau-0099659-5", "leo")
+    carregar.clear()
+    _gg = carregar()
+    _arq = [dict(_ent, favorecido="LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA",
+                 cnpj="40.669.811/0001-02"),
+            {"data": "2026-12-18", "descricao": "PIX RECEBIDO MARTINS18/12", "valor": 4630.53,
+             "favorecido": "MARTINS E SOUSA COMERCIO DE PRODUTOS IMPORTADOS E NACIONAIS LTDA",
+             "cnpj": "42.831.536/0001-07"}]
+    for _l in _arq:
+        if _ei_g.entrada_do_grupo(_l):
+            _l["finalidade"], _l["observacao"] = FINALIDADE_CONTA_DO_GRUPO, OBS_CONTA_DO_GRUPO
+    _grp = do_grupo_a_marcar(_arq, "itau-0099659-5", _gg)
+    _pid = nomes_a_completar(_arq, "itau-0099659-5", _gg)
+    ok("grupo: a entrada do grupo já gravada é achada; a do lápis (fixada) fica com o dono",
+       len(_grp) == 1 and next(g for g in _gg if g["id"] in _grp)["valor"] == 3820.33)
+    _g_cad2 = _fv_c.carregar
+    try:
+        _fv_c.carregar = lambda: {(_fv_c.chave("LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA"),
+                                   "entrada"): {"favorecido": "LITTLE GLASS COMERCIO DE AROMATIZADORES E PRODUTOS LTDA",
+                                                "finalidade": "MERCADO LIVRE", "tipo": "entrada"}}
+        _mud_g = finalidades_que_mudam(_gg, _pid, _grp)
+        completar_favorecidos(_pid, "leo", _grp)
+        carregar.clear()
+        _lid_g = aplicar_cadastro(carregar())
+    finally:
+        _fv_c.carregar = _g_cad2
+    ok("grupo: a prévia mostra MERCADO LIVRE → TRANSFERENCIA, e nenhuma virando MERCADO LIVRE",
+       [(a, b) for _d, a, b in _mud_g] == [("MERCADO LIVRE", "TRANSFERENCIA ENTRE CONTAS")])
+    ok("grupo: depois de completar, a entrada do grupo é lida como transferência mesmo "
+       "com o cadastro dizendo MERCADO LIVRE; a do lápis segue como o dono deixou",
+       sorted((l["valor"], l["finalidade"]) for l in _lid_g)
+       == [(3820.33, "TRANSFERENCIA ENTRE CONTAS"), (4630.53, "MERCADO LIVRE")])
 
     # A aba ANTIGA, de 12 colunas: a 13ª nasce uma vez, e o cabeçalho de
     # outro nome não é sobrescrito.

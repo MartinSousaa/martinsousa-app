@@ -6585,6 +6585,62 @@ MUTACOES = [
         '            erro_conferencia = ""\n',
         ["python3", "checar_tela.py"],
     ),
+    (
+        "a entrada do grupo no Itau (CNPJ da LG/MS) volta a ser lida como MERCADO LIVRE (25/12)",
+        "extrato_itau.py",
+        '            if entrada_do_grupo(linhas[-1]):\n',
+        '            if False:\n',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "o cadastro volta a passar por cima da linha travada pelo sistema (25/12)",
+        "favorecidos.py",
+        '        if _lc_t._eh_fixada(l) and str(l.get("finalidade") or "").strip():\n',
+        '        if False:\n',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "a marca do grupo deixa de travar a linha contra o cadastro na releitura (25/12)",
+        "lancamentos.py",
+        '    return str(l.get("observacao", "")).strip() in (OBS_QUEBRA_ML, OBS_CONTA_DO_GRUPO)\n',
+        '    return str(l.get("observacao", "")).strip() in (OBS_QUEBRA_ML,)\n',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "completar o nome deixa de marcar a entrada do grupo do passado (25/12)",
+        "lancamentos.py",
+        '                r["finalidade"] = FINALIDADE_CONTA_DO_GRUPO\n',
+        '                pass\n',
+        ["python3", "lancamentos.py"],
+    ),
+    (
+        "a justificativa volta a ser pedida para toda saida, sem o valor minimo (25/12)",
+        "lancamentos.py",
+        '        if v < VALOR_MINIMO_JUSTIFICATIVA:\n',
+        '        if False:\n',
+        ["python3", "lancamentos.py"],
+    ),
+    (
+        "o cheque deixa de pedir justificativa em qualquer valor (25/12)",
+        "lancamentos.py",
+        'JUSTIFICA_SEMPRE = ("CHEQUES",)\n',
+        'JUSTIFICA_SEMPRE = ()\n',
+        ["python3", "lancamentos.py"],
+    ),
+    (
+        "a justificativa da fila volta a valer para todas as compras do nome (25/12)",
+        "extratos_tela.py",
+        '        ids = ([it["id"]] if it and it.get("id") else\n',
+        '        ids = (list(item.get("ids") or []) if item.get("ids") else\n',
+        ["python3", "extratos_tela.py"],
+    ),
+    (
+        "completar o nome volta a sobrescrever a linha que ja tem nome (25/12)",
+        "lancamentos.py",
+        '            if i in por_id and not str(r.get("favorecido", "") or "").strip():\n',
+        '            if i in por_id:\n',
+        ["python3", "lancamentos.py"],
+    ),
 ]
 
 
