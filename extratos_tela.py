@@ -659,6 +659,7 @@ def _processar(arq, _itau, _inter, _fv, _lan, usuario_logado):
     if erro_g:
         st.error(f"**{nome}:** li o arquivo, mas não consegui gravar — {erro_g}")
         return []
+    _gravar_saldos_do_arquivo(cab, conta, nome)
 
     _completar_nomes_da_tela(classificados, conta, _lan, usuario_logado, nome)
 
@@ -1189,6 +1190,24 @@ def gravar_apelidos(aprendidos, usuario=""):
         else:
             erros.append(f"{origem}: {msg}")
     return n, erros
+
+
+def _gravar_saldos_do_arquivo(cab, conta, nome_arq):
+    """O saldo que o banco escreveu no arquivo (3b). Só vai ao Google quando
+    muda: esta tela roda a cada clique enquanto o arquivo está anexado, e a
+    comparação é contra o `saldos.carregar` (cache de 5 min)."""
+    try:
+        import saldos as _sd
+        novos = _sd.do_itau(cab, conta)
+        if not novos or not _sd.a_gravar(novos, _sd.carregar()):
+            return
+        n, erro = _sd.gravar(novos)
+    except Exception as e:
+        n, erro = 0, f"{type(e).__name__}: {str(e)[:100]}"
+    if erro:
+        st.caption(f"⚠️ {nome_arq}: não guardei o saldo do extrato — {erro}")
+    elif n:
+        st.caption(f"🏦 {nome_arq}: {n} saldo(s) de fim de dia guardado(s).")
 
 
 _MSG_COMPLETAR = "ext_compl_msg"

@@ -253,6 +253,72 @@ def buscar(pref, inicio, fim):
         return [], f"{type(e).__name__}: {str(e)[:120]}"
 
 
+# ── O SALDO (DRE 3b, 25/12) ──────────────────────────────────────────────────
+# Conferido na especificação OFICIAL (developers.inter.co, swagger-banking,
+# 25/12): GET /banking/v2/saldo?dataSaldo=AAAA-MM-DD, escopo extrato.read (o
+# mesmo do extrato), 10 chamadas por minuto. Com a data, a resposta traz só
+# `disponivel`; em dia não útil, também `dataReferencia` (o último dia útil,
+# dd/mm/aaaa) — o saldo do fim daquele dia é o mesmo.
+MAX_SALDOS_POR_VOLTA = 8
+
+
+def ler_saldo(resposta):
+    """O `disponivel` da resposta, ou None. Pura."""
+    if not isinstance(resposta, dict):
+        return None
+    return _num(resposta.get("disponivel"))
+
+
+def buscar_saldos(pref, datas):
+    """({"AAAA-MM-DD": saldo}, erro). Um token, uma chamada por dia.
+
+    No máximo MAX_SALDOS_POR_VOLTA dias por chamada: o limite é 10 por minuto,
+    e o resto fica para a próxima volta do `inter_auto`.
+    """
+    import requests
+    datas = sorted({str(d)[:10] for d in (datas or [])})[:MAX_SALDOS_POR_VOLTA]
+    if not datas:
+        return {}, ""
+    try:
+        tok = _token(pref)
+        crt, key = _arquivos(pref)
+        fora = {}
+        try:
+            for d in datas:
+                r = requests.get(f"{BASE}/banking/v2/saldo", cert=(crt, key), timeout=30,
+                                 headers={"Authorization": f"Bearer {tok}"},
+                                 params={"dataSaldo": d})
+                if r.status_code != 200:
+                    return fora, f"o Inter respondeu {r.status_code} ao saldo de {d}"
+                v = ler_saldo(r.json())
+                if v is None:
+                    return fora, f"resposta de saldo sem 'disponivel' ({d})"
+                fora[d] = v
+        finally:
+            for p in (crt, key):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        return fora, ""
+    except Exception as e:
+        # Só o tipo e a mensagem curta: nunca o corpo, que pode ecoar credencial.
+        return {}, f"{type(e).__name__}: {str(e)[:120]}"
+
+
+def datas_de_saldo(hoje, ja_tem, dias=5, meses=6):
+    """Os dias FECHADOS cujo saldo ainda falta: os últimos `dias` antes de
+    hoje e o último dia de cada um dos últimos `meses`. Pura."""
+    from datetime import timedelta
+    alvo = {hoje - timedelta(days=i) for i in range(1, dias + 1)}
+    m = hoje.replace(day=1)
+    for _ in range(meses):
+        m = m - timedelta(days=1)          # último dia do mês anterior
+        alvo.add(m)
+        m = m.replace(day=1)
+    return sorted(d.isoformat() for d in alvo if d.isoformat() not in set(ja_tem or ()))
+
+
 # ── Conferência ──────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import sys
@@ -334,6 +400,18 @@ if __name__ == "__main__":
         sys.modules["requests"] = _falso_requests({"dados": []})
         _l_ruim, _e_ruim = buscar("TESTE", date(2026, 10, 1),
                                   date(2026, 10, 13))
+        # 3b: o saldo, na forma da especificação oficial com dataSaldo, e o
+        # endpoint e o parâmetro que a busca usa.
+        _pedidos_sd = []
+
+        def _get_sd(url, **k):
+            _pedidos_sd.append((url, (k.get("params") or {}).get("dataSaldo")))
+            return _Resp(200, {"disponivel": 2850.55})
+        sys.modules["requests"] = _ty_r.SimpleNamespace(
+            post=lambda *a, **k: _Resp(200, {"access_token": "t", "scope": ESCOPO}), get=_get_sd)
+        _sd_ok, _sd_e = buscar_saldos("TESTE", ["2026-12-22", "2026-11-30"])
+        sys.modules["requests"] = _falso_requests({"bloqueadoCheque": 1.0})
+        _sd_ruim, _sd_e2 = buscar_saldos("TESTE", ["2026-12-22"])
     finally:
         if _guard_req is None:
             sys.modules.pop("requests", None)
@@ -348,6 +426,12 @@ if __name__ == "__main__":
        _e_ok == "" and [x["valor"] for x in _l_ok] == [-1303.0, 250.5])
     ok("resposta fora do formato não devolve nada e vira erro",
        _l_ruim == [] and "formato inesperado" in _e_ruim)
+    ok("saldo: um GET por dia em /banking/v2/saldo?dataSaldo=, e o disponivel volta",
+       _sd_e == "" and _sd_ok == {"2026-11-30": 2850.55, "2026-12-22": 2850.55}
+       and all(u.endswith("/banking/v2/saldo") for u, _d in _pedidos_sd)
+       and sorted(d for _u, d in _pedidos_sd) == ["2026-11-30", "2026-12-22"])
+    ok("saldo: resposta sem disponivel vira erro, e não saldo zero",
+       _sd_ruim == {} and "sem 'disponivel'" in _sd_e2)
 
     # Os gravados na forma de `lancamentos.carregar` (o CSV já subido).
     _grav = [{"conta": "inter-116183837", "data": "2026-10-08",
@@ -382,6 +466,15 @@ if __name__ == "__main__":
        _p[0] == (date(2026, 1, 1), date(2026, 3, 31))
        and _p[-1][1] == date(2026, 6, 30)
        and all((b - a).days < 90 for a, b in _p))
+
+    # 3b (25/12): os dias de saldo que faltam — fechados, e os fins de mês.
+    _ds = datas_de_saldo(date(2026, 12, 23), {"2026-12-22"})
+    ok("saldo: os 5 dias antes de hoje e os 6 fins de mês, sem hoje e sem o que já tem",
+       "2026-12-23" not in _ds and "2026-12-22" not in _ds and "2026-12-18" in _ds
+       and {"2026-11-30", "2026-10-31", "2026-09-30", "2026-08-31", "2026-07-31", "2026-06-30"} <= set(_ds)
+       and len(_ds) == 10)
+    ok("saldo: a resposta oficial com dataSaldo traz só o disponivel",
+       ler_saldo({"disponivel": 2850.55}) == 2850.55 and ler_saldo({}) is None)
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
