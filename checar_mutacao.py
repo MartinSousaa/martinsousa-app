@@ -6585,6 +6585,62 @@ MUTACOES = [
         '            erro_conferencia = ""\n',
         ["python3", "checar_tela.py"],
     ),
+    (
+        "o saldo parcial do dia volta a apagar o saldo fechado (3b, 25/12)",
+        "saldos.py",
+        '            if a["fechado"] and not n["fechado"]:\n',
+        '            if False:\n',
+        ["python3", "saldos.py"],
+    ),
+    (
+        "a tela de Extratos volta a gravar o mesmo saldo a cada clique (3b, 25/12)",
+        "saldos.py",
+        '            if a["saldo"] == n["saldo"] and a["fechado"] == n["fechado"]:\n',
+        '            if False:\n',
+        ["python3", "saldos.py"],
+    ),
+    (
+        "saldo velho de semanas volta a valer como saldo do dia (3b, 25/12)",
+        "saldos.py",
+        '        if s.get("conta") != conta or not (limite <= s.get("data", "") <= alvo):\n',
+        '        if s.get("conta") != conta or not (s.get("data", "") <= alvo):\n',
+        ["python3", "saldos.py"],
+    ),
+    (
+        "sem conta, o Fluxo volta a mostrar saldo R$ 0 inventado (3b, 25/12)",
+        "saldos.py",
+        '        if fora[f"faltam_{lado}"] or not contas:\n',
+        '        if fora[f"faltam_{lado}"]:\n',
+        ["python3", "checar_tela.py"],
+    ),
+    (
+        "o SALDO EM CONTA CORRENTE volta a contar como linha nao lida (3b, 25/12)",
+        "extrato_itau.py",
+        '                    "SALDO EM CONTA CORRENTE")\n',
+        '                    )\n',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "o leitor do Itau volta a jogar fora o saldo do arquivo (3b, 25/12)",
+        "extrato_itau.py",
+        '        cabecalho["saldos"] = saldos\n',
+        '        cabecalho["saldos"] = []\n',
+        ["python3", "lembretes.py"],
+    ),
+    (
+        "o inter_auto volta a pedir o saldo do dia ainda aberto (3b, 25/12)",
+        "extrato_inter_api.py",
+        '    alvo = {hoje - timedelta(days=i) for i in range(1, dias + 1)}\n',
+        '    alvo = {hoje - timedelta(days=i) for i in range(0, dias + 1)}\n',
+        ["python3", "inter_auto.py", "--autoteste"],
+    ),
+    (
+        "a conferencia do saldo volta a ignorar a transferencia entre contas (3b, 25/12)",
+        "fluxo_caixa.py",
+        '    mov = round(sum(_valor(l) for l in lancamentos or []\n',
+        '    mov = round(sum(_valor(l) for l in lancamentos or [] if classificar(l)[0] != "fora"\n',
+        ["python3", "fluxo_caixa.py"],
+    ),
 ]
 
 

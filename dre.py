@@ -672,8 +672,10 @@ def torneiras_html(lista, torn_ant=None):
             f'gasto e podia ser evitado · {topo}</div>{lin}</div>')
 
 
-def fluxo_html(f, lucro):
-    """A aba Fluxo de caixa (fase 3a). Pura."""
+def fluxo_html(f, lucro, sd=None, conf=None):
+    """A aba Fluxo de caixa (fase 3a; saldo na 3b). Pura.
+
+    `sd`: `saldos.do_periodo`; `conf`: `fluxo_caixa.conferencia_saldo`."""
     import html as _h
     import fluxo_caixa as _fc
     import visao_faturamento as _vf
@@ -685,11 +687,25 @@ def fluxo_html(f, lucro):
         return (f'<div style="{V};padding:12px 14px;flex:1;min-width:150px"><div style="font-size:12px;'
                 f'color:{SEC};font-weight:700">{t}</div><div style="font-size:22px;font-weight:800;'
                 f'color:{cor}">{v}</div><div style="font-size:11px;color:{SEC}">{sub}</div></div>')
-    falta = "falta: o Studio ainda não guarda o saldo (fase 3b)"
-    topo = (cartao("Saldo no início", "—", AMB, falta) + cartao("Entrou", _r(f["entrou"]), BOM)
+    def _saldo(lado, titulo):
+        v = (sd or {}).get(lado)
+        if v is not None:
+            return cartao(titulo, _r(v), "#E8EAED", "fim do dia, como o banco escreve")
+        faltam = (sd or {}).get(f"faltam_{lado}") or []
+        sub = ("falta o saldo de: " + ", ".join(faltam)[:90]) if faltam else "falta: nenhum saldo guardado"
+        return cartao(titulo, "—", AMB, _h.escape(sub))
+    topo = (_saldo("inicio", "Saldo no início") + cartao("Entrou", _r(f["entrou"]), BOM)
             + cartao("Saiu", _r(f["saiu"]), RUIM)
             + cartao("Variação", _r(var), BOM if var >= 0 else RUIM, "Entrou − saiu")
-            + cartao("Saldo no fim", "—", AMB, falta))
+            + _saldo("fim", "Saldo no fim"))
+    if conf is not None:
+        v_b, mov, dif = conf
+        ok_c = abs(dif) < 0.01
+        topo += (f'<div style="{V};padding:10px 14px;flex-basis:100%;font-size:13px;color:'
+                 f'{"#E8EAED" if ok_c else AMB}">{"✅" if ok_c else "⚠️"} Saldo do banco variou {_r(v_b)} · '
+                 f'o Studio leu {_r(mov)} em lançamentos (com as transferências entre contas) · '
+                 + ("bate." if ok_c else f'<b>diferença de {_r(dif)}</b>: há lançamento no banco que o '
+                    f'Studio não tem — suba o extrato que falta.') + '</div>')
 
     def lista(lado, titulo, d):
         lin = ""
@@ -781,8 +797,18 @@ def pagina(ano, hoje):
         todas = _fc.contas(lancs)
         escolha = st.multiselect("Contas", todas, key="dre_fc_contas",
                                  placeholder="Todas as contas")
+        # O SALDO (3b): o que o banco escreveu, guardado na importação e pelo
+        # inter_auto. Só lê (cache de 5 min) — a busca nunca roda aqui.
+        sel = list(escolha) if escolha else todas
+        try:
+            import saldos as _sd
+            _ini, _fim = _fc.periodo(ano, m_ini, m_fim, hoje)
+            sd = _sd.do_periodo(_sd.carregar(), sel, _ini, _fim)
+        except Exception:
+            sd = None
         st.markdown(fluxo_html(_fc.fluxo(lancs, set(escolha) if escolha else None),
-                               etapas[5]["valor"]), unsafe_allow_html=True)
+                               etapas[5]["valor"], sd, _fc.conferencia_saldo(lancs, sel, sd)),
+                    unsafe_allow_html=True)
     elif aba == "🚰 Torneiras abertas":
         st.markdown(torneiras_html(d.get("torneiras") or [], d.get("torneiras_anterior")),
                     unsafe_allow_html=True)
@@ -1036,7 +1062,33 @@ if __name__ == "__main__":
              "descricao": "PIX ENVIADO FORNECEDOR", "finalidade": "MERCADORIA"}]
     _hfc = fluxo_html(_fc_t.fluxo(_lfc), _ef[5]["valor"])
     ok("fluxo: o saldo que o Studio não guarda aparece como falta, e não como zero",
-       "falta: o Studio ainda não guarda o saldo" in _hfc and "R$ 0" not in _hfc.split("Entrou")[0])
+       "falta: nenhum saldo guardado" in _hfc and "R$ 0" not in _hfc.split("Entrou")[0])
+    # 3b (25/12): com o saldo do banco, o fluxo mostra início e fim e confere
+    # o banco contra o que o Studio leu. A conta é a do extrato real de dez
+    # do LG: 30/11 R$ 39.580,98 e 22/12 R$ 32.582,25.
+    import saldos as _sd_t
+    # O início é o fim de 02/11; o fim, o de 16/11 (sem movimento depois de 15/11 no LG).
+    _sdl = _sd_t._normalizar([{"conta": "itau-0099275-0", "data": "2026-11-01", "saldo": 1000.0, "fechado": "sim"},
+                              {"conta": "itau-0099275-0", "data": "2026-11-16",
+                               "saldo": round(1000.0 + 88.10 - 1200.0, 2), "fechado": "sim"},
+                              {"conta": "itau-0099659-5", "data": "2026-11-02", "saldo": 0.0, "fechado": "sim"},
+                              {"conta": "itau-0099659-5", "data": "2026-11-15", "saldo": 5000.0, "fechado": "sim"}])
+    _contas_t = _fc_t.contas(_lfc)
+    _sdp = _sd_t.do_periodo(_sdl, _contas_t, "2026-11-03", "2026-11-16")
+    _cf = _fc_t.conferencia_saldo(_lfc, _contas_t, _sdp)
+    _hs = fluxo_html(_fc_t.fluxo(_lfc), _ef[5]["valor"], _sdp, _cf)
+    ok("3b: o fluxo mostra o saldo de início e de fim, e o banco bate com o lido",
+       _sdp["inicio"] == 1000.0 and _sdp["fim"] == round(5000.0 + 1000.0 + 88.10 - 1200.0, 2)
+       and _cf == (round(_sdp["fim"] - 1000.0, 2), round(5000.0 + 88.10 - 1200.0, 2), 0.0)
+       and "✅ Saldo do banco variou" in _hs and "bate." in _hs)
+    _cf2 = _fc_t.conferencia_saldo(_lfc[:2], _contas_t, _sdp)
+    _hs2 = fluxo_html(_fc_t.fluxo(_lfc[:2]), _ef[5]["valor"], _sdp, _cf2)
+    ok("3b: faltando lançamento, o fluxo diz a diferença e manda subir o extrato",
+       _cf2[2] == -1200.0 and "diferença de − R$ 1.200" in _hs2 and "Studio não tem" in _hs2)
+    _hs3 = fluxo_html(_fc_t.fluxo(_lfc), _ef[5]["valor"],
+                      _sd_t.do_periodo(_sdl, _contas_t + ["inter-116183837"], "2026-11-03", "2026-11-16"), None)
+    ok("3b: conta sem saldo é dita pelo nome, e o total não sai menor",
+       "falta o saldo de: inter-116183837" in _hs3 and "✅" not in _hs3)
     ok("fluxo: o sem finalidade aparece em amarelo",
        "⚠️ Sem finalidade" in _hfc and "#f0c060" in _hfc)
     ok("fluxo: o lucro do lucro × caixa é o MESMO do funil", _r(_ef[5]["valor"]) in _hfc)

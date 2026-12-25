@@ -33,7 +33,14 @@ import io
 import re
 
 # As linhas que o extrato imprime e que não são dinheiro se movendo.
-NAO_E_LANCAMENTO = ("SALDO ANTERIOR", "SALDO TOTAL DISPON", "SALDO DO DIA")
+NAO_E_LANCAMENTO = ("SALDO ANTERIOR", "SALDO TOTAL DISPON", "SALDO DO DIA",
+                    # 25/12: o saldo de AGORA, na primeira (LG) ou última (MS)
+                    # linha. Não estava aqui e contava como "1 linha não lida".
+                    "SALDO EM CONTA CORRENTE")
+# O SALDO QUE O BANCO ESCREVE (3b, 25/12): fechado = fim de dia; o "EM CONTA
+# CORRENTE" é o de agora, com o dia aberto. `saldos.py` guarda.
+SALDO_FECHADO = ("SALDO ANTERIOR", "SALDO TOTAL DISPON", "SALDO DO DIA")
+SALDO_PARCIAL = ("SALDO EM CONTA CORRENTE",)
 
 # Cada tipo é uma pergunta que o Studio sabe responder sozinho depois.
 # A ordem importa: a primeira que casar vence, e as mais específicas vêm antes.
@@ -182,6 +189,7 @@ def ler(dados):
     try:
         ws = wb[wb.sheetnames[0]]
         cabecalho, linhas, achou_titulo = {}, [], False
+        saldos = []
         # As linhas COM DATA que o arquivo tem (fora os saldos): é contra
         # elas que a tela confere o que foi lido (Forma 10, 13/10).
         com_data = 0
@@ -199,6 +207,12 @@ def ler(dados):
                 elif len(celulas) > 1 and primeira.endswith(":"):
                     cabecalho[primeira.rstrip(":").lower()] = celulas[1]
                 continue
+            _desc_up = (celulas[1] if len(celulas) > 1 else "").upper()
+            if _desc_up.startswith(SALDO_FECHADO + SALDO_PARCIAL):
+                _ds, _vs = _data(primeira), _num(celulas[5] if len(celulas) > 5 else None)
+                if _ds is not None and _vs is not None:
+                    saldos.append((_ds.isoformat() if hasattr(_ds, "isoformat") else str(_ds),
+                                   _vs, _desc_up.startswith(SALDO_FECHADO)))
             if any(primeira.upper().startswith(x) or
                    celulas[1].upper().startswith(x)
                    for x in NAO_E_LANCAMENTO):
@@ -227,6 +241,7 @@ def ler(dados):
                 "cartao": qual_cartao(desc),
             })
         cabecalho["_linhas_com_data"] = com_data
+        cabecalho["saldos"] = saldos
         # O que a FONTE tem contra o que foi LIDO (Forma 10): linhas do
         # arquivo que o leitor nem percorreu, mais as que tinham data e não
         # viraram lançamento. Maior que zero, a falta é do Studio.
