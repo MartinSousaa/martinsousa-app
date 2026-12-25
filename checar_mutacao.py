@@ -6762,6 +6762,13 @@ MUTACOES = [
         "",
         ["python3", "checar_jornadas.py", "seletor"],
     ),
+    (
+        "Envios do dia: a ordem de separação deixa de respeitar o filtro (jornadas, 25/12)",
+        "envios_do_dia_tela.py",
+        "    evs, cad = _visiveis()\n    junto = (ss.get(\"ev_agrupar\") or AGRUPAR[0]) == \"Tudo junto\"\n    ss[\"ev_ordem\"]",
+        "    evs, cad = (E.leitura().get(\"resultado\") or {}).get(\"envios\") or [], (E.leitura().get(\"resultado\") or {}).get(\"cadastro\") or {}\n    junto = (ss.get(\"ev_agrupar\") or AGRUPAR[0]) == \"Tudo junto\"\n    ss[\"ev_ordem\"]",
+        ["python3", "checar_jornadas.py", "envios"],
+    ),
 ]
 
 
