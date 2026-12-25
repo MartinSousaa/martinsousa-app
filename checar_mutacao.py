@@ -6641,6 +6641,13 @@ MUTACOES = [
         '            if i in por_id:\n',
         ["python3", "lancamentos.py"],
     ),
+    (
+        "um CPF de pessoa volta para o dado real de extrato num teste (25/12)",
+        "lembretes.py",
+        '11/12/2026|PIX ENVIADO|PESSOA B||-150.0|\n',
+        '11/12/2026|PIX ENVIADO|PESSOA B|123.456.' '789-09|-150.0|\n',
+        ["python3", "checar_alcance.py"],
+    ),
 ]
 
 
