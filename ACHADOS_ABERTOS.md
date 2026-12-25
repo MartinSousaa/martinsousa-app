@@ -33,6 +33,18 @@ motivo — mas é uma resposta honesta, e escrita ela para de ser esquecimento.
 
 ## ABERTOS
 
+### Estoque: bipe durante a passada se PERDE quando a passada passa de ~1 s (jornadas, 25/12)
+ONDE: estoque_tela.py (a barra `est_bipe` e o `_ESCUTA`) · medido por `checar_jornadas.py rajada` com `?lat=0.25`
+POR QUE AINDA NÃO: medido só com lentidão simulada — com a passada de 0,3 s daqui, 10 de 10 gravam; com ~1,3 s, 3 de 10, os outros 7 somem sem aviso. A velocidade da passada em PRODUÇÃO ninguém mediu ainda: o `medidor_tela` (aba `medidor_tela`, 25/12) passa a registrar toda passada acima de 1 s. Sai daqui quando a medida de produção disser se o Estoque passa de 1 s — e, se passar, com a correção (fila de bipes no navegador) e a `rajada` com lentidão entrando no @.
+
+### Estoque: clicar no modo já aceso apaga a seleção e a tela cai na Entrada (jornadas, 25/12)
+ONDE: estoque_tela.py:4860-4861 (`segmented_control` sem repor a seleção, `or MODOS[0]`) · `checar_jornadas.py modo_ativo`
+POR QUE AINDA NÃO: a tela do Estoque está com o Operacional (trabalho/bipe-saida-rapido); levado à Triagem em 25/12. A jornada fica em `VERMELHAS_CONHECIDAS` e avisa quando ficar verde.
+
+### Estoque: o bipe no «Incluir outro código de barras» vai para a barra e fecha o quadro (defeito 3 do dono, 25/12)
+ONDE: estoque_tela.py `_codigos_do_painel` + `_ESCUTA` · `checar_jornadas.py ean`
+POR QUE AINDA NÃO: a correção é do Operacional (trabalho/bipe-saida-rapido), ainda fora. Vermelho reproduzido na main em 25/12; fica em `VERMELHAS_CONHECIDAS`.
+
 ### [STAND-BY] Custo da API do Gemini no cartão pessoal do dono (25/10)
 ONDE: Google Cloud › conta de faturamento "My Billing Account" (projetos Default Gemini Project, martinsousa-app, ms-studio-504813) · no código, todo leitor de `GEMINI_API_KEY`
 POR QUE AINDA NÃO: o dono pediu só o registro. Cerca de R$ 980 em setembro e R$ 511 em outubro até agora, em lotes de R$ 120, 100% "Gemini API". Quando for tratar: (1) localizar onde o Gemini é chamado — qual app, qual chave, qual modelo; (2) estimar o custo por operação e apontar desperdício; (3) avaliar migrar para a API do Claude com os US$ 100/mês de créditos do plano Max. Sai daqui quando os três tiverem resposta.

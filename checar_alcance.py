@@ -767,6 +767,8 @@ def main():
     # nova reprova ate alguem responder a pergunta — e a pergunta e sempre a
     # mesma: "dois colaboradores ao mesmo tempo trocam isto entre si?".
     ESTADO_DE_PROCESSO = {
+        "medidor_tela.py:_FILA": "fila de registros (usuário e tela já gravados na linha) para o lote; ninguém lê para decidir tela",
+        "medidor_tela.py:_ESTADO": "a thread do lote e o dia da última limpeza, iguais para todos",
         # Caches e memorias de consulta: a resposta e a mesma para todo mundo.
         "auth.py:_ULTIMOS_USUARIOS_OK": "lista de usuarios da planilha, igual para todos",
         "batidas.py:_CACHE": "cache da RHiD com chave propria",

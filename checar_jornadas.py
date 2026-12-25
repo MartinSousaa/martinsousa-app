@@ -1,0 +1,939 @@
+"""checar_jornadas.py — a ROTINA da equipe, num navegador de verdade (25/12).
+
+POR QUE EXISTE
+--------------
+Dono, 25/12, depois de achar no uso três defeitos do bipe no Estoque: «Tem
+como mapear esses tipos de problema no sistema antes deles acontecerem?».
+
+Os outros verificadores medem a tela desenhada (`checar_tela`) e o clique
+isolado (`checar_navegador`) — e o `checar_navegador` CLICA NA BARRA antes de
+cada bipe e espera 2,5 s, que é exatamente o que a equipe NÃO faz. Nenhum
+percorria a rotina do jeito que ela trabalha: o leitor digitando a < 40 ms
+por tecla, um bipe atrás do outro, trocar de modo no meio, campo aberto. É a
+Forma 11 (o duplo não vê o navegador) aplicada à JORNADA.
+
+O QUE MEDE, A CADA PASSO
+------------------------
+  (a) tempo até a tela aceitar a próxima ação (a passada acabou E o cursor
+      está onde o próximo bipe precisa dele);
+  (b) onde está o foco;
+  (c) se o modo/tela continua onde a pessoa deixou;
+  (d) zero recargas de página;
+  (e) quantas gravações saíram (bipe = 1, nem 0 nem 2).
+
+O dado tem o TAMANHO DA PRODUÇÃO (689 produtos e ~5 mil movimentos na
+leitura de 25/12): tela rápida com 3 produtos e lenta com 700 é a lentidão
+que só aparece no uso. Só a planilha e o Drive são trocados.
+
+Sem Chromium ou Playwright, ele diz PULADO em voz alta — e não finge verde.
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+RAIZ = os.path.dirname(os.path.abspath(__file__))
+CHROMIUM = "/opt/pw-browsers/chromium"
+# Os limites da Triagem (25/12): entre um bipe e o próximo, a tela aceita em
+# menos de meio segundo. Medido pela MEDIANA dos bipes da jornada, e o pior
+# com folga de 3×: uma passada lenta isolada (o coletor de lixo, a máquina
+# carregada pela mutação) não é a rotina; dez lentas são.
+LIMITE_BIPE_S = 0.5
+FOLGA_PIOR = 3.0
+N_PRODUTOS = 689
+N_MOVIMENTOS = 5000
+N_BIPES = 10
+N_ANUNCIOS = 12327
+N_ENVIOS = 400     # pedidos a enviar de UM canal num dia cheio (x2: ML e Shopee)
+NOME_REAL = "Porta 2 Relógio + Jóias"
+
+APP = r'''
+import sys, random
+sys.path.insert(0, {raiz!r})
+import streamlit as st
+import os as _os, time as _t
+_TELA = str(st.query_params.get("tela", "estoque"))
+if _TELA == "estoque":
+    import estoque as _E, estoque_tela as _ET, auth as _au
+
+    @st.cache_resource
+    def _base():
+        """O estoque do tamanho da produção, montado UMA vez por processo."""
+        rnd = random.Random(25)
+        def ean(i):
+            corpo = f"789{{i:09d}}"
+            s = sum(int(c) * (3 if k % 2 else 1) for k, c in enumerate(corpo))
+            return corpo + str((10 - s % 10) % 10)
+        p = []
+        for i in range({n_prod}):
+            nome = {nome!r} if i == 0 else f"Produto {{i}} (P/M) + base"
+            p += _E.linhas_de_produto(ean(i), f"F{{i}}", nome, 10 + i % 50, [("", "")], "t",
+                                      "01/12/2026 10:00", sku=f"MS-{{1000 + i}}")
+        m = []
+        for k in range({n_mov}):
+            m += _E.linhas_de_entrada([(p[k % len(p)], 1 + rnd.randint(0, 5))], "t", "02/12/2026 10:00")
+        return p, m, [ean(i) for i in range({n_prod})]
+
+    _p0, _m0, _eans = _base()
+    _db = st.session_state.setdefault("jn_db", {{"p": [dict(x) for x in _p0], "m": list(_m0), "c": [],
+                                                "ct": [], "cg": [], "grav": 0}})
+    def _grav(nome=""):
+        _db["grav"] += 1
+        _db.setdefault("gn", []).append(nome)
+    # A LENTIDÃO DA PRODUÇÃO, por sessão (`?lat=0.25`): a passada aqui leva 0,3 s,
+    # e lá ninguém mediu ainda — o medidor (`medidor_tela`) vai dizer. Cada
+    # jornada lenta diz qual latência usou.
+    try:
+        _LAT = float(st.query_params.get("lat", _os.environ.get("JN_LATENCIA", "0")) or 0)
+    except ValueError:
+        _LAT = 0.0
+    def _carregar():
+        _db["leit"] = _db.get("leit", 0) + 1
+        if _LAT:
+            _t.sleep(_LAT)   # a leitura da planilha em produção (cache vencido, rede)
+        return (_db["p"], _db["m"], _db["c"])
+    _E.carregar = _carregar
+    _E.gravar_produtos = lambda l: _db["p"].extend(l) or _grav("gravar_produtos")
+    _E.gravar_movimentos = lambda l: _db["m"].extend(l) or _grav("gravar_movimentos")
+    _E.gravar_codigo = lambda l: _db["c"].append(l) or _grav("gravar_codigo")
+    _E.atualizar_produtos = lambda mp: [x.update(mp.get(x["id"], {{}})) for x in _db["p"]] and _grav("atualizar_produtos")
+    _E.atualizar_codigos = lambda mp: _grav("atualizar_codigos")
+    _E.salvar_foto = lambda d, n: ("", None)
+    _E.compras = lambda: []
+    _E.trocas = _E.trocas_agora = lambda: []
+    _E.gravar_trocas = lambda l: _grav("gravar_trocas")
+    _E.contagem = lambda: (list(_db["cg"]), list(_db["ct"]))
+    _E.abrir_contagem = lambda q, w: _db["cg"].append({{"id": "C1", "aberta_em": w, "aberta_por": q,
+                                                       "fechada_em": ""}}) or "C1"
+    _E.gravar_contado = lambda c, pid, qt, onde, q, w: _db["ct"].append(
+        {{"contagem": c, "produto_id": pid, "qtd": str(qt), "onde": onde, "quem": q}}) or _grav("gravar_contado")
+    _E.fechar_contagem = lambda c, q, w: _grav("fechar_contagem")
+    _E.skus = lambda: []
+    _E.skus.clear = lambda: None
+    _E.gravar_sku = lambda l: _grav("gravar_sku")
+    _E.tabela_de_sku_da_planilha = lambda: ({{}}, "")
+    _au.eh_gestor = lambda u: True
+    _ET.pagina("t")
+
+if _TELA == "extratos":
+    import checar_jornadas as _CJ, sheets as _sh, auth as _au
+    @st.cache_resource
+    def _pl():
+        return _CJ.Planilha()
+    _sh.planilha = lambda *a, **k: _pl()
+    _sh.cliente = lambda *a, **k: None
+    _au.eh_dono = lambda u: True
+    _au.eh_gestor = lambda u: True
+    import extratos_tela as _ext
+    st.session_state["jn_db"] = {{"grav": _CJ._ESCRITAS["n"], "leit": 0}}
+    _ext.pagina("leo")
+    st.session_state["jn_db"] = {{"grav": _CJ._ESCRITAS["n"], "leit": 0}}
+    # Onde o pior nome real foi parar: a fila é um canvas, o texto dela não
+    # está na página — então quem diz é a planilha.
+    _nm = {nome!r}.upper()
+    st.markdown("JN_NOME=" + ",".join(sorted(a.title for a in _pl().abas.values()
+                if any(_nm in str(c) for r in a.linhas for c in r))) + ";")
+
+if _TELA == "envios":
+    # A LEITURA PRONTA, do tamanho de um dia cheio, montada pela CADEIA REAL
+    # (`ml_a_enviar` / `shopee_a_enviar`) com a forma dos pedidos da API — o
+    # mesmo molde do auto-teste da tela. Nada vai ao ML, à Shopee nem ao Bling.
+    import envios_do_dia as _EV, envios_do_dia_tela as _EVT
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    @st.cache_resource
+    def _leitura():
+        ag = _dt.now(_tz(_td(hours=-3)))
+        peds, envs, shp = [], {{}}, []
+        for k in range({n_env}):
+            tit = {nome!r} if k % 9 == 0 else f"Caixa relógio {{k % 120}} (P/M) + base"
+            peds.append({{"id": k, "status": "paid", "tags": [], "shipping": {{"id": 10000 + k}},
+                         "order_items": [{{"quantity": 1 + k % 3, "item": {{"id": f"MLB{{k}}", "title": tit,
+                                                                           "seller_sku": f"MS-{{k % 120}}"}}}}]}})
+            envs[str(10000 + k)] = {{"status": "ready_to_ship",
+                                     "logistic_type": "self_service" if k % 2 else "cross_docking"}}
+            shp.append({{"order_sn": f"S{{k}}", "order_status": "READY_TO_SHIP",
+                        "shipping_carrier": "Shopee Entrega Direta" if k % 2 else "SPX",
+                        "ship_by_date": int(ag.timestamp()),
+                        "item_list": [{{"item_name": tit, "model_sku": f"MS-{{k % 120}}",
+                                        "model_quantity_purchased": 1}}]}})
+        ml, _ = _EV.ml_a_enviar("ml1", peds, envs, ag.date(), ag.tzinfo)
+        sh, _ = _EV.shopee_a_enviar("shp1", shp, ag.date(), ag.tzinfo)
+        cad = {{f"MS-{{i}}": {{"nome": ({nome!r} if i == 0 else f"Caixa relógio {{i}}"), "foto": "",
+                              "fisico": i % 7}} for i in range(120)}}
+        return ag, {{"envios": ml + sh, "cadastro": cad, "chamadas": {{"ML": 3, "Shopee": 2}},
+                    "fontes": {{}}, "avisos": [], "bling_sits": []}}
+    _ag, _res = _leitura()
+    with _EV._TRAVA:
+        if not _EV._LEITURA.get("resultado"):
+            _EV._LEITURA.update({{"rodando": False, "inicio": _ag, "fim": _ag, "resultado": _res}})
+    _EV.vencida = lambda *a, **k: False
+    _EV.disparar = lambda *a, **k: False
+    _EVT.pagina("Léo")
+
+if _TELA == "anuncios":
+    # O ÍNDICE DO TAMANHO DA PRODUÇÃO (12.327 linhas na leitura de 25/12),
+    # em memória como `indice_anuncios.linhas()` o guarda. Nada vai ao ML,
+    # à Shopee nem à planilha.
+    import indice_anuncios as _ix, anuncios_tela as _AT, auth as _au, pausar_anuncios as _pan
+    @st.cache_resource
+    def _indice():
+        rnd = random.Random(7)
+        cont = ("ML1", "ML2", "ML3", "ML4", "SHP1", "SHP2")
+        rows = []
+        for k in range({n_anu}):
+            c = cont[k % 6]
+            plat = "Mercado Livre" if c.startswith("ML") else "Shopee"
+            ativo = _AT.STATUS_ATIVO[plat] if rnd.random() < 0.12 else ("paused" if plat == "Mercado Livre" else "UNLIST")
+            tit = {nome!r} if k % 97 == 0 else f"Anúncio {{k}} relógio (P/M) + base"
+            r = [""] * len(_ix.COLUNAS)
+            cc = {{n: i for i, n in enumerate(_ix.COLUNAS)}}
+            r[cc["Plataforma"]], r[cc["Conta"]], r[cc["ID do anúncio"]] = plat, c, f"MLB{{100000 + k}}"
+            r[cc["Título"]], r[cc["Status"]], r[cc["Estoque"]], r[cc["Preço"]] = tit, ativo, "3", "9.9"
+            r[cc["SKU da plataforma"]] = f"MS-{{k}}"
+            rows.append(r)
+        return rows
+    with _ix._TRAVA:
+        if _ix._INDICE["linhas"] is None:
+            _ix._INDICE["linhas"] = _indice()
+    _ix.em_fundo = lambda *a, **k: False
+    _au.eh_dono = lambda u: True
+    _AT.pagina("Léo")
+st.session_state["jn_passadas"] = st.session_state.get("jn_passadas", 0) + 1
+_dbm = st.session_state.get("jn_db") or {{}}
+st.markdown(f"JN_PASSADA={{st.session_state['jn_passadas']}} JN_GRAV={{_dbm.get('grav', 0)}} JN_LEIT={{_dbm.get('leit', 0)}}")
+st.markdown("JN_GN=" + ",".join((_dbm.get("gn") or [])[-6:]) + ";")
+'''
+
+# O que o navegador lê. Uma linha cada, para o relatório citar.
+JS_PASSADA = "(() => { const m = document.body.innerText.match(/JN_PASSADA=(\\d+) JN_GRAV=(\\d+) JN_LEIT=(\\d+)/); return m ? [+m[1], +m[2], +m[3]] : [0, 0, 0]; })()"
+JS_RODANDO = "(() => { const w = document.querySelector('[data-testid=\"stStatusWidget\"]'); return !!(w && /Running|Executando/i.test(w.innerText)); })()"
+JS_FOCO_BARRA = "document.activeElement === document.querySelector('.st-key-est_bipe input')"
+JS_FOCO = ("(() => { const a = document.activeElement; if (!a || a === document.body) return 'nada';"
+           " const k = a.closest('[class*=\"st-key-\"]'); return k ? [...k.classList].find(c => c.startsWith('st-key-')) : a.tagName; })()")
+JS_MODO = ("(() => { const b = document.querySelector('.st-key-est_modo [data-testid$=\"segmented_controlActive\"]');"
+           " return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()")
+
+
+# ── O DUPLO DA PLANILHA, para as telas que leem e gravam muitas abas ────────
+# (Extratos). A fronteira é a `sheets.planilha`, como no `checar_tela`: o
+# código do Studio roda inteiro, e só o que iria ao Google fica em memória.
+# Ele conta cada chamada que GRAVARIA — é o «JN_GRAV» da tela.
+_ESCRITAS = {"n": 0}
+import gspread  # noqa: E402
+
+class Aba:
+    def __init__(self, title, rows=None):
+        self.title, self.linhas = title, [list(r) for r in (rows or [])]
+    @property
+    def row_count(self): return max(len(self.linhas), 1000)
+    @property
+    def col_count(self): return max([len(r) for r in self.linhas] + [26])
+    def _w(self): _ESCRITAS["n"] += 1
+    def get_all_values(self, *a, **k): return [list(map(str, r)) for r in self.linhas]
+    def get_values(self, *a, **k): return self.get_all_values()
+    def get_all_records(self, *a, **k):
+        if not self.linhas: return []
+        cab = [str(c) for c in self.linhas[0]]
+        return [dict(zip(cab, [*(r), *[""] * (len(cab) - len(r))])) for r in self.linhas[1:]]
+    def row_values(self, n): return list(map(str, self.linhas[n - 1])) if n <= len(self.linhas) else []
+    def col_values(self, c): return [str(r[c - 1]) if len(r) >= c else "" for r in self.linhas]
+    def append_row(self, r, *a, **k): self._w(); self.linhas.append(list(r))
+    def append_rows(self, rs, *a, **k): self._w(); self.linhas += [list(r) for r in rs]
+    def insert_row(self, r, index=1, *a, **k): self._w(); self.linhas.insert(index - 1, list(r))
+    def update_cell(self, l, c, v):
+        self._w()
+        while len(self.linhas) < l: self.linhas.append([])
+        r = self.linhas[l - 1]
+        while len(r) < c: r.append("")
+        r[c - 1] = v
+    def update(self, *a, **k):
+        """`update(valores, "A1")` (gspread 6) e `update("A1", valores)` (5):
+        escreve de verdade a partir da célula — o `favorecidos.salvar_varios`
+        regrava a aba inteira por aqui, e um duplo que descartasse o conteúdo
+        diria que o Salvar não salvou (Forma 7: o duplo mais pobre acusa o
+        inocente)."""
+        import re as _re
+        self._w()
+        vals = k.get("values")
+        rng = k.get("range_name")
+        for x in a:
+            if isinstance(x, list):
+                vals = x
+            elif isinstance(x, str):
+                rng = x
+        if not vals:
+            return
+        m = _re.match(r"[A-Z]+(\d+)", str(rng or "A1").split("!")[-1])
+        lin = int(m.group(1)) if m else 1
+        col = 1
+        mc = _re.match(r"([A-Z]+)", str(rng or "A1").split("!")[-1])
+        if mc:
+            col = 0
+            for ch in mc.group(1):
+                col = col * 26 + ord(ch) - 64
+        for i, r in enumerate(vals):
+            while len(self.linhas) < lin + i:
+                self.linhas.append([])
+            alvo = self.linhas[lin + i - 1]
+            while len(alvo) < col - 1 + len(r):
+                alvo.append("")
+            alvo[col - 1:col - 1 + len(r)] = list(r)
+    def batch_update(self, *a, **k): self._w()
+    def delete_rows(self, a, b=None, *x, **k):
+        self._w(); b = b or a; del self.linhas[a - 1:b]
+    def delete_row(self, a): self.delete_rows(a)
+    def add_rows(self, *a, **k): pass
+    def add_cols(self, *a, **k): pass
+    def resize(self, *a, **k): pass
+    def clear(self, *a, **k): self._w(); self.linhas = []
+    def find(self, *a, **k): return None
+    def findall(self, *a, **k): return []
+    def batch_get(self, rngs, *a, **k): return [self.get_all_values() for _ in rngs]
+    def format(self, *a, **k): pass
+
+class Planilha:
+    def __init__(self): self.abas = {}
+    def worksheet(self, nome):
+        if nome not in self.abas: raise gspread.exceptions.WorksheetNotFound(nome)
+        return self.abas[nome]
+    def add_worksheet(self, title, rows=100, cols=10, **k):
+        self.abas[title] = Aba(title); return self.abas[title]
+    def worksheets(self): return list(self.abas.values())
+    def values_batch_get(self, rngs, *a, **k): return {"valueRanges": []}
+    def batch_update(self, *a, **k): _ESCRITAS["n"] += 1
+
+
+def extrato_itau(n=60, nome=None):
+    """O `.xlsx` do Itaú no formato do arquivo de verdade (`extrato_itau.py:17`):
+    nove linhas de cabeçalho, a tabela na 10ª, e o SALDO ANTERIOR que não é
+    lançamento. Um nome em cada dez é o pior nome real (Regra 13)."""
+    import io
+    import openpyxl
+    nome = nome or NOME_REAL.upper()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in [["Atualização:", "25/12/2026"], ["Nome:", "LITTLE GLASS"], ["Agência:", "0000"],
+              ["Conta:", "0099659-5"], ["Período:", "01/12/2026 até 25/12/2026"], [], [], [], []]:
+        ws.append(r)
+    ws.append(["Data", "Lançamento", "Razão Social", "CPF/CNPJ", "Valor (R$)", "Saldo (R$)"])
+    ws.append(["01/12/2026", "SALDO ANTERIOR", "", "", "", 1000.0])
+    for i in range(n):
+        quem = nome if i % 10 == 0 else f"FORNECEDOR {i % 7}"
+        ws.append([f"{(i % 24) + 1:02d}/12/2026", f"PIX ENVIADO {quem}", quem, "",
+                   -round(10 + i * 1.37, 2), ""])
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def _porta_livre():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Jornada:
+    """O caderno de uma jornada: cada passo com tempo, foco, modo e gravações."""
+
+    def __init__(self, pg, nome, navegou):
+        self.pg, self.nome, self.navegou = pg, nome, navegou
+        self.passos, self.falhas = [], []
+        self.recargas0 = len(navegou)
+
+    def estado(self):
+        return self.pg.evaluate(JS_PASSADA)
+
+    def esperar(self, antes, ms=8000, foco_barra=False):
+        """Segundos até a passada nova acabar (e, se pedido, o foco voltar à
+        barra). None quando não acontece dentro de `ms`."""
+        t0 = time.perf_counter()
+        fim = t0 + ms / 1000
+        while time.perf_counter() < fim:
+            p = self.estado()[0]
+            if p > antes[0] and not self.pg.evaluate(JS_RODANDO):
+                if not foco_barra or self.pg.evaluate(JS_FOCO_BARRA):
+                    return time.perf_counter() - t0
+            self.pg.wait_for_timeout(15)
+        return None
+
+    def ultimas_gravacoes(self, n):
+        """Os nomes das últimas `n` funções que gravaram — para a falha dizer
+        QUAL escrita sobrou, e não só quantas."""
+        g = self.pg.evaluate("(() => { const m = document.body.innerText.match(/JN_GN=([^;]*);/);"
+                             " return m && m[1] ? m[1].split(',') : []; })()")
+        return g[-n:] if n > 0 else []
+
+    def bipe(self, codigo, rotulo, foco_barra=True, grav_esperada=1):
+        """O leitor: 8 ms por tecla e o Enter, SEM clicar em nada antes."""
+        antes = self.estado()
+        t0 = time.perf_counter()
+        self.pg.keyboard.type(codigo, delay=8)
+        self.pg.keyboard.press("Enter")
+        dt = self.esperar(antes, foco_barra=foco_barra)
+        total = (time.perf_counter() - t0) if dt is not None else None
+        depois = self.estado()
+        passo = {"passo": rotulo, "s": None if total is None else round(total, 3),
+                 "foco": self.pg.evaluate(JS_FOCO), "modo": self.pg.evaluate(JS_MODO),
+                 "gravacoes": depois[1] - antes[1],
+                 "leituras": depois[2] - antes[2], "passadas": depois[0] - antes[0]}
+        self.passos.append(passo)
+        if grav_esperada is not None and passo["gravacoes"] != grav_esperada:
+            self.falhas.append(f"{rotulo}: {passo['gravacoes']} gravação(ões), esperava {grav_esperada}"
+                               f" ({', '.join(self.ultimas_gravacoes(passo['gravacoes'])) or 'nenhuma'})")
+        return passo
+
+    def esperar_sinal(self, js, antes, ms=8000):
+        """Para o clique DENTRO DE UM `st.fragment`: ele redesenha só o
+        pedaço, e o contador da passada inteira não anda. O sinal é o que o
+        fragmento muda na tela (o «N marcados»)."""
+        t0 = time.perf_counter()
+        fim = t0 + ms / 1000
+        while time.perf_counter() < fim:
+            if self.pg.evaluate(js) != antes and not self.pg.evaluate(JS_RODANDO):
+                return time.perf_counter() - t0
+            self.pg.wait_for_timeout(15)
+        return None
+
+    def clique(self, alvo, rotulo, modo_esperado=None, ms=8000, sinal=None):
+        antes = self.estado()
+        s0 = self.pg.evaluate(sinal) if sinal else None
+        t0 = time.perf_counter()
+        alvo.click()
+        dt = self.esperar_sinal(sinal, s0, ms=ms) if sinal else self.esperar(antes, ms=ms)
+        self.pg.wait_for_timeout(400)   # o que muda DEPOIS da passada (o «voltou sozinho»)
+        passo = {"passo": rotulo, "s": None if dt is None else round(time.perf_counter() - t0, 3),
+                 "foco": self.pg.evaluate(JS_FOCO), "modo": self.pg.evaluate(JS_MODO)}
+        self.passos.append(passo)
+        if modo_esperado and _sem_espaco(passo["modo"]) != _sem_espaco(modo_esperado):
+            self.falhas.append(f"{rotulo}: o modo ficou «{passo['modo']}», a pessoa pediu «{modo_esperado}»")
+        return passo
+
+    def tempos(self, prefixo):
+        ts = [p["s"] for p in self.passos if p["passo"].startswith(prefixo)]
+        if any(t is None for t in ts):
+            self.falhas.append(f"{prefixo}: {sum(t is None for t in ts)} passo(s) a tela não aceitou "
+                               f"a próxima ação em 8 s")
+        ts = sorted(t for t in ts if t is not None)
+        if not ts:
+            return None, None
+        med, pior = ts[len(ts) // 2], ts[-1]
+        if med > LIMITE_BIPE_S:
+            self.falhas.append(f"{prefixo}: mediana {med:.2f} s entre bipes (limite {LIMITE_BIPE_S} s)")
+        if pior > LIMITE_BIPE_S * FOLGA_PIOR:
+            self.falhas.append(f"{prefixo}: o pior bipe levou {pior:.2f} s (limite {LIMITE_BIPE_S * FOLGA_PIOR:.1f} s)")
+        return med, pior
+
+    def fechar(self):
+        rec = len(self.navegou) - self.recargas0
+        if rec:
+            self.falhas.append(f"{rec} recarga(s) de página")
+        return {"jornada": self.nome, "ok": not self.falhas, "falhas": self.falhas,
+                "recargas": rec, "passos": self.passos}
+
+
+def _sem_espaco(t):
+    return re.sub(r"\s+", "", str(t or ""))
+
+
+def _ir_modo(j, rotulo_modo):
+    # O botão desenha o emoji e o nome em pedaços («⬇» e «Entrada»): procura
+    # pelo nome, e compara o modo sem espaços.
+    nome = rotulo_modo.split(" ", 1)[-1]
+    btn = j.pg.locator(".st-key-est_modo button").filter(has_text=nome).first
+    return j.clique(btn, f"modo {rotulo_modo}", modo_esperado=rotulo_modo)
+
+
+def jornada_saida(pg, navegou, eans):
+    """Saída com 10 bipes seguidos, de produtos diferentes, sem tocar na tela."""
+    j = Jornada(pg, "Saída: 10 bipes seguidos", navegou)
+    _ir_modo(j, "⬆ Saída")
+    pg.wait_for_timeout(800)
+    for i in range(N_BIPES):
+        p = j.bipe(eans[1 + i], f"bipe {i + 1}")
+        if not p["foco"].endswith("est_bipe"):
+            j.falhas.append(f"bipe {i + 1}: o cursor ficou em «{p['foco']}», não na barra")
+        if _sem_espaco(p["modo"]) != _sem_espaco("⬆ Saída"):
+            j.falhas.append(f"bipe {i + 1}: o modo virou «{p['modo']}»")
+    j.med, j.pior = j.tempos("bipe")
+    return j.fechar()
+
+
+def jornada_rajada(pg, navegou, eans, intervalo_ms=700):
+    """A RAJADA: o leitor não espera a tela. Dez bipes a cada 0,7 s (o ritmo
+    de quem pega a peça, bipa e põe na caixa), sem olhar. Cada um tem de
+    virar UMA gravação, e o cursor tem de estar na barra no fim."""
+    j = Jornada(pg, "Saída: rajada de 10 bipes sem esperar a tela", navegou)
+    _ir_modo(j, "⬆ Saída")
+    pg.wait_for_timeout(800)
+    antes = j.estado()
+    t0 = time.perf_counter()
+    for i in range(N_BIPES):
+        pg.keyboard.type(eans[100 + i], delay=8)
+        pg.keyboard.press("Enter")
+        pg.wait_for_timeout(intervalo_ms)
+    dt = j.esperar((j.estado()[0] - 1, 0), ms=8000, foco_barra=True)
+    pg.wait_for_timeout(1500)
+    depois = j.estado()
+    gr = depois[1] - antes[1]
+    j.passos.append({"passo": "rajada", "s": round(time.perf_counter() - t0, 2), "gravacoes": gr,
+                     "foco": pg.evaluate(JS_FOCO), "modo": pg.evaluate(JS_MODO),
+                     "barra": pg.locator(".st-key-est_bipe input").input_value()})
+    if gr != N_BIPES:
+        j.falhas.append(f"{N_BIPES} bipes viraram {gr} gravação(ões) — bipe perdido ou dobrado")
+    if dt is None:
+        j.falhas.append(f"depois da rajada o cursor não voltou à barra (ficou em «{pg.evaluate(JS_FOCO)}»)")
+    return j.fechar()
+
+
+def jornada_trocas(pg, navegou, eans, modos):
+    """Da Saída, com um bipe feito, para cada um dos outros modos — e o modo
+    escolhido tem de ficar (o «📊 Estoque cadastrado voltava para a Saída»)."""
+    j = Jornada(pg, "Saída → cada outro modo", navegou)
+    for m in modos:
+        if m == "⬆ Saída":
+            continue
+        _ir_modo(j, "⬆ Saída")
+        j.bipe(eans[20], f"bipe antes de {m}", foco_barra=False, grav_esperada=None)
+        _ir_modo(j, m)
+        pg.wait_for_timeout(1200)
+        fica = pg.evaluate(JS_MODO)
+        if _sem_espaco(fica) != _sem_espaco(m):
+            j.falhas.append(f"{m}: 1,2 s depois o modo voltou sozinho para «{fica}»")
+    return j.fechar()
+
+
+def jornada_desconhecido(pg, navegou, eans, modos):
+    """O CÓDIGO DESCONHECIDO NO MEIO DA SAÍDA: bipa um código sem cadastro, a
+    tela oferece cadastrar, a pessoa desiste e vai a outro modo — e USA o
+    modo (bipa ou busca). O modo escolhido tem de ficar; o «voltar para onde
+    estava» do cadastro não pode sequestrar a tela depois."""
+    j = Jornada(pg, "Saída → código desconhecido → outro modo", navegou)
+    desconhecido = "7908045147038"
+    for m in modos:
+        if m in ("⬆ Saída", "⬇ Entrada"):
+            continue
+        _ir_modo(j, "⬆ Saída")
+        j.bipe(desconhecido, f"desconhecido antes de {m}", foco_barra=False, grav_esperada=0)
+        cad = pg.get_by_role("button", name="➕ Cadastrar este código")
+        if cad.count():
+            j.clique(cad.first, f"cadastrar (antes de {m})")
+        _ir_modo(j, m)
+        # Usa o modo: bipa um produto (se há barra) e espera duas passadas.
+        if pg.locator(".st-key-est_bipe input").count():
+            j.bipe(eans[30], f"bipe em {m}", foco_barra=False, grav_esperada=None)
+        else:
+            busca = pg.get_by_placeholder("🔎 nome, código ou bipe")
+            if busca.count():
+                antes = j.estado()
+                busca.fill("produto 1")
+                busca.press("Enter")
+                j.esperar(antes)
+        pg.wait_for_timeout(1200)
+        fica = pg.evaluate(JS_MODO)
+        if _sem_espaco(fica) != _sem_espaco(m):
+            j.falhas.append(f"{m}: depois de usar a tela, o modo voltou sozinho para «{fica}»")
+        # Limpa o que ficou pendurado para o próximo modo começar igual.
+        pg.goto(pg.url)
+        pg.wait_for_function("document.body.innerText.includes('JN_PASSADA=')", timeout=90000)
+        j.recargas0 = len(navegou)
+    return j.fechar()
+
+
+def jornada_clique_no_meio(pg, navegou, eans, modos):
+    """O CLIQUE ANTES DE A TELA TERMINAR: a pessoa bipa na Saída e, sem
+    esperar a passada do bipe acabar, clica em outro modo. Com a leitura da
+    planilha lenta (JN_LATENCIA), é o que acontece em produção."""
+    j = Jornada(pg, "Saída: bipe e troca de modo sem esperar", navegou)
+    for m in modos:
+        if m == "⬆ Saída":
+            continue
+        _ir_modo(j, "⬆ Saída")
+        pg.keyboard.type(eans[25], delay=8)
+        pg.keyboard.press("Enter")
+        pg.wait_for_timeout(150)
+        nome = m.split(" ", 1)[-1]
+        pg.locator(".st-key-est_modo button").filter(has_text=nome).first.click()
+        antes = j.estado()
+        j.esperar((antes[0], 0), ms=10000)
+        pg.wait_for_timeout(2500)
+        fica = pg.evaluate(JS_MODO)
+        j.passos.append({"passo": f"bipe + {m}", "modo": fica, "foco": pg.evaluate(JS_FOCO)})
+        if _sem_espaco(fica) != _sem_espaco(m):
+            j.falhas.append(f"{m}: clicado durante a passada do bipe, o modo ficou «{fica}»")
+    return j.fechar()
+
+
+def jornada_entrada(pg, navegou, eans):
+    """Entrada com 10 bipes: cada bipe abre a ficha do produto; o cursor tem
+    de estar na barra para o próximo. Nada grava sem o CONFIRMAR."""
+    j = Jornada(pg, "Entrada: 10 bipes", navegou)
+    # A Entrada é o modo em que a tela abre (`estoque_tela.py:4859`): clicar
+    # nela de novo é OUTRA jornada (`modo_ativo`), com defeito próprio.
+    if _sem_espaco(pg.evaluate(JS_MODO)) != _sem_espaco("⬇ Entrada"):
+        _ir_modo(j, "⬇ Entrada")
+        pg.wait_for_timeout(800)
+    for i in range(N_BIPES):
+        p = j.bipe(eans[40 + i], f"bipe {i + 1}", grav_esperada=0)
+        if not p["foco"].endswith("est_bipe"):
+            j.falhas.append(f"bipe {i + 1}: o cursor ficou em «{p['foco']}», não na barra")
+    j.med, j.pior = j.tempos("bipe")
+    return j.fechar()
+
+
+def jornada_modo_ativo(pg, navegou, eans):
+    """Clicar no modo que JÁ está escolhido (a pessoa confere onde está).
+    O segmented_control DESMARCA, e a tela fica sem modo aceso — o `app.py`
+    já repõe a seleção nas abas dele (`app.py:2024`, `_repor_selecao`)."""
+    j = Jornada(pg, "Clicar no modo que já está aceso", navegou)
+    _ir_modo(j, "⬆ Saída")
+    pg.wait_for_timeout(500)
+    _ir_modo(j, "⬆ Saída")
+    p = j.bipe(eans[2], "bipe depois")
+    if _sem_espaco(p["modo"]) != _sem_espaco("⬆ Saída"):
+        j.falhas.append(f"bipe depois: o modo ficou «{p['modo']}»")
+    return j.fechar()
+
+
+def jornada_inventario(pg, navegou, eans):
+    """Inventário: 3 bipes do mesmo produto somam 3; bipar o próximo confirma
+    o anterior (1 gravação) e o cursor fica na barra."""
+    j = Jornada(pg, "Inventário: bipes seguidos", navegou)
+    _ir_modo(j, "📱 Inventário")
+    pg.wait_for_timeout(800)
+    for i in range(3):
+        j.bipe(eans[60], f"bipe {i + 1} do mesmo", grav_esperada=0)
+    q = pg.locator(".st-key-est_ct_q input")
+    if not q.count() or q.input_value() != "3":
+        j.falhas.append(f"3 bipes do mesmo produto contaram {q.input_value() if q.count() else 'nada'}")
+    # DUAS escritas, por desenho (dono, 15/12; `estoque_tela.py:4595-4596`): o
+    # ajuste do físico (movimentos) e o registro do que foi contado (aba da
+    # contagem). Uma terceira seria defeito; uma só perderia o registro.
+    p = j.bipe(eans[61], "bipe do próximo", grav_esperada=2)
+    if not p["foco"].endswith("est_bipe"):
+        j.falhas.append(f"bipe do próximo: o cursor ficou em «{p['foco']}»")
+    j.med, j.pior = j.tempos("bipe")
+    return j.fechar()
+
+
+def jornada_ean(pg, navegou, eans):
+    """Incluir EAN num produto: no Inventário, abre o editor, clica no campo
+    «Incluir outro código de barras» e BIPA nele. O código tem de ficar NO
+    CAMPO, o quadro dos códigos aberto, e nada contado nem gravado."""
+    j = Jornada(pg, "Incluir EAN (bipe no campo)", navegou)
+    _ir_modo(j, "📱 Inventário")
+    pg.wait_for_timeout(800)
+    j.bipe(eans[80], "bipe do produto", grav_esperada=0)
+    j.clique(pg.get_by_text("✎ Editar este produto"), "abrir o editor")
+    pg.get_by_text(re.compile("Códigos de barras — trocar ou incluir")).first.click()
+    pg.wait_for_timeout(600)
+    campo = pg.get_by_label("Incluir outro código de barras").first
+    if not campo.count():
+        j.falhas.append("o campo «Incluir outro código de barras» não abriu")
+        return j.fechar()
+    campo.click()
+    novo = "7898765432104"
+    antes = j.estado()
+    pg.keyboard.type(novo, delay=8)
+    pg.keyboard.press("Enter")
+    pg.wait_for_timeout(1500)
+    depois = j.estado()
+    barra = pg.locator(".st-key-est_bipe input").input_value()
+    no_campo = pg.get_by_label("Incluir outro código de barras").first
+    valor = no_campo.input_value() if no_campo.count() else None
+    aberto = no_campo.count() > 0 and no_campo.is_visible()
+    j.passos.append({"passo": "bipe no campo do EAN", "campo": valor, "barra": barra,
+                     "quadro_aberto": aberto, "gravacoes": depois[1] - antes[1],
+                     "foco": pg.evaluate(JS_FOCO)})
+    if valor != novo:
+        j.falhas.append(f"o código não ficou no campo do EAN (campo={valor!r}, barra={barra!r})")
+    if not aberto:
+        j.falhas.append("o quadro dos códigos de barras fechou")
+    if depois[1] != antes[1]:
+        j.falhas.append(f"o bipe no campo do EAN gravou {depois[1] - antes[1]} vez(es) (contou como inventário)")
+    return j.fechar()
+
+
+LIMITE_CLIQUE_S = 1.0     # clique comum (buscar, marcar): o limite do medidor em produção
+JS_SUB_ANU = ("(() => { const r = document.querySelector('.st-key-anu_sub input:checked');"
+              " return r ? r.closest('label').innerText.trim() : ''; })()")
+
+
+JS_MARCADOS = ("(() => { const m = document.body.innerText.match(/(\\d+) ativos marcados/);"
+               " return m ? m[1] : ''; })()")
+
+
+def jornada_anuncios(pg, navegou):
+    """Anúncios: buscar o nome real (com + e acento) e «☑ Marcar só os
+    ativos», num índice de 12.327 linhas. A sub-aba não pode sair da
+    Desativação, nada recarrega, e cada clique responde em < 1 s."""
+    j = Jornada(pg, "Anúncios: busca e marcar só os ativos", navegou)
+    pg.locator(".st-key-anu_busca input").fill(NOME_REAL)
+    p = j.clique(pg.get_by_role("button", name="🔎 Buscar"), "clique buscar")
+    txt = pg.inner_text("body")
+    if "nada achado" in txt:
+        j.falhas.append(f"a busca pelo nome real «{NOME_REAL}» não achou nada")
+    p2 = j.clique(pg.get_by_role("button", name="☑ Marcar só os ativos"), "clique marcar só ativos",
+                  sinal=JS_MARCADOS)
+    if p2["s"] is not None and not pg.evaluate(JS_MARCADOS):
+        j.falhas.append("«Marcar só os ativos» não mostrou quantos marcou")
+    for q in (p, p2):
+        if q["s"] is None or q["s"] > LIMITE_CLIQUE_S:
+            j.falhas.append(f"{q['passo']}: {q['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    sub = pg.evaluate(JS_SUB_ANU)
+    if sub != "Desativação":
+        j.falhas.append(f"a sub-aba virou «{sub}»")
+    j.passos.append({"passo": "fim", "sub": sub})
+    return j.fechar()
+
+
+JS_FILA_EXT = ("(() => { const m = document.body.innerText.match(/(\\d+) nome\\(s\\) sem finalidade/);"
+               " return m ? +m[1] : 0; })()")
+
+
+JS_NOME_EXT = ("(() => { const m = document.body.innerText.match(/JN_NOME=([^;]*);/);"
+               " return m && m[1] ? m[1].split(',') : []; })()")
+
+
+def jornada_extratos(pg, navegou, pasta):
+    """Extratos: arrastar o extrato do Itaú (60 lançamentos, o pior nome
+    real), marcar os nomes novos, escolher a finalidade de todos e Salvar.
+
+    Mede: o arquivo vira fila em < 1 s; os 60 gravam em LOTE (poucas
+    escritas, não uma por lançamento); a passada seguinte, com o arquivo
+    ainda anexado, NÃO grava de novo; o Salvar esvazia a fila; nada recarrega."""
+    j = Jornada(pg, "Extratos: arrastar o arquivo e completar a finalidade", navegou)
+    arq = os.path.join(pasta, "itau_dez.xlsx")
+    with open(arq, "wb") as fh:
+        fh.write(extrato_itau())
+    antes = j.estado()
+    t0 = time.perf_counter()
+    pg.locator(".st-key-ext_up input[type=file]").set_input_files(arq)
+    dt = j.esperar(antes, ms=30000)
+    depois = j.estado()
+    s_up = None if dt is None else round(time.perf_counter() - t0, 3)
+    fila = pg.evaluate(JS_FILA_EXT)
+    j.passos.append({"passo": "arrastar o extrato", "s": s_up, "gravacoes": depois[1] - antes[1],
+                     "fila": fila})
+    if s_up is None or s_up > LIMITE_CLIQUE_S:
+        j.falhas.append(f"arrastar o extrato: {s_up} s (limite {LIMITE_CLIQUE_S} s)")
+    if not fila:
+        j.falhas.append("o extrato com nomes novos não virou fila de perguntas")
+    if depois[1] - antes[1] > 10:
+        j.falhas.append(f"60 lançamentos viraram {depois[1] - antes[1]} escritas — "
+                        "a gravação não está em lote")
+    abas_up = pg.evaluate(JS_NOME_EXT)
+    j.passos[-1]["abas_com_o_nome"] = abas_up
+    if not abas_up:
+        j.falhas.append(f"o pior nome real «{NOME_REAL.upper()}» não foi gravado com o extrato")
+    # Marcar os nomes: a tabela é um canvas — clique na célula, e espaço.
+    ed = pg.locator(".st-key-ext_fila_ed")
+    for k in range(fila):
+        ed.click(position={"x": 37, "y": 35 + 17 + 35 * k})
+        pg.keyboard.press(" ")
+    pg.locator(".st-key-ext_fila_massa").click()
+    pg.keyboard.type("MERCADORIA", delay=20)
+    pg.keyboard.press("Enter")
+    g_antes = j.estado()[1]
+    p = j.clique(pg.get_by_role("button", name="💾 Salvar").first, "clique salvar", ms=30000)
+    fila2 = pg.evaluate(JS_FILA_EXT)
+    p.update({"gravacoes": j.estado()[1] - g_antes, "fila": fila2})
+    if p["s"] is None or p["s"] > LIMITE_CLIQUE_S:
+        j.falhas.append(f"salvar: {p['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    if fila2:
+        j.falhas.append(f"depois do Salvar ainda há {fila2} nome(s) sem finalidade")
+    abas_sv = pg.evaluate(JS_NOME_EXT)
+    p["abas_com_o_nome"] = abas_sv
+    if not (set(abas_sv) - set(abas_up)):
+        j.falhas.append(f"o Salvar não gravou a finalidade do pior nome real «{NOME_REAL.upper()}»")
+    # A passada seguinte, com o arquivo ainda anexado, não pode gravar de novo.
+    g_antes = j.estado()[1]
+    p3 = j.clique(pg.get_by_text("Conferir cada lançamento").first if fila2 else
+                  pg.locator(".st-key-ext_up button").last, "outra passada com o arquivo anexado", ms=30000)
+    p3["gravacoes"] = j.estado()[1] - g_antes
+    if p3["gravacoes"]:
+        j.falhas.append(f"uma passada com o arquivo anexado gravou {p3['gravacoes']} vez(es) de novo")
+    return j.fechar()
+
+
+JS_ORDEM = ("(() => { const f = [...document.querySelectorAll('iframe')].find(x => "
+            "(x.srcdoc || '').includes('ORDEM DE SEPARAÇÃO')); return f ? f.srcdoc : ''; })()")
+
+
+def jornada_envios(pg, navegou):
+    """Envios do dia: «🖨 Gerar ordem de separação» com 800 pedidos na tela,
+    depois só o Flex e gerar de novo. A ordem abre em < 1 s, traz o pior
+    nome real, respeita o filtro, e nada recarrega."""
+    j = Jornada(pg, "Envios do dia: gerar a ordem de separação", navegou)
+    p = j.clique(pg.get_by_role("button", name="🖨 Gerar ordem de separação"), "clique gerar ordem")
+    pg.wait_for_timeout(300)
+    o = pg.evaluate(JS_ORDEM)
+    if p["s"] is None or p["s"] > LIMITE_CLIQUE_S:
+        j.falhas.append(f"gerar ordem: {p['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    if not o:
+        j.falhas.append("a ordem de separação não abriu")
+    elif NOME_REAL not in o:
+        j.falhas.append(f"a ordem não traz o pior nome real «{NOME_REAL}»")
+    pg.locator(".st-key-ev_mod label").filter(has_text="Flex").first.click()
+    j.esperar(j.estado(), ms=8000)
+    pg.wait_for_timeout(300)
+    p2 = j.clique(pg.get_by_role("button", name="🖨 Gerar ordem de separação"), "clique gerar ordem só Flex")
+    pg.wait_for_timeout(300)
+    o2 = pg.evaluate(JS_ORDEM)
+    if p2["s"] is None or p2["s"] > LIMITE_CLIQUE_S:
+        j.falhas.append(f"gerar ordem só Flex: {p2['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    if not o2 or o2 == o:
+        j.falhas.append("filtrar só o Flex não mudou a ordem de separação")
+    return j.fechar()
+
+
+JORNADAS_ESTOQUE = ("saida", "rajada", "trocas", "desconhecido", "clique_no_meio", "entrada", "inventario",
+                    "ean", "modo_ativo")
+JORNADAS = JORNADAS_ESTOQUE + ("anuncios", "extratos", "envios")
+TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "envios"}
+
+
+# AS VERMELHAS CONHECIDAS: o defeito existe na main e a correção está numa
+# branch que ainda não subiu. Ela aparece, com o motivo, e NÃO reprova — senão
+# o @ de toda conversa ficaria vermelho pelo defeito de outra. Ficou verde:
+# o verificador avisa para sair daqui (a lista só desce).
+VERMELHAS_CONHECIDAS = {
+    "ean": "defeito (3) do dono, 25/12: o bipe no «Incluir outro código de barras» "
+           "vai para a barra e fecha o quadro — correção na trabalho/bipe-saida-rapido",
+    "modo_ativo": "achado das jornadas, 25/12: clicar no modo já aceso apaga a seleção "
+                  "(o app.py repõe nas abas dele, a tela do Estoque não) — levado à Triagem",
+}
+
+
+def so_tempo(falhas):
+    """A jornada falhou SÓ por tempo? Pura."""
+    return bool(falhas) and all("(limite" in f or "não aceitou" in f for f in falhas)
+
+
+def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
+    # UMA SESSÃO POR JORNADA: o que uma deixou aberto não vira a condição da
+    # seguinte.
+    pg = nav.new_page(viewport={"width": 1400, "height": 1000})
+    navegou = []
+    pg.on("framenavigated", lambda f, pg=pg, n=navegou: n.append(f.url) if f == pg.main_frame else None)
+    try:
+        pg.goto(f"http://127.0.0.1:{porta}/?tela={TELA_DA_JORNADA.get(nome, 'estoque')}")
+        pg.wait_for_function("document.body.innerText.includes('JN_PASSADA=')", timeout=90000)
+        pg.wait_for_timeout(1500)
+        if nome == "saida":
+            return jornada_saida(pg, navegou, eans)
+        if nome == "rajada":
+            return jornada_rajada(pg, navegou, eans)
+        if nome == "desconhecido":
+            return jornada_desconhecido(pg, navegou, eans, _ET.MODOS)
+        if nome == "clique_no_meio":
+            return jornada_clique_no_meio(pg, navegou, eans, _ET.MODOS)
+        if nome == "trocas":
+            return jornada_trocas(pg, navegou, eans, _ET.MODOS)
+        if nome == "entrada":
+            return jornada_entrada(pg, navegou, eans)
+        if nome == "modo_ativo":
+            return jornada_modo_ativo(pg, navegou, eans)
+        if nome == "inventario":
+            return jornada_inventario(pg, navegou, eans)
+        if nome == "extratos":
+            return jornada_extratos(pg, navegou, pasta)
+        if nome == "envios":
+            return jornada_envios(pg, navegou)
+        if nome == "anuncios":
+            return jornada_anuncios(pg, navegou)
+        if nome == "ean":
+            return jornada_ean(pg, navegou, eans)
+        return {"jornada": nome, "ok": False, "falhas": [f"jornada desconhecida: {nome}"],
+                "recargas": None, "passos": []}
+    except Exception as e:
+        return {"jornada": nome, "ok": False,
+                "falhas": [f"a jornada quebrou: {type(e).__name__}: {str(e)[:200]}"],
+                "recargas": None, "passos": []}
+    finally:
+        pg.close()
+
+
+def main(so=None):
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("PULADO: sem Playwright nesta máquina — as jornadas NÃO foram medidas.")
+        return 0
+    if not os.path.exists(CHROMIUM):
+        print(f"PULADO: sem Chromium em {CHROMIUM} — as jornadas NÃO foram medidas.")
+        return 0
+    pasta = os.environ.get("JN_PASTA") or tempfile.mkdtemp(prefix="checar_jn_")
+    caminho = os.path.join(pasta, "app.py")
+    with open(caminho, "w", encoding="utf-8") as fh:
+        fh.write(APP.format(raiz=RAIZ, n_prod=N_PRODUTOS, n_mov=N_MOVIMENTOS, nome=NOME_REAL, n_anu=N_ANUNCIOS, n_env=N_ENVIOS))
+    porta = _porta_livre()
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "streamlit", "run", caminho, "--server.port", str(porta),
+         "--server.headless", "true", "--browser.gatherUsageStats", "false",
+         "--server.fileWatcherType", "none"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=pasta)
+    resultados = []
+    try:
+        sys.path.insert(0, RAIZ)
+        import estoque_tela as _ET
+        eans = []
+        for i in range(N_PRODUTOS):
+            corpo = f"789{i:09d}"
+            s = sum(int(c) * (3 if k % 2 else 1) for k, c in enumerate(corpo))
+            eans.append(corpo + str((10 - s % 10) % 10))
+        with sync_playwright() as p:
+            nav = p.chromium.launch(executable_path=CHROMIUM)
+            for nome in (so or JORNADAS):
+                r = _rodar_uma(nav, nome, porta, eans, pasta, _ET)
+                if not r["ok"] and so_tempo(r["falhas"]):
+                    # FALHA SÓ DE TEMPO SE REPETE UMA VEZ: o `conferir` roda os
+                    # verificadores em paralelo, e uma passada lenta por carga
+                    # da máquina não é defeito. Lenta duas vezes, reprova —
+                    # com os dois tempos à vista.
+                    r2 = _rodar_uma(nav, nome, porta, eans, pasta, _ET)
+                    r2["primeira"] = r["falhas"]
+                    r = r2
+                r["chave"] = nome
+                resultados.append(r)
+            nav.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            proc.kill()
+    falhas = 0
+    for r in resultados:
+        ts = [p["s"] for p in r["passos"] if p.get("s") is not None and p["passo"].startswith("bipe")]
+        num = (f" · bipes: mediana {sorted(ts)[len(ts) // 2]:.2f} s, pior {max(ts):.2f} s" if ts else "")
+        cl = [f"{p['passo'].replace('clique ', '')} {p['s']:.2f} s" for p in r["passos"]
+              if p.get("s") is not None and (p["passo"].startswith("clique") or p["passo"].startswith("arrastar"))]
+        num += (" · " + ", ".join(cl)) if cl and not ts else ""
+        conhecida = VERMELHAS_CONHECIDAS.get(r.get("chave"))
+        if conhecida and not r["ok"]:
+            print(f"CONHEC jornada {r['jornada']}{num} — vermelha conhecida: {conhecida}")
+        else:
+            print(("ok    " if r["ok"] else "FALHA ") + f"jornada {r['jornada']}{num}")
+            falhas += not r["ok"]
+        if conhecida and r["ok"]:
+            print(f"        AVISO: ficou VERDE — a correção subiu; tire «{r['chave']}» de "
+                  "VERMELHAS_CONHECIDAS")
+        for f in r["falhas"]:
+            print(f"        {f}")
+        if r.get("primeira"):
+            print("        (repetida: na 1ª vez, " + "; ".join(r["primeira"]) + ")")
+    if "--json" in sys.argv:
+        print("JSON=" + json.dumps(resultados, ensure_ascii=False))
+    print(f"\n{len(resultados)} jornada(s) · {falhas} com falha")
+    return 1 if falhas else 0
+
+
+if __name__ == "__main__":
+    _so = [a for a in sys.argv[1:] if not a.startswith("--")]
+    sys.exit(main(_so or None))

@@ -6713,6 +6713,48 @@ MUTACOES = [
         None,
         ["python3", "checar_tela.py"],
     ),
+    (
+        "Estoque: o cursor deixa de voltar à barra entre bipes (defeito 1 do dono, 25/12)",
+        "estoque_tela.py",
+        "    if (i && !digitando) i.focus({preventScroll: true});\n",
+        "    if (false) i.focus({preventScroll: true});\n",
+        ["python3", "checar_jornadas.py", "saida"],
+    ),
+    (
+        "Extratos: o Salvar da fila deixa de gravar a finalidade (jornadas, 25/12)",
+        "extratos_tela.py",
+        "    n, erro = _fv.salvar_varios(respostas, usuario_logado)\n",
+        "    n, erro = len(respostas), \"\"\n",
+        ["python3", "checar_jornadas.py", "extratos"],
+    ),
+    (
+        "Anúncios: «Marcar só os ativos» deixa de marcar (jornadas, 25/12)",
+        "anuncios_tela.py",
+        "    marcar_so_ativos(st.session_state.get(\"anu_linhas\") or [], _mapa_ativos(), contas)\n",
+        "    pass\n",
+        ["python3", "checar_jornadas.py", "anuncios"],
+    ),
+    (
+        "medidor: o token do login (_s) volta a ir para o registro da tela",
+        "medidor_tela.py",
+        "    partes = [str(v) for k, v in qp.items() if k not in FORA_DA_URL and str(v).strip()]\n",
+        "    partes = [str(v) for k, v in qp.items() if str(v).strip()]\n",
+        ["python3", "medidor_tela.py"],
+    ),
+    (
+        "medidor: o começo da passada some do app.py (nada mais é medido)",
+        "app.py",
+        "    _med.inicio(st.session_state, st.query_params)\n",
+        "    pass\n",
+        ["python3", "medidor_tela.py"],
+    ),
+    (
+        "medidor: toda passada vira «lenta» e a aba enche de ruído",
+        "medidor_tela.py",
+        "    if segundos is not None and segundos > LIMITE_S:\n",
+        "    if segundos is not None and segundos >= 0:\n",
+        ["python3", "medidor_tela.py"],
+    ),
 ]
 
 
