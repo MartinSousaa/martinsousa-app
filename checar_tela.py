@@ -5043,6 +5043,44 @@ def _lembrete_pago_no_extrato(conta):
 
 
 
+def _completar_nomes_na_tela(conta):
+    """25/12, opção A: a reimportação do Itaú mostra quantas linhas gravadas
+    sem nome vão ganhar o nome e quantas mudam de finalidade, ANTES do clique;
+    o botão grava pelo callback. Só a planilha é trocada."""
+    import extratos_tela as _et_c
+    import lancamentos as _lan_c
+    _txt, _bot = [], []
+    _g = (_lan_c.carregar, _lan_c.finalidades_que_mudam)
+    _st_antes = _et_c.st
+    try:
+        f = instalar()
+        f.info = lambda t, *a, **k: _txt.append(str(t))
+        f.caption = lambda t, *a, **k: _txt.append(str(t))
+        f.button = lambda rot, *a, **k: (f._registra("button", k), _bot.append((rot, k)), False)[2]
+        _et_c.st = f
+        _gr = [{"id": i["id"], "conta": "itau-0099659-5", "data": "2026-12-18", "descricao": "BOLETO PAGO",
+                "favorecido": "", "valor": -1408.44, "finalidade": "FLEX", "fixada": "",
+                "observacao": "", "tipo": "boleto", "justificativa": ""}
+               for i in _lan_c.com_identidade([{"data": "2026-12-18", "descricao": "BOLETO PAGO",
+                                                "valor": -1408.44}], "itau-0099659-5")]
+        _lan_c.carregar = lambda: _gr
+        _lan_c.finalidades_que_mudam = lambda g, p: [(dict(g[0], favorecido="TM LOGISTICA"), "FLEX", "SERVIÇO")]
+        _et_c._completar_nomes_da_tela(
+            [{"data": "2026-12-18", "descricao": "BOLETO PAGO", "valor": -1408.44,
+              "favorecido": "TM LOGISTICA"}], "itau-0099659-5", _lan_c, "leo", "Extrato_LG.xlsx")
+        _j = " ".join(_txt)
+        conta("Extratos: a reimportação mostra quantas linhas ganham o nome e quantas mudam, antes do clique (25/12)",
+              "1 lançamento(s) já gravado(s) estão sem o nome" in _j and "1 mudam de finalidade" in _j
+              and len(_bot) == 1 and _bot[0][1].get("on_click") is _et_c._completar_nomes, _j[-200:])
+    except (_Rerun, _Parou):
+        conta("Extratos: completar o nome — a tela monta", True, "")
+    except Exception as e:
+        conta("Extratos: completar o nome — a tela monta", False, f"{type(e).__name__}: {e}")
+    finally:
+        _lan_c.carregar, _lan_c.finalidades_que_mudam = _g
+        _et_c.st = _st_antes
+
+
 def _amostra_ml_no_admin(conta):
     """24/10: Registros › Mercado Livre › "Baixar amostra" — a resposta inteira
     do ML vai num arquivo, sem token, e a leitura só roda no clique. Só a rede
@@ -5732,6 +5770,7 @@ def main():
     _celular(conta)
     _rastreio_etiquetas(conta)
     _lembrete_pago_no_extrato(conta)
+    _completar_nomes_na_tela(conta)
     print(f"\n{'ok    a tela monta' if not falhas else 'FALHA'} "
           f"· {len(falhas)} tela(s) quebrada(s)")
     return 1 if falhas else 0
