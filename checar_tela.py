@@ -4303,6 +4303,48 @@ def _visao_dre(conta):
         conta("DRE: a aba Fluxo de caixa desenha de onde veio, para onde foi e lucro × caixa",
               all(t in _jf for t in ("De onde veio", "Para onde foi", "Lucro da DRE × geração de caixa",
                                      "ainda não guarda o saldo")), _jf[:300])
+        # ── 2b (25/12): A ABA TORNEIRAS, antes e depois do clique ─────────
+        # Antes: o botão (callback, sem st.rerun) e o convite no lugar do
+        # valor. Depois: o valor medido, no resumo do topo e na aba. A
+        # leitura pesada (Trello + ponto) é trocada por um duplo.
+        def _torneiras(marcado):
+            _tx, _bt = [], []
+            _f3 = instalar()
+            _f3.markdown = lambda t, *a, **k: _tx.append(str(t))
+            _f3.warning = lambda t, *a, **k: _tx.append(str(t))
+            _f3.selectbox = lambda rot, opcoes, *a, **k: list(opcoes)[k.get("index", 0) or 0]
+            _f3.radio = (lambda rot, opcoes, *a, **k:
+                         "DRE" if k.get("key") == "vg_aba" else
+                         ("🚰 Torneiras abertas" if k.get("key") == "dre_aba"
+                          else list(opcoes)[k.get("index", 0) or 0]))
+            _f3.multiselect = lambda rot, opcoes, *a, **k: []
+            _f3.button = lambda rot, *a, **k: (_f3._registra("button", k), _bt.append(k), False)[2]
+            _vg_d.st = _f3
+            _dre.st = _f3
+            _dre.dados.clear()
+            if marcado:
+                # Marca TODOS os períodos possíveis: a tela escolhe o seu.
+                for _m1 in range(1, 13):
+                    for _m2 in range(_m1, 13):
+                        for _an in (2025, 2026, 2027):
+                            _f3.session_state[_dre.chave_trabalho(_an, _m1, _m2)] = True
+            _vg_d.pagina("leo")
+            return " ".join(_tx), _bt
+        _g_tp = _dre.trabalho_do_periodo
+        try:
+            _dre.trabalho_do_periodo = lambda meses: (
+                {"valor": 4321.0, "falta": "", "detalhe": {"leo": 4321.0}},
+                {"valor": 123.0, "falta": "", "detalhe": {"CORREÇÕES/RETRABALHOS: 0 PONTOS · leo": 123.0}})
+            _j_a, _b_a = _torneiras(False)
+            _j_d, _b_d = _torneiras(True)
+        finally:
+            _dre.trabalho_do_periodo = _g_tp
+        conta("DRE 2b: antes do clique, o botão (callback, sem st.rerun) e o convite no lugar do valor",
+              any(b.get("key") == "dre_trab_medir" and b.get("on_click") is _dre._medir_trabalho for b in _b_a)
+              and "Medir ociosidade e retrabalho" in _j_a and "R$ 4.321" not in _j_a, str(_b_a)[:200])
+        conta("DRE 2b: depois do clique, o valor medido na aba e no total, e o botão some",
+              "R$ 4.321" in _j_d and "R$ 123" in _j_d
+              and not any(b.get("key") == "dre_trab_medir" for b in _b_d), _j_d[:200])
     except (_Rerun, _Parou):
         conta("DRE: a tela monta", True, "")
     except Exception as e:

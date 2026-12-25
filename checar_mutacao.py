@@ -6840,6 +6840,55 @@ MUTACOES = [
         '11/12/2026|PIX ENVIADO|PESSOA B|123.456.' '789-09|-150.0|\n',
         ["python3", "checar_alcance.py"],
     ),
+    (
+        "a torneira de ociosidade volta a contar quem esta sem salario como custo zero calado (2b, 25/12)",
+        "torneiras.py",
+        '    falta = (f"sem salário cadastrado, fora da soma: {\', \'.join(sorted(sem))}" if sem else "")\n',
+        '    falta = ""\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "o retrabalho volta a somar toda coluna, e nao so as de correcao (2b, 25/12)",
+        "torneiras.py",
+        '                if not eh_retrabalho(col):\n',
+        '                if False:\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "a correcao de fotos deixa de contar como retrabalho (2b, 25/12)",
+        "torneiras.py",
+        'COLUNAS_RETRABALHO = ("CORREÇÕES/RETRABALHOS: 0 PONTOS", "CORREÇÃO DE FOTOS: 0 PONTOS")\n',
+        'COLUNAS_RETRABALHO = ("CORREÇÕES/RETRABALHOS: 0 PONTOS",)\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "com_trabalho volta a mexer na lista do cache da DRE (2b, 25/12)",
+        "torneiras.py",
+        '    novas = [dict(t) for t in lista or []]\n',
+        '    novas = list(lista or [])\n',
+        ["python3", "torneiras.py"],
+    ),
+    (
+        "o valor da hora da DRE volta a ter uma conta propria, diferente do holerite (2b, 25/12)",
+        "folha_mes.py",
+        '    return salario / (float(horas_do_mes_min) / 60) if salario and horas_do_mes_min else 0.0\n',
+        '    return salario / (float(horas_do_mes_min) / 50) if salario and horas_do_mes_min else 0.0\n',
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        "a leitura no clique volta a ler a ociosidade na chave errada (2b, 25/12)",
+        "dre.py",
+        '        ocio[ym] = {u: float((r or {}).get("ociosidade_min") or 0) for u, r in o.items()}\n',
+        '        ocio[ym] = {u: float((r or {}).get("ocio_min") or 0) for u, r in o.items()}\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "o clique em Medir ociosidade e retrabalho volta a nao mudar nada na tela (2b, 25/12)",
+        "dre.py",
+        '    if st.session_state.get(_k_trab):\n        torn, torn_ant = _com_trabalho_medido(ano, m_ini, m_fim, torn, torn_ant)\n',
+        '    if False:\n        torn, torn_ant = _com_trabalho_medido(ano, m_ini, m_fim, torn, torn_ant)\n',
+        ["python3", "checar_tela.py"],
+    ),
 ]
 
 

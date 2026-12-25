@@ -96,6 +96,22 @@ def semanas_com_falta(datas_iso):
     return len(sem)
 
 
+def valor_da_hora(salario, horas_do_mes_min):
+    """O valor da hora: salário ÷ horas do período. Pura.
+
+    UM NOME, UMA RESPOSTA: o holerite (`apurar`) e a DRE (torneiras de
+    ociosidade e retrabalho, 2b) leem daqui."""
+    salario = float(salario or 0)
+    return salario / (float(horas_do_mes_min) / 60) if salario and horas_do_mes_min else 0.0
+
+
+def horas_do_periodo(ano, mes, jornada=480.0):
+    """As horas (em minutos) do período que paga (ano, mes): dias úteis do
+    dia 30 ao 29 × jornada — o divisor do valor da hora de `apurar`."""
+    ini, fim = periodo(ano, mes)
+    return _dias_uteis(ini, fim) * float(jornada or 480.0)
+
+
 def apurar(salario, trab_min, abono_min, devido_min, banco_anterior_min=0.0,
            faltas_dia_inteiro=(), fechado=False, domingo_nas=(), horas_do_mes_min=None):
     """O salário de uma pessoa no mês. Pura.
@@ -126,7 +142,7 @@ def apurar(salario, trab_min, abono_min, devido_min, banco_anterior_min=0.0,
     # seria um salário errado em silêncio.
     if not horas_do_mes_min:
         raise ValueError("apurar: falta horas_do_mes_min (dias úteis do mês × jornada)")
-    valor_hora = salario / (float(horas_do_mes_min) / 60) if salario else 0.0
+    valor_hora = valor_da_hora(salario, horas_do_mes_min)
     desc_h = reais(negativo, salario, horas_do_mes_min)
     _faltas = {str(x)[:10] for x in faltas_dia_inteiro or ()}
     semanas = semanas_com_falta([x for x in domingo_nas or () if str(x)[:10] in _faltas])
@@ -797,6 +813,12 @@ if __name__ == "__main__":
        and _r2[_u]["folha"]["salario_pagar"] == 2780.68)
     ok("cadeia: quem não tem salário na folha fica de fora, e não recebendo zero",
        all(v is None for k, v in _r.items() if k != _u))
+    ok("valor da hora: salário ÷ horas; sem salário ou sem horas, zero (e não erro)",
+       valor_da_hora(2200, 176 * 60) == 12.5 and valor_da_hora(0, 9600) == 0.0
+       and valor_da_hora(2200, 0) == 0.0)
+    ok("horas do período: dias úteis do 30 ao 29 × jornada (o divisor do holerite)",
+       horas_do_periodo(2026, 12) == _dias_uteis(*periodo(2026, 12)) * 480.0
+       and horas_do_periodo(2026, 12, 420) == _dias_uteis(*periodo(2026, 12)) * 420.0)
     ok("valor-hora = salário ÷ horas do mês (176h → R$ 12,50; 152h → R$ 14,47)",
        _ap(2200, 0, 0, 0)["valor_hora"] == 12.5
        and round(apurar(2200, 0, 0, 0, horas_do_mes_min=19 * 480)["valor_hora"], 2) == 14.47)
