@@ -336,6 +336,10 @@ def _estoque(usuario_logado=None):
 SUBTELAS_OPERACIONAL = {
     "🔄 Devoluções": _devolucoes,
     "📦 Estoque":    _estoque,
+    # Dono, 25/12: os pedidos a enviar de cada plataforma (Flex e demais) e a
+    # ordem de separação para imprimir. Sem trava de dono: é o trabalho da
+    # expedição, que também vê este Operacional.
+    "🚚 Envios do dia": lambda u: _abrir_tela("envios_do_dia_tela", u),
     # Dono, 20/10: "análise de gargalos não deveria estar no financeiro, ele
     # deveria estar no operacional" — é trabalho da equipe, não dinheiro.
     # A trava de dono continua na própria página (`gargalos_tela.pagina`).
