@@ -1115,8 +1115,10 @@ if __name__ == "__main__":
         _lc_j.gravar([
             {"data": "2026-12-22", "valor": -350.0, "descricao": "PIX ENVIADO FORNECEDOR",
              "finalidade": "MERCADORIA", "justificativa": "Canecas <b>R$ 3,50</b> e $ 2"},
-            {"data": "2026-12-23", "valor": -80.0, "descricao": "PIX ENVIADO GRAFICA",
+            {"data": "2026-12-23", "valor": -180.0, "descricao": "PIX ENVIADO GRAFICA",
              "finalidade": "SERVIÇO"},
+            {"data": "2026-12-23", "valor": -400.0, "descricao": "CH COMPENSADO 001 000610",
+             "finalidade": "CHEQUES"},
             {"data": "2026-12-23", "valor": -500.0, "descricao": "TED MESMA TITULARIDADE",
              "finalidade": "TRANSFERENCIA ENTRE CONTAS"},
             {"data": "2026-12-23", "valor": -19.8, "descricao": "IOF ADICIONAL",
@@ -1131,8 +1133,10 @@ if __name__ == "__main__":
     _hj = justificativas_html(_lj)
     ok("justificativa: a DRE detalhada mostra o que é, escapado (tag e $)",
        "Canecas &lt;b&gt;R&#36; 3,50&lt;/b&gt; e &#36; 2" in _hj and "<b>R$" not in _hj)
-    ok("justificativa: a que falta aparece com ⚠️ e a contagem (serviço e o IOF de 22/12+)",
-       "⚠️ falta justificar: 2 saída(s)" in _hj and _hj.count("⚠️ falta justificar</span>") == 2)
+    # 25/12: só onde pesa na DRE — o juro/IOF (fora do operacional) não pede.
+    ok("justificativa: a que falta aparece com ⚠️ e a contagem (o serviço e o cheque; o IOF não)",
+       "⚠️ falta justificar: 2 saída(s)" in _hj and _hj.count("⚠️ falta justificar</span>") == 2
+       and "IOF ADICIONAL" not in _hj)
     ok("justificativa: a transferência (isenta) e o passado (antes de 22/12) ficam fora",
        "TED MESMA" not in _hj and "POSTO SHELL" not in _hj)
     ok("justificativa: a DRE detalhada leva o bloco quando recebe os lançamentos",
@@ -1150,8 +1154,8 @@ if __name__ == "__main__":
     finally:
         globals()["_devolucoes"], globals()["_movs_estoque"] = _g_tj
     _htj = torneiras_html(_tj)
-    ok("justificativa: a torneira de juros lista as linhas do extrato e o que falta dizer",
-       "IOF ADICIONAL" in _htj and "⚠️ falta justificar" in _htj
+    ok("justificativa: a torneira de juros lista as linhas do extrato (o juro não pede justificativa)",
+       "IOF ADICIONAL" in _htj and "⚠️ falta justificar" not in _htj
        and all(l.strip() for l in _htj.split("\n")))
 
     print(f"\nfalhas: {falhas}")

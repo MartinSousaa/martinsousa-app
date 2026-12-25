@@ -173,6 +173,19 @@ def numero_do_cheque(descricao):
     return str(int(numeros[-1]))
 
 
+# Os CNPJs do grupo (dono via Triagem, 25/12). Só os dígitos.
+CNPJS_DO_GRUPO = {"40669811000102": "LITTLE GLASS", "42831536000107": "MARTINSOUSA"}
+
+
+def entrada_do_grupo(lanc):
+    """Entrada no Itaú vinda de empresa do grupo (pelo CNPJ do extrato)? Pura."""
+    try:
+        v = float(lanc.get("valor") or 0)
+    except (TypeError, ValueError):
+        return False
+    return v > 0 and re.sub(r"\D", "", str(lanc.get("cnpj") or "")) in CNPJS_DO_GRUPO
+
+
 def ler(dados):
     """(lançamentos, cabeçalho, erro) do `.xlsx` do Itaú.
 
@@ -240,6 +253,10 @@ def ler(dados):
                 "cheque": numero_do_cheque(desc),
                 "cartao": qual_cartao(desc),
             })
+            if entrada_do_grupo(linhas[-1]):
+                import lancamentos as _lc_g
+                linhas[-1]["finalidade"] = _lc_g.FINALIDADE_CONTA_DO_GRUPO
+                linhas[-1]["observacao"] = _lc_g.OBS_CONTA_DO_GRUPO
         cabecalho["_linhas_com_data"] = com_data
         cabecalho["saldos"] = saldos
         # O que a FONTE tem contra o que foi LIDO (Forma 10): linhas do
@@ -281,6 +298,13 @@ if __name__ == "__main__":
         falhas += not cond
         print(("ok    " if cond else "FALHA ") + nome)
 
+    # 25/12: entrada de empresa do grupo, pelo CNPJ como o extrato escreve.
+    ok("entrada do grupo: CNPJ da LG e da MS com pontuação; saída e outro CNPJ não",
+       entrada_do_grupo({"valor": 3086.76, "cnpj": "40.669.811/0001-02"})
+       and entrada_do_grupo({"valor": 1574.7, "cnpj": "42.831.536/0001-07"})
+       and not entrada_do_grupo({"valor": -1200.0, "cnpj": "42.831.536/0001-07"})
+       and not entrada_do_grupo({"valor": 2000.0, "cnpj": "58.445.393/0001-27"})
+       and not entrada_do_grupo({"valor": 10.0, "cnpj": ""}))
     ok("cheque compensado e reconhecido",
        classificar("CH COMPENSADO 001 000504") == "cheque")
     ok("o numero do cheque sai sem zeros a esquerda",

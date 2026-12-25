@@ -661,6 +661,8 @@ def _processar(arq, _itau, _inter, _fv, _lan, usuario_logado):
         return []
     _gravar_saldos_do_arquivo(cab, conta, nome)
 
+    _completar_nomes_da_tela(classificados, conta, _lan, usuario_logado, nome)
+
     _periodo = cab.get("periodo") or cab.get("período") or ""
     st.success(
         f"**{nome}** · {conta} · {_periodo}  \n"
@@ -1040,7 +1042,10 @@ def fila_dos_gravados(lancamentos, cadastro=None):
             d["conta"] = (d["conta"] + " e " + _conta) if d["conta"] else _conta
         d["itens"].append({"data": str(l.get("data") or ""),
                            "descricao": str(l.get("descricao") or "")[:80],
-                           "valor": abs(v), "conta": _conta})
+                           "valor": abs(v), "conta": _conta,
+                           # A compra que a linha mostra é ESTA: a justificativa
+                           # vai só para ela (dono, 25/12).
+                           "id": str(l.get("id") or "")})
     return sorted(porta.values(), key=lambda x: -x["total"])
 
 
@@ -1205,6 +1210,56 @@ def _gravar_saldos_do_arquivo(cab, conta, nome_arq):
         st.caption(f"🏦 {nome_arq}: {n} saldo(s) de fim de dia guardado(s).")
 
 
+_MSG_COMPLETAR = "ext_compl_msg"
+
+
+def _completar_nomes(por_id, usuario_logado, grupo=()):
+    """O clique do «Completar o nome». Callback: grava antes do redesenho."""
+    import lancamentos as _lan_c
+    n, erro = _lan_c.completar_favorecidos(por_id, usuario_logado, grupo)
+    st.session_state[_MSG_COMPLETAR] = (
+        ("error", f"Não completei os nomes: {erro}") if erro else
+        ("success", f"✍️ Nome completado em {n} lançamento(s) já gravado(s)."))
+
+
+def _completar_nomes_da_tela(classificados, conta, _lan, usuario_logado, nome_arq):
+    """O PASSADO DO ITAÚ (opção A, 25/12): a linha já gravada SEM nome que
+    este arquivo traz com nome. Mostra ANTES quantas finalidades mudam, e só
+    grava no clique — e só o nome."""
+    _msg = st.session_state.pop(_MSG_COMPLETAR, None)
+    if _msg:
+        (st.error if _msg[0] == "error" else st.success)(_msg[1])
+    try:
+        _grav = _lan.carregar()
+        por_id = _lan.nomes_a_completar(classificados, conta, _grav)
+        grupo = _lan.do_grupo_a_marcar(classificados, conta, _grav)
+        muda = _lan.finalidades_que_mudam(_grav, por_id, grupo) if (por_id or grupo) else []
+    except Exception as e:
+        st.caption(f"Não conferi os nomes das linhas já gravadas: {type(e).__name__}")
+        return
+    if not por_id and not grupo:
+        return
+    _n_ml = sum(1 for _d, _a, _b in muda if str(_b).upper() == "MERCADO LIVRE")
+    st.info(_rot.tela(
+        f"✍️ **{len(por_id)} lançamento(s) já gravado(s) estão sem o nome** que este "
+        f"arquivo traz"
+        + (f", e {len(grupo)} são entrada de empresa do grupo (viram transferência entre "
+           f"contas)" if grupo else "")
+        + f". Completar grava só isso — finalidade fixada, lápis e justificativa ficam "
+        f"como estão. **{len(muda)} mudam de finalidade**, {_n_ml} para MERCADO LIVRE."))
+    if muda:
+        import pandas as pd
+        with st.expander(f"Ver as {len(muda)} que mudam de finalidade", expanded=False):
+            st.dataframe(pd.DataFrame([{
+                "data": d.get("data", ""), "nome": d.get("favorecido", "")[:50],
+                "valor": d.get("valor", 0.0), "hoje": a or "—", "passa a ser": b or "—"}
+                for d, a, b in muda]), use_container_width=True, hide_index=True,
+                column_config={"valor": st.column_config.NumberColumn(format="R$ %.2f")})
+    st.button(f"✍️ Completar {len(set(por_id) | set(grupo))} lançamento(s)",
+              key=f"ext_compl_{conta}_{nome_arq}", on_click=_completar_nomes,
+              args=(por_id, usuario_logado, sorted(grupo)))
+
+
 def _fixos_cadastrados():
     """(custo fixo, assinaturas) como listas de dicionários. [] na falha."""
     try:
@@ -1262,6 +1317,13 @@ def _perguntar(fila, _fv, usuario_logado):
     # demais sozinho"). A linha mostra a compra mais recente daquele nome; as
     # outras parcelas e compras do mesmo nome são preenchidas junto.
     _rep = [representante(i) for i in fila]
+    # A SUGESTÃO: o último texto escrito para o mesmo nome (dono, 25/12).
+    # `carregar` tem cache de 2 min — não vai ao Google a cada tecla.
+    try:
+        import lancamentos as _lan_sug
+        _ultimas = ultimas_justificativas(_lan_sug.carregar())
+    except Exception:
+        _ultimas = {}
     df = pd.DataFrame([{
         "marcar": chave_do_item(i) in _sug,
         "nome": (str(i.get("favorecido") or "")[:40] + " · sem destinatário no extrato"
@@ -1280,6 +1342,7 @@ def _perguntar(fila, _fv, usuario_logado):
         "item": (f"{_casa_fx[chave_do_item(i)][2]} › {_casa_fx[chave_do_item(i)][3]}"
                  if chave_do_item(i) in _casa_fx else SEM_ITEM),
         JUSTIF: "",
+        "sugestão": sugestao_para(i.get("favorecido"), _ultimas),
         "reconhecido": (_sug.get(chave_do_item(i)) or ("", ""))[1],
         "onde": str(i.get("conta") or "")[:60],
     } for i, r in zip(fila, _rep)])
@@ -1294,7 +1357,7 @@ def _perguntar(fila, _fv, usuario_logado):
         editado = st.data_editor(
             df, use_container_width=True, hide_index=True, key="ext_fila_ed",
             disabled=["nome", "compra", "data", "valor", "preenche junto",
-                      "sentido", "período", "reconhecido", "onde"],
+                      "sentido", "período", "sugestão", "reconhecido", "onde"],
             column_config={
                 "marcar": st.column_config.CheckboxColumn("✔", width="small"),
                 "compra": st.column_config.TextColumn("Compra", width="large"),
@@ -1317,9 +1380,11 @@ def _perguntar(fila, _fv, usuario_logado):
                          "uma vez, o nome passa a ser reconhecido sozinho."),
                 JUSTIF: st.column_config.TextColumn(
                     JUSTIF_ROTULO, max_chars=300,
-                    help="O que é este gasto. Vale para todas as compras desta "
-                         "linha; para escrever uma a uma, use o lápis de "
-                         "«Lançamentos do mês»."),
+                    help="O que é ESTA compra (a da coluna Compra). As outras "
+                         "do mesmo nome ficam no lápis de «Lançamentos do mês»."),
+                "sugestão": st.column_config.TextColumn(
+                    "Última justificativa deste nome",
+                    help="Só sugestão: copie para a coluna ao lado se servir."),
             })
         enviou = c2.form_submit_button("💾 Salvar", type="primary",
                                        use_container_width=True)
@@ -1458,9 +1523,8 @@ def representante(item):
     {"descricao", "data", "valor"}. Sem `itens` (fila antiga), cai no
     exemplo e no total — que, com um lançamento só, é o valor dele.
     """
-    itens = [it for it in (item.get("itens") or []) if isinstance(it, dict)]
-    if itens:
-        it = max(itens, key=lambda x: str(x.get("data") or ""))
+    it = compra_da_linha(item)
+    if it:
         d = str(it.get("data") or "")
         return {"descricao": str(it.get("descricao") or "")[:80],
                 "data": (f"{d[8:10]}/{d[5:7]}/{d[:4]}"
@@ -1528,13 +1592,23 @@ def texto_da_celula(v):
     return " ".join(str(v).split())
 
 
+def compra_da_linha(item):
+    """A compra que a linha da fila MOSTRA: a mais recente do nome. Pura.
+
+    Uma regra só: `representante` (o que a linha mostra) e
+    `justificativas_da_fila` (onde o texto é gravado) leem daqui.
+    """
+    itens = [it for it in (item.get("itens") or []) if isinstance(it, dict)]
+    return max(itens, key=lambda x: str(x.get("data") or "")) if itens else None
+
+
 def justificativas_da_fila(fila, linhas, gravados):
     """({id: texto}, quantas linhas não acharam compra gravada). Pura.
 
-    A linha da fila vale pelo NOME — e o texto vale para todas as compras
-    dela, como a finalidade ("preenche junto"). Para justificar uma a uma,
-    é o lápis de «Lançamentos do mês». A linha que já tem `ids` (a fila dos
-    gravados) usa os dela; a do arquivo casa pelo fato.
+    SÓ AQUELA COMPRA (dono, 25/12): a linha da fila junta as compras do mesmo
+    nome, e as do ML e da Amazon têm todas o mesmo nome — o texto de uma não
+    serve às outras. Vai para a compra que a linha mostra (`compra_da_linha`):
+    pelo id dela, ou, na fila do arquivo (sem id), pelo fato.
     """
     import lancamentos as _lan_j
     por_id, sem_par = {}, 0
@@ -1542,13 +1616,41 @@ def justificativas_da_fila(fila, linhas, gravados):
         txt = texto_da_celula((l or {}).get(JUSTIF))
         if not txt:
             continue
-        ids = list(item.get("ids") or []) or _lan_j.ids_das_compras(
-            item.get("itens"), item.get("sentido") or "saida", gravados)
+        it = compra_da_linha(item)
+        ids = ([it["id"]] if it and it.get("id") else
+               _lan_j.ids_das_compras([it] if it else [], item.get("sentido") or "saida", gravados)[:1])
         if not ids:
             sem_par += 1
         for i in ids:
             por_id[i] = txt
     return por_id, sem_par
+
+
+def ultimas_justificativas(gravados):
+    """{chave do nome: o último texto escrito para ele}. Pura.
+
+    É a SUGESTÃO da tela, numa coluna que não se edita: escrita na célula,
+    o Salvar a gravaria em toda compra sem ninguém ter lido.
+    """
+    import favorecidos as _fv_u
+    fora = {}
+    for g in sorted(gravados or [], key=lambda x: (str(x.get("data") or ""),
+                                                   str(x.get("atualizado_em") or ""))):
+        txt = texto_da_celula(g.get(JUSTIF))
+        nome = g.get("favorecido") or g.get("descricao") or ""
+        k = _fv_u.chave(_fv_u.sem_parcela(nome)) or str(nome).strip().upper()
+        if txt and k:
+            fora[k] = txt
+    return fora
+
+
+def sugestao_para(nome, ultimas):
+    """O último texto deste nome, ou "". Pura."""
+    import favorecidos as _fv_s
+    k = _fv_s.chave(_fv_s.sem_parcela(nome)) or str(nome or "").strip().upper()
+    return (ultimas or {}).get(k, "")
+
+
 FINS_COM_ITEM = ("CUSTO FIXO", "ASSINATURAS")
 
 
@@ -1641,6 +1743,10 @@ def _ver_mes(_fv, _lan, usuario_logado):
 
     import pandas as pd
     _falta = {l["id"] for l in _lan.falta_justificar(linhas)}
+    try:
+        _ultimas = ultimas_justificativas(_lan.carregar())
+    except Exception:
+        _ultimas = {}
     df = pd.DataFrame([{
         "apagar": False,
         "data": l["data"],
@@ -1650,6 +1756,8 @@ def _ver_mes(_fv, _lan, usuario_logado):
         "finalidade": l["finalidade"],
         "falta": "⚠️" if l["id"] in _falta else "",
         JUSTIF: l.get(JUSTIF, ""),
+        "sugestão": ("" if texto_da_celula(l.get(JUSTIF)) else
+                     sugestao_para(l.get("favorecido") or l.get("descricao"), _ultimas)),
         "id": l["id"],
     } for l in linhas])
 
@@ -1669,12 +1777,15 @@ def _ver_mes(_fv, _lan, usuario_logado):
                      "favorecido na aba Finalidades."),
             "falta": st.column_config.TextColumn(
                 "⚠️", disabled=True, width="small",
-                help="Falta justificar: saída gravada desde "
-                     "22/12/2026 sem dizer o que é."),
+                help="Falta justificar: cheque, ou saída de R$ 100 ou mais "
+                     "que pesa na DRE, gravada desde 22/12/2026."),
             JUSTIF: st.column_config.TextColumn(
                 JUSTIF_ROTULO, max_chars=300, width="large",
                 help="O que é este gasto. Não trava nada: sem ela, a "
                      "linha só fica marcada com ⚠️."),
+            "sugestão": st.column_config.TextColumn(
+                "Última deste nome", disabled=True,
+                help="Só sugestão: o último texto escrito para o mesmo nome."),
             "id": None,
         },
     )
@@ -2342,17 +2453,25 @@ if __name__ == "__main__":
         _lan_jt.carregar.clear()
     _fila_j = _enriquecer([{"favorecido": "Porta 2 Relógio + Jóias"}], _ext_j, "itau-0099275-0")
     _pj, _semj = justificativas_da_fila(_fila_j, [{JUSTIF: "Fornecedor de caixas"}], _grav_j)
-    ok("justificativa: a linha da fila (nome com + ( ) ?) vale para as compras dela",
-       len(_fila_j) == 1 and sorted(_pj) == sorted(g["id"] for g in _grav_j)
-       and set(_pj.values()) == {"Fornecedor de caixas"} and _semj == 0)
+    # 25/12: SÓ AQUELA COMPRA — a que a linha mostra (a mais recente).
+    _id_23 = next(g["id"] for g in _grav_j if g["data"] == "2026-12-23")
+    ok("justificativa: a linha da fila (nome com + ( ) ?) vale só para a compra que ela mostra",
+       len(_fila_j) == 1 and _pj == {_id_23: "Fornecedor de caixas"} and _semj == 0
+       and representante(_fila_j[0])["data"] == "23/12/2026")
     _pj2, _semj2 = justificativas_da_fila(_fila_j, [{JUSTIF: None}], _grav_j)
     ok("justificativa: linha da fila sem texto não grava nada", _pj2 == {} and _semj2 == 0)
     _pj3, _semj3 = justificativas_da_fila(_fila_j, [{JUSTIF: "x"}], [])
     ok("justificativa: compra não gravada é contada, e não some calada", _pj3 == {} and _semj3 == 1)
     _fg_j = fila_dos_gravados([dict(g, finalidade="") for g in _grav_j], {})
     _pj4, _ = justificativas_da_fila(_fg_j, [{JUSTIF: "y"}] * len(_fg_j), [])
-    ok("justificativa: a fila dos gravados usa os ids dela (sem casar pelo fato)",
-       sorted(_pj4) == sorted(g["id"] for g in _grav_j))
+    ok("justificativa: a fila dos gravados usa o id da compra mostrada (sem casar pelo fato)",
+       sorted(_pj4) == [_id_23])
+    # A SUGESTÃO: o último texto do mesmo nome, nunca escrito na célula.
+    _ult = ultimas_justificativas([dict(g, justificativa=t) for g, t in
+                                   zip(sorted(_grav_j, key=lambda x: x["data"]), ("caixa antiga", "caixa nova"))])
+    ok("justificativa: a sugestão é o ÚLTIMO texto do mesmo nome (com + ( ) ? no nome)",
+       sugestao_para("Porta 2 Relógio + Jóias", _ult) == "caixa nova"
+       and sugestao_para("Outro nome", _ult) == "")
 
     # O CODIGO DE SAIDA. Sem ele, quem le `returncode` ve este modulo como
     # aprovado SEMPRE — e o `conferir.py` e o `checar_mutacao.py` leem

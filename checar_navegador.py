@@ -34,7 +34,7 @@ import sys
 sys.path.insert(0, {raiz!r})
 import streamlit as st
 import clique
-aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque"], horizontal=True, key="home_aba")
+aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque", "Envios"], horizontal=True, key="home_aba")
 if aba == "Painel":
     # O PAINEL TEM CLIQUE PRÓPRIO, como a Home de verdade (28/10). Sem isto o
     # verificador não via o defeito: a escuta nascia na caixinha do Painel,
@@ -153,6 +153,30 @@ if aba == "Estoque":
                                         k[0] == p["id"] and _E.eh_full(k[1]) for k in _s) else "")
                                     for p in _db["p"]))
     _ET.pagina("t")
+
+if aba == "Envios":
+    # ENVIOS DO DIA (dono, 25/12): a tela de verdade, com a leitura já pronta
+    # e montada pela CADEIA real (`ml_a_enviar`/`shopee_a_enviar`), nome com
+    # símbolo. Só a rede é trocada: «Atualizar» lê do duplo, nunca do ML.
+    import envios_do_dia as _EV, envios_do_dia_tela as _EVT, placar_core as _pcv
+    from datetime import datetime as _dt
+    _ag = _dt.now(_pcv.FUSO)
+    _nm = "Porta 2 Relógio + Jóias"
+    _ml, _f1 = _EV.ml_a_enviar("ml1", [{{"id": 1, "status": "paid", "tags": [], "shipping": {{"id": 9}},
+        "order_items": [{{"quantity": 3, "item": {{"id": "MLB1", "title": _nm, "seller_sku": "MS-1"}}}}]}}],
+        {{"9": {{"status": "ready_to_ship", "logistic_type": "self_service"}}}}, _ag.date(), _ag.tzinfo)
+    _sh, _f2 = _EV.shopee_a_enviar("shp1", [{{"order_sn": "A", "order_status": "READY_TO_SHIP",
+        "shipping_carrier": "Entrega Diária", "ship_by_date": int(_ag.timestamp()),
+        "item_list": [{{"item_name": _nm, "model_sku": "MS-1", "model_quantity_purchased": 2}}]}}],
+        _ag.date(), _ag.tzinfo)
+    _res = {{"envios": _ml + _sh, "fora": {{"ML1": _f1}}, "bling_sits": [], "fontes": {{"ML1": ""}},
+            "avisos": [], "chamadas": {{"ML": 2}}, "cadastro": {{"MS-1": {{"nome": _nm, "foto": "", "fisico": 1}}}}}}
+    _EV.ler_tudo = lambda agora, *a, **k: dict(_res)
+    if not _EV.leitura().get("resultado"):
+        with _EV._TRAVA:
+            _EV._LEITURA.update({{"rodando": False, "inicio": _ag, "fim": _ag, "resultado": _res}})
+    st.session_state["envios_passadas"] = st.session_state.get("envios_passadas", 0) + 1
+    _EVT.pagina("Léo")
 
 # ── A URL GUARDA ONDE A PESSOA ESTA (dono, 15/12) ────────────────────────
 #
@@ -801,6 +825,54 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"estoque: troca com vários modelos e quantidades num envio só "
                   f"({_tdif}, lista={_tlista}, recargas={len(navegou) - 1})")
+            # ── ENVIOS DO DIA (dono, 25/12): a sub-aba e o botão de imprimir ─
+            # A ordem de separação se imprime DENTRO da folha (window.print):
+            # mede-se que o clique imprime e que nada recarrega o Studio.
+            pg.get_by_text("Envios", exact=True).first.click()
+            _ate(pg, "document.body.innerText.includes('Total a enviar')", 20000)
+            _b = pg.inner_text("body")
+            ok = ("Total a enviar: 2 pedidos · 5 un." in _b and "canal não reconhecido: Entrega Diária" in _b
+                  and "⚡ Flex: 1 pedido · 3 un." in _b and len(navegou) == 1)
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"envios: a sub-aba abre com os cartões e o canal não "
+                  f"reconhecido à vista (recargas={len(navegou) - 1})")
+            pg.get_by_role("button", name="🖨 Gerar ordem de separação").click()
+            _fr = None
+            for _ in range(40):
+                pg.wait_for_timeout(500)
+                _fr = next((f for f in pg.frames if "ORDEM DE SEPARAÇÃO" in (f.content() if f != pg.main_frame
+                                                                             else "")), None)
+                if _fr:
+                    break
+            _fol = _fr.inner_text("body") if _fr else ""
+            ok = (_fr is not None and "ORDEM DE SEPARAÇÃO — ML" in _fol and "Porta 2 Relógio + Jóias" in _fol
+                  and _fol.index("ORDEM DE SEPARAÇÃO — ML") < _fol.index("ORDEM DE SEPARAÇÃO — SHOPEE")
+                  and _fr.locator("a").count() == 0 and len(navegou) == 1)
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"envios: «Gerar ordem» abre a folha (ML antes da Shopee, nome "
+                  f"real, sem link) sem recarregar (folha={_fr is not None}, recargas={len(navegou) - 1})")
+            _imp = False
+            if _fr:
+                # Embrulhado numa função que devolve `true`: expressão que termina
+                # numa função o Playwright CHAMA — e contaria uma impressão a mais.
+                _fr.evaluate("(() => { window.__imprimiu = 0; "
+                             "window.print = () => { window.__imprimiu += 1 }; return true })()")
+                _fr.get_by_role("button", name="🖨 Imprimir").click()
+                pg.wait_for_timeout(800)
+                _imp = _fr.evaluate("window.__imprimiu") == 1
+            ok = _imp and len(navegou) == 1
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"envios: o botão 🖨 Imprimir IMPRIME a folha e não navega "
+                  f"(imprimiu={_imp}, recargas={len(navegou) - 1})")
+            pg.get_by_role("button", name="🔄 Atualizar").click()
+            pg.wait_for_timeout(3000)
+            pg.get_by_text("⚡ Flex", exact=True).first.click()
+            pg.wait_for_timeout(2500)
+            _b = pg.inner_text("body")
+            ok = "Atualizado às" in _b and len(navegou) == 1 and "Session State" not in _b
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"envios: Atualizar e o filtro Flex não recarregam a página "
+                  f"nem dão aviso amarelo (recargas={len(navegou) - 1})")
             # ── A RECARGA VOLTA PARA A MESMA TELA (dono, 15/12) ──────────
             #
             # O caminho do print dele: estava em Gestão > Operacional >

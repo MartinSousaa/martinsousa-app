@@ -782,6 +782,8 @@ def main():
         # por processo (`disparar*` recusa a segunda). A leitura leva o dono
         # (a sessao que pediu): o resultado so entra na tela dele.
         "pouco_estoque.py:_LEITURA": "leitura das vendas nas contas, uma por processo, com a sessao que pediu",
+        "envios_do_dia.py:_LEITURA": "os pedidos a enviar: UMA leitura por processo, a mesma para todos por 5 min",
+        "envios_do_dia.py:_ENVIO_FINAL": "envio do ML que ja saiu (shipped/delivered): nao se rele na proxima atualizacao",
         "pouco_estoque.py:_APLICANDO": "mudanca de estoque nas contas do ML e da Shopee, que sao de todos",
         # O indice dos anuncios (17/12) e das CONTAS, igual para todos; uma
         # atualizacao por processo (`em_fundo` recusa a segunda).
@@ -1077,6 +1079,29 @@ def main():
                     f"{_nome}:{_i} — marcador de conflito de merge no arquivo "
                     f"commitado. Resolver os `.py` que o git listou e esquecer "
                     f"o resto e a Forma 1 na resolucao de conflito.")
+                break
+
+    # ── 7b. CPF DE PESSOA NO REPOSITÓRIO (25/12) ───────────────────────────
+    #
+    # O teste da baixa dos lembretes levou linhas REAIS do extrato do Itaú para
+    # o código. Os nomes das pessoas viraram PESSOA A/B/C e os CPFs saíram —
+    # e esta varredura é o que impede que o próximo teste com dado real os
+    # traga de volta. Dado de banco de gente não vai para o repositório.
+    import re as _re_cpf
+    _rx_cpf = _re_cpf.compile(r"(?<![0-9])[0-9]{3}[.][0-9]{3}[.][0-9]{3}-[0-9]{2}(?![0-9])")
+    for _nome in sorted(_glob.glob("*.py") + _glob.glob("*.md")
+                        + _glob.glob("*.txt") + _glob.glob("*.toml")):
+        try:
+            with open(_nome, encoding="utf-8") as fh:
+                _linhas = fh.read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for _i, _l in enumerate(_linhas, 1):
+            if _rx_cpf.search(_l):
+                reprova(
+                    f"{_nome}:{_i} — um CPF (três grupos de 3 dígitos com ponto, traço e 2) no repositório. "
+                    f"Dado real de extrato em teste vai com a pessoa trocada por "
+                    f"PESSOA A/B/C e sem CPF (25/12).")
                 break
 
     # ── 4. O PROMPT DO PLANO ────────────────────────────────────────────────

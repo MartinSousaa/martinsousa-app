@@ -4999,6 +4999,72 @@ def _rastreio_etiquetas(conta):
         _pc_r.ALINHAMENTO_OLD.clear(); _pc_r.ALINHAMENTO_OLD.update(_g[4])
 
 
+def _envios_do_dia(conta):
+    """25/12: Operacional › Envios do dia, desenhada inteira com a leitura já
+    pronta (montada pela cadeia real: `ml_a_enviar`/`shopee_a_enviar`) e a
+    ordem de separação aberta. Só a rede é trocada; chave repetida explode."""
+    import envios_do_dia as _ev
+    import envios_do_dia_tela as _evt
+    from datetime import datetime as _dt_e
+    import placar_core as _pc_e
+    _g = (_evt.st, _ev.ler_tudo, dict(_ev._LEITURA))
+    _txt = []
+    try:
+        f = instalar()
+        for _k in ("markdown", "error", "warning", "caption", "info"):
+            setattr(f, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
+        _Falso.markdown = lambda self, t, *a, **kw: _txt.append(f"col:{t}")
+        # O duplo não tem fragmento chamável: aqui ele roda a função direto,
+        # como o Streamlit faz na passada da página.
+        f.fragment = lambda fn=None, **k: fn if fn is not None else (lambda g: g)
+        # A folha impressa vai num iframe (components.html): o duplo guarda o HTML.
+        import types as _ty_e
+        _g_cmp = sys.modules.get("streamlit.components.v1")
+        _cmp_e = _ty_e.SimpleNamespace(html=lambda h, **k: _txt.append("iframe:" + h))
+        sys.modules["streamlit.components.v1"] = _cmp_e
+        sys.modules["streamlit"].components = _ty_e.SimpleNamespace(v1=_cmp_e)
+        _evt.st = f
+        _ag = _dt_e.now(_pc_e.FUSO)
+        _nm = "Porta 2 Relógio + Jóias"
+        _ml, _f1 = _ev.ml_a_enviar("ml1", [{"id": 1, "status": "paid", "tags": [], "shipping": {"id": 9},
+            "order_items": [{"quantity": 3, "item": {"id": "MLB1", "title": _nm, "seller_sku": "MS-1"}}]}],
+            {"9": {"status": "ready_to_ship", "logistic_type": "self_service"}}, _ag.date(), _ag.tzinfo)
+        _sh, _f2 = _ev.shopee_a_enviar("shp1", [{"order_sn": "A", "order_status": "READY_TO_SHIP",
+            "shipping_carrier": "Entrega Diária", "ship_by_date": int(_ag.timestamp()),
+            "item_list": [{"item_name": _nm, "model_sku": "ZZ-9", "model_quantity_purchased": 2}]}],
+            _ag.date(), _ag.tzinfo)
+        _res = {"envios": _ml + _sh, "fora": {"ML1": _f1, "Shopee 1": _f2},
+                "bling_sits": [("Shein", 6, "Em aberto", 4)], "fontes": {"ML1": "", "Bling LG": "erro x"},
+                "avisos": ["ML2: teto"], "chamadas": {"ML": 2},
+                "cadastro": {"MS-1": {"nome": _nm, "foto": "F1", "fisico": 1}}}
+        _ev.ler_tudo = lambda agora, *a, **k: dict(_res)
+        with _ev._TRAVA:
+            _ev._LEITURA.clear()
+            _ev._LEITURA.update({"rodando": False, "inicio": _ag, "fim": _ag, "resultado": _res})
+        f.session_state["ev_ordem"] = _ev.ordem_html(_res["envios"], _res["cadastro"], "Léo", _ag)
+        _evt.pagina("Léo")
+        _t = "\n".join(_txt)
+        conta("Envios do dia: a tela monta com os cartões, o canal não reconhecido e o erro de cada conta",
+              "Total a enviar: 2 pedidos · 5 un." in _t and "canal não reconhecido: Entrega Diária" in _t
+              and "Bling LG: erro x" in _t and "ML2: teto" in _t, _t[:300])
+        conta("Envios do dia: a ordem de separação abre na própria tela, com o nome real",
+              "iframe:" in _t and "ORDEM DE SEPARAÇÃO — ML" in _t and _nm in _t, "")
+    except (_Rerun, _Parou):
+        conta("Envios do dia: a tela monta", True, "")
+    except Exception as e:
+        conta("Envios do dia: a tela monta", False, f"{type(e).__name__}: {e}")
+    finally:
+        _evt.st, _ev.ler_tudo = _g[0], _g[1]
+        if "_g_cmp" in locals():
+            if _g_cmp is None:
+                sys.modules.pop("streamlit.components.v1", None)
+            else:
+                sys.modules["streamlit.components.v1"] = _g_cmp
+        with _ev._TRAVA:
+            _ev._LEITURA.clear()
+            _ev._LEITURA.update(_g[2])
+
+
 def _lembrete_pago_no_extrato(conta):
     """23/10: o lembrete que o extrato já mostra pago sai do quadro, e o
     quadro diz numa linha o que tirou. Segunda 19/10: vencem o DAS, os demais
@@ -5051,6 +5117,44 @@ def _lembrete_pago_no_extrato(conta):
     finally:
         _lem2.carregar_feitos, _ch2.carregar, _no2.carregar, _lan2.do_mes = _g
 
+
+
+def _completar_nomes_na_tela(conta):
+    """25/12, opção A: a reimportação do Itaú mostra quantas linhas gravadas
+    sem nome vão ganhar o nome e quantas mudam de finalidade, ANTES do clique;
+    o botão grava pelo callback. Só a planilha é trocada."""
+    import extratos_tela as _et_c
+    import lancamentos as _lan_c
+    _txt, _bot = [], []
+    _g = (_lan_c.carregar, _lan_c.finalidades_que_mudam)
+    _st_antes = _et_c.st
+    try:
+        f = instalar()
+        f.info = lambda t, *a, **k: _txt.append(str(t))
+        f.caption = lambda t, *a, **k: _txt.append(str(t))
+        f.button = lambda rot, *a, **k: (f._registra("button", k), _bot.append((rot, k)), False)[2]
+        _et_c.st = f
+        _gr = [{"id": i["id"], "conta": "itau-0099659-5", "data": "2026-12-18", "descricao": "BOLETO PAGO",
+                "favorecido": "", "valor": -1408.44, "finalidade": "FLEX", "fixada": "",
+                "observacao": "", "tipo": "boleto", "justificativa": ""}
+               for i in _lan_c.com_identidade([{"data": "2026-12-18", "descricao": "BOLETO PAGO",
+                                                "valor": -1408.44}], "itau-0099659-5")]
+        _lan_c.carregar = lambda: _gr
+        _lan_c.finalidades_que_mudam = lambda g, p, grupo=(): [(dict(g[0], favorecido="TM LOGISTICA"), "FLEX", "SERVIÇO")]
+        _et_c._completar_nomes_da_tela(
+            [{"data": "2026-12-18", "descricao": "BOLETO PAGO", "valor": -1408.44,
+              "favorecido": "TM LOGISTICA"}], "itau-0099659-5", _lan_c, "leo", "Extrato_LG.xlsx")
+        _j = " ".join(_txt)
+        conta("Extratos: a reimportação mostra quantas linhas ganham o nome e quantas mudam, antes do clique (25/12)",
+              "1 lançamento(s) já gravado(s) estão sem o nome" in _j and "1 mudam de finalidade" in _j
+              and len(_bot) == 1 and _bot[0][1].get("on_click") is _et_c._completar_nomes, _j[-200:])
+    except (_Rerun, _Parou):
+        conta("Extratos: completar o nome — a tela monta", True, "")
+    except Exception as e:
+        conta("Extratos: completar o nome — a tela monta", False, f"{type(e).__name__}: {e}")
+    finally:
+        _lan_c.carregar, _lan_c.finalidades_que_mudam = _g
+        _et_c.st = _st_antes
 
 
 def _amostra_ml_no_admin(conta):
@@ -5742,6 +5846,8 @@ def main():
     _celular(conta)
     _rastreio_etiquetas(conta)
     _lembrete_pago_no_extrato(conta)
+    _envios_do_dia(conta)
+    _completar_nomes_na_tela(conta)
     print(f"\n{'ok    a tela monta' if not falhas else 'FALHA'} "
           f"· {len(falhas)} tela(s) quebrada(s)")
     return 1 if falhas else 0

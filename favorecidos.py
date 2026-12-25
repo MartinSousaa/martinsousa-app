@@ -16,11 +16,17 @@ A ARMADILHA QUE ESTE MÓDULO EVITA
 ---------------------------------
 Entrada com o nome da própria empresa NÃO é transferência entre contas: no
 extrato do Inter, "Pix recebido - LITTLE GLASS COMERCIO" é repasse do MERCADO
-LIVRE, e "MAREE INSTITUICAO DE PAGAMENTO" é a SHOPEE. Quem lê o nome e conclui
+LIVRE (a descrição traz "Cp :10573521", o ISPB do MERCADO PAGO INSTITUIÇÃO DE
+PAGAMENTO LTDA — dados abertos do Banco Central, dataset ir-10573521000191;
+a lista de participantes do Pix não abriu daqui para conferir, 25/12), e "MAREE INSTITUICAO DE PAGAMENTO" é a SHOPEE. Quem lê o nome e conclui
 "dinheiro meu indo de uma conta para outra" tira 30 mil de faturamento do mês
 — foi o que eu conclui antes de o dono mostrar a coluna FINALIDADE dele.
 
 Por isso a origem da entrada é cadastro, e não dedução pelo nome.
+
+NO ITAÚ É O CONTRÁRIO (dono via Triagem, 25/12): o mesmo nome, com o CNPJ da LG
+ou da MS, é dinheiro do grupo mudando de conta. Quem decide é a CONTA, e o
+leitor do Itaú trava a linha (`extrato_itau.entrada_do_grupo`).
 
 ONDE MORA
 ---------
@@ -522,6 +528,11 @@ def classificar(lancamentos, cadastro=None):
         sentido = l.get("sentido") or ("saida" if float(l.get("valor") or 0) < 0
                                        else "entrada")
         reg = casar(nome, cad, sentido)
+        # LINHA TRAVADA PELO SISTEMA (a entrada do grupo no Itaú, a quebra do
+        # ML) não ouve o cadastro: a regra dela é mais específica que o nome.
+        import lancamentos as _lc_t
+        if _lc_t._eh_fixada(l) and str(l.get("finalidade") or "").strip():
+            reg = None
         novo = dict(l)
         # Finalidade que o lançamento JÁ trazia não é apagada.
         #

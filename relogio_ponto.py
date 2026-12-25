@@ -2508,7 +2508,15 @@ if __name__ == "__main__":
                          "minutos_atraso": 0.0, "minutos_trabalhados": 242.0,
                          "faltou": False, "saldo_banco": 0.0,
                          "minutos_abonados": 30.0})
-        _pm2 = get_pontualidade_mes(_hj.year, _hj.month)[_u_rh]
+        # Hoje pode ser FERIADO (25/12): aí a regra «feriado não gera hora»
+        # zera o registro de hoje e o teste media o calendário, não a regra
+        # do dia fechado. Só nesta conta hoje deixa de ser feriado.
+        _g_fer_rh = _pc.nome_do_feriado
+        _pc.nome_do_feriado = lambda d: "" if d == _hj else _g_fer_rh(d)
+        try:
+            _pm2 = get_pontualidade_mes(_hj.year, _hj.month)[_u_rh]
+        finally:
+            _pc.nome_do_feriado = _g_fer_rh
         ok("as horas de hoje não entram nas horas fechadas",
            _pm2["min_trab_fechado"] == 480.0
            and _pm2["abono_fechado_min"] == 480.0
