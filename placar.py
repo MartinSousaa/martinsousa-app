@@ -2201,8 +2201,10 @@ def bloco_mapa_de_pontos(d, meta_eq):
     _vistas = ["Hoje, cartão a cartão", "Comparar com outro dia"]
     if st.session_state.get("pl_cartoes_vista") not in _vistas:
         st.session_state["pl_cartoes_vista"] = _vistas[0]
-    _vista = st.segmented_control("Ver", _vistas, key="pl_cartoes_vista",
-                                  label_visibility="collapsed") or _vistas[0]
+    import clique as _clq
+    _vista = st.segmented_control("Ver", _vistas, key="pl_cartoes_vista", label_visibility="collapsed",
+                                  on_change=_clq.repor_selecao,
+                                  args=("pl_cartoes_vista", st.session_state["pl_cartoes_vista"])) or _vistas[0]
 
     if _vista == _vistas[0]:
         st.caption(f"**{len(_cards)} cartões somam {_somam:,.0f} pts** · "

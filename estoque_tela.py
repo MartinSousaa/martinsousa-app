@@ -2919,8 +2919,11 @@ def _lateral_saida(movs, por_id, saldo, quem):
     todos os usuários, com «Mostrar mais 5», as peças da sessão e, no pé, os
     Excluídos numa caixa fechada."""
     ss = st.session_state
-    dest = st.segmented_control("Histórico de saída", list(HIST_DESTINOS), default="🛒 Venda",
-                                key="est_hist_dest", label_visibility="collapsed") or "🛒 Venda"
+    import clique as _clq
+    ss.setdefault("est_hist_dest", "🛒 Venda")
+    dest = st.segmented_control("Histórico de saída", list(HIST_DESTINOS), key="est_hist_dest",
+                                label_visibility="collapsed", on_change=_clq.repor_selecao,
+                                args=("est_hist_dest", ss.get("est_hist_dest") or "🛒 Venda")) or "🛒 Venda"
     tipo = HIST_DESTINOS[dest]
     n = int(ss.get("est_hist_n") or HIST_PASSO)
     lotes, total = historico_saida(movs, tipo, n)
@@ -3143,8 +3146,12 @@ CSS_SAIDA = ("<style>[data-testid='stHorizontalBlock']:has(.st-key-est_hist_caix
 def _saida(quem):
     ss = st.session_state
     # 1) AS VISTAS SOBEM PARA O TOPO (dono, 11/12, layout aprovado).
-    vista = st.segmented_control("Ver", VISTAS_SAIDA, default=VISTAS_SAIDA[0], key="est_sai_vista",
-                                 label_visibility="collapsed") or VISTAS_SAIDA[0]
+    import clique as _clq
+    ss.setdefault("est_sai_vista", VISTAS_SAIDA[0])
+    vista = st.segmented_control("Ver", VISTAS_SAIDA, key="est_sai_vista", label_visibility="collapsed",
+                                 on_change=_clq.repor_selecao,
+                                 args=("est_sai_vista", ss.get("est_sai_vista") or VISTAS_SAIDA[0])
+                                 ) or VISTAS_SAIDA[0]
     # 2) «Saída para» e «Buscar produto por» na MESMA linha.
     c_d, c_b = st.columns(2)
     c_d.segmented_control("Saída para", list(DESTINOS), default="🛒 Venda", key="est_dest")
@@ -4967,8 +4974,10 @@ def _pagina_do_modo(usuario_logado=None):
     # cadastro mudam de posição, o Streamlit os recria e o clique em
     # «CADASTRAR E DAR ENTRADA» vindo da Contagem se perdia.
     st.session_state.setdefault("est_modo", MODOS[0])
-    modo = st.segmented_control("Modo", MODOS, key="est_modo",
-                                label_visibility="collapsed") or MODOS[0]
+    import clique as _clq
+    modo = st.segmented_control("Modo", MODOS, key="est_modo", label_visibility="collapsed",
+                                on_change=_clq.repor_selecao,
+                                args=("est_modo", st.session_state.get("est_modo") or MODOS[0])) or MODOS[0]
     if modo in EM_CONSTRUCAO:
         st.info(f"**{modo}** é a {EM_CONSTRUCAO[modo]} do Estoque: o layout está aprovado "
                 f"(11/11) e ela está sendo construída. Por enquanto, só a Entrada funciona.")

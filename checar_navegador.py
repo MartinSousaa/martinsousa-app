@@ -952,6 +952,19 @@ def main():
                   f"saldo igual={_sal() == _s_ce}, recargas={len(navegou) - 1})")
             pg.get_by_text("✎ Editar este produto").click()
             pg.wait_for_timeout(2000)
+            # CLICAR NO MODO JÁ MARCADO (Testador, 25/12): o seletor desmarcava,
+            # a tela caía na Entrada sem nada aceso e o próximo bipe virava
+            # ENTRADA. Continua marcado, e a tela é a mesma.
+            pg.get_by_text("Inventário", exact=True).click()
+            pg.wait_for_timeout(2500)
+            _ativo_sel = lambda: pg.evaluate(
+                "() => [...document.querySelectorAll('.st-key-est_modo [data-testid$=\"segmented_controlActive\"]')]"
+                ".map(x => x.innerText).join('|')")
+            _sel_ok = "Inventário" in _ativo_sel() and "inventariando hoje" in pg.inner_text("body")
+            ok = _sel_ok and len(navegou) == 1
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"estoque: clicar no modo já marcado não desmarca nem troca de "
+                  f"tela (ativo={_ativo_sel()!r}, recargas={len(navegou) - 1})")
             # ── ENVIOS DO DIA (dono, 25/12): a sub-aba e o botão de imprimir ─
             # A ordem de separação se imprime DENTRO da folha (window.print):
             # mede-se que o clique imprime e que nada recarrega o Studio.

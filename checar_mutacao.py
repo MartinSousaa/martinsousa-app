@@ -7156,6 +7156,23 @@ MUTACOES = [
         '    return []\n',
         ["python3", "checar_jornadas.py", "envios"],
     ),
+    # ── Clicar no já marcado não desmarca (Testador, 25/12) ──
+    (
+        'o modo do Estoque volta a desmarcar ao clicar no já marcado: a tela cai na Entrada e o próximo bipe vira ENTRADA',
+        "estoque_tela.py",
+        [("                                on_change=_clq.repor_selecao,\n                                args=(\"est_modo\",",
+          "                                on_change=None,\n                                args=(\"est_modo\",")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'a seção do Ponto volta a desmarcar ao clicar na já marcada',
+        "relogio_ponto.py",
+        [("                               on_change=_clq.repor_selecao,\n                               args=(\"ponto_aba\",",
+          "                               args=(\"ponto_aba\",")],
+        None,
+        ["python3", "clique.py"],
+    ),
 ]
 
 
