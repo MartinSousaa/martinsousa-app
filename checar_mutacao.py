@@ -7029,6 +7029,27 @@ MUTACOES = [
         '        _n = planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))\n        _n.append_row(COLUNAS, value_input_option="RAW")\n        return _n\n',
         ["python3", "saldos.py"],
     ),
+    (
+        "Envios do dia: mudar a modalidade volta a deixar a ordem velha na tela (Testador, 25/12)",
+        "envios_do_dia_tela.py",
+        '    f2.radio("Modalidade", MODALIDADES, key="ev_mod", horizontal=True, on_change=_ao_mudar_filtro)\n',
+        '    f2.radio("Modalidade", MODALIDADES, key="ev_mod", horizontal=True)\n',
+        ["python3", "checar_jornadas.py", "envios"],
+    ),
+    (
+        "Envios do dia: o Excel do filtro anterior volta a ficar pronto para salvar (Testador, 25/12)",
+        "envios_do_dia_tela.py",
+        '    for k in ("ev_ordem", "ev_xlsx", "ev_aviso"):\n',
+        '    for k in ("ev_ordem", "ev_aviso"):\n',
+        ["python3", "envios_do_dia_tela.py"],
+    ),
+    (
+        "Envios do dia: nenhuma plataforma no filtro volta a mostrar todas (Testador, 25/12)",
+        "envios_do_dia.py",
+        '            if (plataformas is None or e["plataforma"] in plataformas)\n',
+        '            if (not plataformas or e["plataforma"] in plataformas)\n',
+        ["python3", "envios_do_dia.py"],
+    ),
 ]
 
 

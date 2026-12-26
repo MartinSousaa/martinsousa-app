@@ -103,8 +103,21 @@ def _ao_atualizar():
 def _visiveis():
     ss = st.session_state
     res = (E.leitura().get("resultado") or {})
-    return E.filtrar(res.get("envios") or [], ss.get("ev_plat") or list(E.PLATAFORMAS),
+    plats = ss.get("ev_plat")
+    # Antes de o filtro existir (1ª passada) são todas; depois, a lista
+    # escolhida — vazia é NENHUMA (Testador, 25/12).
+    return E.filtrar(res.get("envios") or [], list(E.PLATAFORMAS) if plats is None else list(plats),
                      _MOD[ss.get("ev_mod") or "Todas"]), res.get("cadastro") or {}
+
+
+def _ao_mudar_filtro():
+    """O FILTRO MUDOU: a ordem e o Excel prontos eram do filtro ANTERIOR
+    (Testador, 25/12: gerada com «Todas», trocada para «⚡ Flex», a ordem velha
+    com a Shopee continuava pronta para imprimir). Some tudo o que foi gerado;
+    quem quer, gera de novo — refazer sozinho imprimiria sem ninguém pedir."""
+    ss = st.session_state
+    for k in ("ev_ordem", "ev_xlsx", "ev_aviso"):
+        ss.pop(k, None)
 
 
 def _ao_ordem(usuario):
@@ -208,9 +221,10 @@ def pagina(usuario_logado=None):
 
     # 2. Tabela por produto
     f1, f2, f3 = st.columns([3, 2, 2])
-    f1.multiselect("Plataformas", list(E.PLATAFORMAS), default=list(E.PLATAFORMAS), key="ev_plat")
-    f2.radio("Modalidade", MODALIDADES, key="ev_mod", horizontal=True)
-    f3.radio("Agrupar", AGRUPAR, key="ev_agrupar", horizontal=True)
+    f1.multiselect("Plataformas", list(E.PLATAFORMAS), default=list(E.PLATAFORMAS), key="ev_plat",
+                   on_change=_ao_mudar_filtro)
+    f2.radio("Modalidade", MODALIDADES, key="ev_mod", horizontal=True, on_change=_ao_mudar_filtro)
+    f3.radio("Agrupar", AGRUPAR, key="ev_agrupar", horizontal=True, on_change=_ao_mudar_filtro)
     evs, cad = _visiveis()
     junto = (ss.get("ev_agrupar") or AGRUPAR[0]) == "Tudo junto"
     linhas = E.tabela(evs, cad, junto)
@@ -314,6 +328,21 @@ if __name__ == "__main__":
     ss["ev_mod"] = "Todas"
     _ao_xlsx()
     ok("baixar Excel: gera o arquivo do que está na tela", ss["ev_xlsx"][:2] == b"PK")
+    # OS FILTROS (Testador, 25/12), pela cadeia dos callbacks.
+    ss["ev_mod"] = "⚡ Flex"
+    _ao_ordem("Léo")
+    _ao_xlsx()
+    _ao_mudar_filtro()
+    ok("mudar o filtro: a ordem e o Excel do filtro anterior somem (não se imprime o velho)",
+       "ev_ordem" not in ss and "ev_xlsx" not in ss)
+    ss["ev_plat"] = []
+    _evs_v, _ = _visiveis()
+    _ao_ordem("Léo")
+    ok("nenhuma plataforma no filtro: nada a enviar, e a ordem não abre",
+       _evs_v == [] and ss["ev_ordem"] == "" and "nada a enviar" in ss["ev_aviso"])
+    del ss["ev_plat"]
+    ss["ev_mod"] = "Todas"
+    ok("antes de o filtro existir: todas as plataformas", len(_visiveis()[0]) == len(EVS))
     with E._TRAVA:
         E._LEITURA.clear()
         E._LEITURA["rodando"] = True
