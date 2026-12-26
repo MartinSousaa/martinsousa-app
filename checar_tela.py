@@ -4298,11 +4298,21 @@ def _visao_dre(conta):
         _vg_d.st = _falso
         _dre.st = _falso
         _dre.dados.clear()
-        _vg_d.pagina("leo")
+        # O SALDO (3b) vem da aba `saldos`: troca só a leitura dela.
+        import saldos as _sd_d
+        _g_sd = _sd_d.carregar
+        _sd_d.carregar = lambda: []
+        try:
+            _vg_d.pagina("leo")
+        finally:
+            _sd_d.carregar = _g_sd
         _jf = " ".join(_textos)
         conta("DRE: a aba Fluxo de caixa desenha de onde veio, para onde foi e lucro × caixa",
               all(t in _jf for t in ("De onde veio", "Para onde foi", "Lucro da DRE × geração de caixa",
-                                     "ainda não guarda o saldo")), _jf[:300])
+                                     "Saldo no início", "falta: nenhum saldo guardado")),
+              "faltou: " + ", ".join(t for t in ("De onde veio", "Para onde foi", "Lucro da DRE × geração de caixa",
+                                                  "Saldo no início", "falta: nenhum saldo guardado")
+                                     if t not in _jf))
     except (_Rerun, _Parou):
         conta("DRE: a tela monta", True, "")
     except Exception as e:

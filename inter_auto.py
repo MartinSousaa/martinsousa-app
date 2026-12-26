@@ -42,6 +42,29 @@ USUARIO = "inter-auto"
 STATUS = os.path.join(tempfile.gettempdir(), "ms_inter_auto.json")
 
 
+def saldos_da_volta(hoje, contas, buscar_saldos, carregar_saldos, gravar_saldos):
+    """O saldo de fim de dia de cada conta do Inter (DRE 3b, 25/12).
+
+    Só os dias FECHADOS que ainda faltam (`extrato_inter_api.datas_de_saldo`):
+    numa conta em dia, é uma chamada por dia. Devolve {rótulo: texto}.
+    """
+    import extrato_inter_api as _api
+    gravados = carregar_saldos() or []
+    fora = {}
+    for rotulo, pref, conta in contas:
+        ja = {s["data"] for s in gravados if s.get("conta") == conta and s.get("fechado")}
+        faltam = _api.datas_de_saldo(hoje, ja)
+        if not faltam:
+            fora[rotulo] = "saldo em dia"
+            continue
+        achados, erro = buscar_saldos(pref, faltam)
+        novos = [{"conta": conta, "data": d, "saldo": v, "fonte": "inter-api", "fechado": True}
+                 for d, v in achados.items()]
+        n, erro_g = gravar_saldos(novos) if novos else (0, "")
+        fora[rotulo] = (f"{n} saldo(s) guardado(s)" + (f" · {erro or erro_g}" if (erro or erro_g) else ""))
+    return fora
+
+
 def rodada(hoje, contas, buscar, carregar, gravar):
     """Uma volta da busca automática. Devolve o que aconteceu em cada conta.
 
@@ -115,6 +138,10 @@ def resumo_status(caminho=None):
             partes.append(f"{rot}: {r['gravados']} novo(s) gravado(s)")
         else:
             partes.append(f"{rot}: nada novo")
+        # O saldo (3b) diz o que fez, e a falha dele aparece aqui.
+        if r.get("saldo"):
+            partes[-1] += f", {r['saldo']}"
+            deu_erro = deu_erro or "falhou" in r["saldo"] or " · " in r["saldo"]
     return (f"Busca automática do Inter ({quando}, a cada {INTERVALO_MIN} min): "
             + " · ".join(partes or ["nenhuma conta configurada"])), deu_erro
 
@@ -141,6 +168,16 @@ def main():
             contas = _api.configuradas()
             res = rodada(agora.date(), contas, _api.buscar, _lan.carregar,
                          _lan.gravar)
+            # O SALDO não derruba o extrato: falha dele vai para o status.
+            try:
+                import saldos as _sd
+                for rot, txt in saldos_da_volta(agora.date(), contas, _api.buscar_saldos,
+                                                _sd.carregar, _sd.gravar).items():
+                    if rot in res:
+                        res[rot]["saldo"] = txt
+            except Exception as _e_sd:
+                for r in res.values():
+                    r["saldo"] = f"falhou — {type(_e_sd).__name__}"
             salvar_status(agora, res)
             print(f"[inter_auto] {agora:%d/%m %H:%M} "
                   + json.dumps(res, ensure_ascii=False),
@@ -228,6 +265,38 @@ if __name__ == "__main__" and "--autoteste" in sys.argv:
     salvar_status(datetime(2026, 10, 13, 15, 0), _r3, caminho=_arq)
     _txt3, _err3 = resumo_status(_arq)
     ok("e diz quando falhou", "LG: falhou" in _txt3 and _err3)
+
+    # ── 25/12 (3b): O SALDO DO INTER, sem rede ───────────────────────────
+    _gr_sd, _pedidos = [], []
+
+    def _busca_sd(pref, datas):
+        _pedidos.append((pref, list(datas)))
+        # A forma da resposta oficial com dataSaldo: só o `disponivel`.
+        return {d: _api_t.ler_saldo({"disponivel": 1000.5 + i}) for i, d in enumerate(datas)}, ""
+
+    def _grava_sd(novos):
+        _gr_sd.extend(novos)
+        return len(novos), ""
+    _hoje_sd = _date_t(2026, 12, 23)
+    _ja = [{"conta": "inter-116183837", "data": "2026-12-22", "fechado": True}]
+    _res_sd = saldos_da_volta(_hoje_sd, [("LG", "INTER", "inter-116183837")], _busca_sd,
+                              lambda: _ja, _grava_sd)
+    ok("3b: busca só os dias fechados que faltam (não o de hoje, não o que já tem)",
+       _pedidos and "2026-12-23" not in _pedidos[0][1] and "2026-12-22" not in _pedidos[0][1]
+       and "2026-11-30" in _pedidos[0][1] and "2026-12-18" in _pedidos[0][1])
+    ok("3b: grava fechado, com a fonte, e diz quantos",
+       _gr_sd and all(g["fechado"] and g["fonte"] == "inter-api" for g in _gr_sd)
+       and _res_sd["LG"].endswith("saldo(s) guardado(s)"))
+    ok("3b: a leitura da resposta segue a especificação (disponivel; sem ele, None)",
+       _api_t.ler_saldo({"disponivel": 2850.55, "dataReferencia": "01/01/2024"}) == 2850.55
+       and _api_t.ler_saldo({"bloqueadoCheque": 1.0}) is None and _api_t.ler_saldo("x") is None)
+    salvar_status(datetime(2026, 12, 23, 15, 0),
+                  {"LG": {"conta": "inter-116183837", "gravados": 0, "erro": "",
+                          "saldo": "3 saldo(s) guardado(s) · o Inter respondeu 403 ao saldo de 2026-12-19"}},
+                  caminho=_arq)
+    _txt_sd, _err_sd = resumo_status(_arq)
+    ok("3b: a tela diz o que o saldo fez, e a falha dele acende o aviso",
+       "3 saldo(s) guardado(s)" in _txt_sd and _err_sd)
 
     # O PROCFILE SOBE O PROCESSO, e antes do Streamlit: sem esta linha, nada
     # disto roda em produção e a tela seguiria sem a última volta.

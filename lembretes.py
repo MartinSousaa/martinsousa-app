@@ -1054,6 +1054,23 @@ Data|Lançamento|Razão Social|CPF/CNPJ|Valor (R$)|Saldo (R$)
         return b.getvalue()
     _LG, _MS = [_xlsx(b) for b in _REAIS.split("=== ")[1:]]
 
+    # ── 25/12 (3b): O SALDO QUE O BANCO ESCREVE, do arquivo real ─────────
+    # Saldo de 30/11 + tudo o que o Studio LEU de 01 a 22/12 tem de dar o
+    # saldo que o banco escreveu em 22/12 — é a prova de que o leitor não
+    # perdeu linha (Forma 10), com a conta do próprio banco.
+    _lg_l, _lg_cab, _ = _ei.ler(_LG)
+    _ms_l, _ms_cab, _ = _ei.ler(_MS)
+    _sd = {d: (v, f) for d, v, f in _lg_cab["saldos"]}
+    _mov = round(sum(l["valor"] for l in _lg_l if str(l["data"]) <= "2026-12-22"), 2)
+    ok("3b: o leitor do Itaú guarda os saldos do arquivo (30/11 fechado, 23/12 parcial)",
+       _sd.get("2026-11-30") == (39580.98, True) and _sd.get("2026-12-22") == (32582.25, True)
+       and _sd.get("2026-12-23") == (48467.79, False)
+       and dict((d, v) for d, v, f in _ms_cab["saldos"]).get("2026-12-21") == -2307.77)
+    ok("3b: saldo de 30/11 + o que o Studio leu = saldo do banco em 22/12 (LG, real)",
+       round(39580.98 + _mov, 2) == 32582.25)
+    ok("3b: o SALDO EM CONTA CORRENTE não conta mais como linha não lida",
+       _lg_cab["_linhas_nao_lidas"] == 0 and _ms_cab["_linhas_nao_lidas"] == 0)
+
     class _AbaT:
         def __init__(self):
             self.linhas = [_lan_t.COLUNAS]

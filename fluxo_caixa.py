@@ -115,6 +115,33 @@ def contas(lancamentos):
                    if str(l.get("conta") or "").strip() and not _eh_cartao(l)})
 
 
+def periodo(ano, m_ini, m_fim, hoje):
+    """(primeiro dia, último dia) do Fluxo — o último não passa de hoje. Pura."""
+    import calendar
+    from datetime import date
+    ini = date(int(ano), int(m_ini), 1)
+    fim = date(int(ano), int(m_fim), calendar.monthrange(int(ano), int(m_fim))[1])
+    return ini, min(fim, hoje) if hoje >= ini else fim
+
+
+def conferencia_saldo(lancamentos, contas_sel, sd):
+    """O saldo do BANCO contra o que o Studio LEU (DRE 3b, 25/12). Pura.
+
+    (variação do saldo, movimento lido, diferença), ou None sem os dois
+    saldos. O movimento lido é TODA linha de banco das contas — inclusive a
+    transferência entre contas, que o fluxo deixa de fora mas que mexe no
+    saldo de cada uma. Diferença diferente de zero é lançamento que o Studio
+    não tem (Forma 10: medir o que leu contra o que a fonte tem).
+    """
+    if not sd or sd.get("inicio") is None or sd.get("fim") is None:
+        return None
+    sel = set(contas_sel or [])
+    mov = round(sum(_valor(l) for l in lancamentos or []
+                    if not _eh_cartao(l) and (not sel or str(l.get("conta") or "").strip() in sel)), 2)
+    var = round(sd["fim"] - sd["inicio"], 2)
+    return var, mov, round(var - mov, 2)
+
+
 def lucro_x_caixa(lucro, f):
     """(geração de caixa, diferença para o lucro, onde costuma estar). Pura.
 
@@ -180,5 +207,18 @@ if __name__ == "__main__":
        g == round(f["entrou"] - f["saiu"], 2) and d == round(g - 1000.0, 2)
        and ("MERCADORIA", 1200.0) in onde)
     ok("mês a mês pelo mês de caixa", list(f["por_mes"]) == ["2026-11"])
+    # 3b (25/12): o banco contra o lido conta a transferência entre contas,
+    # que o fluxo deixa de fora mas que mexe no saldo de cada conta.
+    _cs = [L("itau-0099659-5", "2026-12-18", -1000.0, "PIX ENVIADO", "TRANSFERENCIA ENTRE CONTAS"),
+           L("itau-0099659-5", "2026-12-18", 300.0, "PIX RECEBIDO", "MERCADO LIVRE"),
+           {"conta": "cartão · final 6777", "data": "2026-12-18", "valor": -50.0,
+            "descricao": "LOJA", "finalidade": "OUTROS", "tipo": "fatura 2027-01"}]
+    ok("conferência: transferência entra, cartão não; sem saldo, None",
+       conferencia_saldo(_cs, ["itau-0099659-5"], {"inicio": 1000.0, "fim": 300.0}) == (-700.0, -700.0, 0.0)
+       and conferencia_saldo(_cs, ["itau-0099659-5"], {"inicio": None, "fim": 1.0}) is None)
+    from datetime import date as _dt_p
+    ok("período: o fim não passa de hoje",
+       periodo(2026, 12, 12, _dt_p(2026, 12, 23)) == (_dt_p(2026, 12, 1), _dt_p(2026, 12, 23))
+       and periodo(2026, 11, 11, _dt_p(2026, 12, 23))[1] == _dt_p(2026, 11, 30))
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)
