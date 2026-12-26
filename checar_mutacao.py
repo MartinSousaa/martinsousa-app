@@ -6896,6 +6896,27 @@ MUTACOES = [
         "    evs, cad = (E.leitura().get(\"resultado\") or {}).get(\"envios\") or [], (E.leitura().get(\"resultado\") or {}).get(\"cadastro\") or {}\n    junto = (ss.get(\"ev_agrupar\") or AGRUPAR[0]) == \"Tudo junto\"\n    ss[\"ev_ordem\"]",
         ["python3", "checar_jornadas.py", "envios"],
     ),
+    (
+        "retrato: o login volta a ir ao arquivo no lugar do apelido (medidor, 25/12)",
+        "retrato_diario.py",
+        '        return (membros or {}).get(u) or "gestão"\n',
+        '        return u or "gestão"\n',
+        ["python3", "retrato_diario.py"],
+    ),
+    (
+        "retrato: o bloco do medidor some do retrato (25/12)",
+        "retrato_diario.py",
+        '    for nome in ("vendas", "custo", "estoque", "anuncios", "placar", "gastos", "medidor_tela"):\n',
+        '    for nome in ("vendas", "custo", "estoque", "anuncios", "placar", "gastos"):\n',
+        ["python3", "retrato_diario.py"],
+    ),
+    (
+        "retrato: o cron volta a criar a aba do medidor ao ler (25/12)",
+        "retrato_diario.py",
+        '        linhas = _sh.planilha().worksheet(_med.ABA).get_all_values()[1:]\n',
+        '        linhas = _med._aba().get_all_values()[1:]\n',
+        ["python3", "retrato_diario.py"],
+    ),
 ]
 
 
