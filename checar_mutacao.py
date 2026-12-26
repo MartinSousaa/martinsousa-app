@@ -7050,6 +7050,13 @@ MUTACOES = [
         '            if (not plataformas or e["plataforma"] in plataformas)\n',
         ["python3", "envios_do_dia.py"],
     ),
+    (
+        "jornadas: sob a mutação, o verificador volta a engolir falha que não é de tempo (26/12)",
+        "checar_jornadas.py",
+        '    return [f for f in falhas if "(limite" not in f]\n',
+        '    return []\n',
+        ["python3", "checar_jornadas.py", "envios"],
+    ),
 ]
 
 
