@@ -115,6 +115,12 @@ if _TELA == "estoque":
     _E.carregar = _carregar
     _E.gravar_produtos = lambda l: _db["p"].extend(l) or _grav("gravar_produtos")
     _E.gravar_movimentos = lambda l: _db["m"].extend(l) or _grav("gravar_movimentos")
+    # A FILA DA SAÍDA (26/12): o enfileirar de verdade volta NA HORA e a ida à
+    # rede acontece numa thread — então aqui ele registra e conta a gravação
+    # sem a latência na tela. Sem este duplo, a Saída caía na fila REAL, no
+    # disco compartilhado, e a jornada contava 0 gravações.
+    _E.enfileirar_movimentos = lambda l: _db["m"].extend(l) or (_db.__setitem__("grav", _db["grav"] + 1),
+                                                               _db.setdefault("gn", []).append("enfileirar_movimentos"))
     _E.gravar_codigo = lambda l: _db["c"].append(l) or _grav("gravar_codigo")
     _E.atualizar_produtos = lambda mp: [x.update(mp.get(x["id"], {{}})) for x in _db["p"]] and _grav("atualizar_produtos")
     _E.atualizar_codigos = lambda mp: _grav("atualizar_codigos")

@@ -189,7 +189,7 @@ _FOCAR = r"""
     // tela até a barra — digitar a quantidade lá embaixo e clicar fora
     // jogava a pessoa para o topo. O leitor digita na barra do mesmo jeito.
     if (i && !digitando) i.focus({preventScroll: true});
-  }, 120);
+  }, 40);
 })();
 """
 
@@ -5084,6 +5084,10 @@ def _busca_sem_bipe(prods):
 
 
 if __name__ == "__main__":
+    # A FILA DESTE TESTE É SÓ DELE (26/12): com a fila do disco, os testes em
+    # paralelo (a mutação, as jornadas) comiam o bipe um do outro.
+    import tempfile as _tf_iso, os as _os_iso
+    E.ARQUIVO_FILA = _os_iso.path.join(_tf_iso.mkdtemp(prefix="fila_teste_"), "fila.json")
     _ENF_REAL = E.enfileirar_movimentos   # a Saída grava pela fila (25/12): os duplos trocam as duas
     falhas = 0
 

@@ -1669,7 +1669,8 @@ ARQUIVO_FILA = ""                        # vazio = ao lado do rascunho (testes t
 
 _TRAVA_FILA = _threading.RLock()
 _FILA = []                               # [{"linhas": [dict], "tentativas": n}], em ordem
-_FILA_ESTADO = {"erro": "", "erro_em": 0.0, "carregada": False, "gravador": None, "arquivo": ""}
+_FILA_ESTADO = {"erro": "", "erro_em": 0.0, "carregada": False, "gravador": None, "arquivo": "",
+                "trinco": None, "adotou_em": 0.0}
 _ACORDA_FILA = _threading.Event()
 
 
@@ -1688,8 +1689,11 @@ def escolher_pasta_da_fila(rascunho_dir, gravavel):
 
 
 def _gravavel(pasta):
+    """A pasta EXISTE e grava? Nunca a cria (26/12): criar o /dados fazia os
+    testes de um container sem volume dividirem a mesma pasta."""
     try:
-        _os.makedirs(pasta, exist_ok=True)
+        if not _os.path.isdir(pasta):
+            return False
         teste = _os.path.join(pasta, ".fila_escrita")
         with open(teste, "w") as f:
             f.write("ok")
@@ -1699,16 +1703,76 @@ def _gravavel(pasta):
         return False
 
 
+# UMA FILA POR PROCESSO (Subida, 26/12). Com um arquivo fixo, os auto-testes,
+# as 4 cópias da mutação e as jornadas gravavam e esvaziavam a MESMA fila no
+# /dados — um processo comia o bipe do outro, e o @ reprovou só em paralelo. E
+# era o mesmo defeito em produção num deploy sobreposto: dois Studios no mesmo
+# volume dividindo a fila. Agora cada processo tem a SUA (pid + instante no
+# nome) e segura um trinco (`flock`) nela enquanto vive. A fila de quem MORREU
+# tem o trinco livre: o processo vivo a ADOTA (`adotar_orfas`), de 30 em 30 s.
+PREFIXO_FILA = "ms_studio_fila_estoque_"
+ADOTAR_A_CADA_S = 30
+
+
+def _pasta_base_da_fila():
+    """FILA_ESTOQUE_DIR (teste e jornada isolam por processo) → RASCUNHO_DIR
+    → /dados → /tmp."""
+    env = str(_os.environ.get("FILA_ESTOQUE_DIR") or "").strip()
+    if env:
+        _os.makedirs(env, exist_ok=True)
+        return env
+    import rascunho as _ras
+    rd = "" if _ras.PASTA_BASE == _ras._PADRAO else _os.path.dirname(_ras.PASTA_BASE)
+    return escolher_pasta_da_fila(rd, _gravavel)
+
+
 def _arquivo_fila():
     if ARQUIVO_FILA:
         return ARQUIVO_FILA
     if not _FILA_ESTADO.get("arquivo"):
-        # O RASCUNHO_DIR é o MESMO que o rascunho lê (secret, depois variável):
-        # `rascunho.PASTA_BASE` só sai do padrão quando ele existe e grava.
-        import rascunho as _ras
-        rd = "" if _ras.PASTA_BASE == _ras._PADRAO else _os.path.dirname(_ras.PASTA_BASE)
-        _FILA_ESTADO["arquivo"] = _os.path.join(escolher_pasta_da_fila(rd, _gravavel), NOME_ARQUIVO_FILA)
+        import fcntl as _fcntl
+        pasta = _pasta_base_da_fila()
+        base = _os.path.join(pasta, f"{PREFIXO_FILA}{_os.getpid()}_{int(_time.time() * 1000)}")
+        trinco = open(base + ".lock", "w")
+        _fcntl.flock(trinco, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        _FILA_ESTADO.update(trinco=trinco, arquivo=base + ".json")
     return _FILA_ESTADO["arquivo"]
+
+
+def adotar_orfas(pasta, meu_arquivo):
+    """As entradas das filas de processos MORTOS nesta pasta (o trinco delas
+    está livre), que saem do disco. A fila de processo vivo não é tocada.
+    Toda entrada adotada confere pelo id antes de ir (`tentativas` ≥ 1): o
+    morto pode ter mandado e não ter apagado."""
+    import fcntl as _fcntl
+    import glob as _glob
+    fora = []
+    meu_trinco = _os.path.splitext(meu_arquivo)[0] + ".lock"
+    for trinco in sorted(_glob.glob(_os.path.join(pasta, PREFIXO_FILA + "*.lock"))):
+        if trinco == meu_trinco:
+            continue
+        try:
+            fd = open(trinco, "a")
+        except OSError:
+            continue
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        except OSError:
+            fd.close()                       # vivo: a fila é dele
+            continue
+        js = trinco[:-len(".lock")] + ".json"
+        try:
+            with open(js, encoding="utf-8") as f:
+                velhas = json.load(f)
+        except FileNotFoundError:
+            velhas = []
+        except Exception:
+            fd.close()                       # ilegível: fica no disco para alguém ler
+            continue
+        fora += [dict(e, tentativas=max(1, int(e.get("tentativas") or 0)))
+                 for e in velhas if isinstance(e, dict) and e.get("linhas")]
+        fora.append({"_apagar": (js, trinco, fd)})
+    return fora
 
 
 def pasta_da_fila():
@@ -1730,24 +1794,59 @@ def _salvar_fila():
 
 
 def retomar_fila():
-    """Uma vez por processo: o que ficou na fila do processo anterior volta e
-    segue para a planilha."""
-    if _FILA_ESTADO["carregada"]:
-        return
-    with _TRAVA_FILA:
+    """O que ficou na fila de um processo que morreu volta e segue para a
+    planilha. Com ARQUIVO_FILA (teste), é o arquivo dele, lido uma vez; sem
+    ele, as filas órfãs da pasta, de ADOTAR_A_CADA_S em ADOTAR_A_CADA_S."""
+    agora = _time.time()
+    if ARQUIVO_FILA:
         if _FILA_ESTADO["carregada"]:
             return
-        _FILA_ESTADO["carregada"] = True
-        try:
-            cam = _arquivo_fila()
-            if not _os.path.exists(cam):
+    elif agora - float(_FILA_ESTADO.get("adotou_em") or 0) < ADOTAR_A_CADA_S:
+        return
+    with _TRAVA_FILA:
+        if ARQUIVO_FILA:
+            if _FILA_ESTADO["carregada"]:
                 return
-            with open(cam, encoding="utf-8") as f:
-                velhas = json.load(f)
-            _FILA[:0] = [e for e in velhas if isinstance(e, dict) and e.get("linhas")]
-        except Exception as e:
-            _FILA_ESTADO.update(erro=f"a fila guardada no disco não abriu: {e}", erro_em=_time.time())
-            return
+            _FILA_ESTADO["carregada"] = True
+            try:
+                if not _os.path.exists(ARQUIVO_FILA):
+                    return
+                with open(ARQUIVO_FILA, encoding="utf-8") as f:
+                    velhas = json.load(f)
+                _FILA[:0] = [e for e in velhas if isinstance(e, dict) and e.get("linhas")]
+            except Exception as e:
+                _FILA_ESTADO.update(erro=f"a fila guardada no disco não abriu: {e}", erro_em=_time.time())
+                return
+        else:
+            _FILA_ESTADO["adotou_em"] = agora
+            try:
+                meu = _arquivo_fila()
+                achadas = adotar_orfas(_os.path.dirname(meu), meu)
+            except Exception as e:
+                _FILA_ESTADO.update(erro=f"não consegui ler as filas guardadas no disco: {e}",
+                                    erro_em=_time.time())
+                return
+            novas = [e for e in achadas if "_apagar" not in e]
+            if novas:
+                _FILA.extend(novas)
+                try:
+                    _salvar_fila()           # na MINHA, antes de apagar a do morto
+                except Exception as e:
+                    _FILA_ESTADO.update(erro=f"a fila adotada não gravou no disco: {e}", erro_em=_time.time())
+                    del _FILA[-len(novas):]
+                    for e in achadas:
+                        if "_apagar" in e:
+                            e["_apagar"][2].close()
+                    return
+            for e in achadas:
+                if "_apagar" in e:
+                    js, trinco, fd = e["_apagar"]
+                    for cam in (js, trinco):
+                        try:
+                            _os.remove(cam)
+                        except OSError:
+                            pass
+                    fd.close()
     if _FILA:
         _garantir_gravador()
         _ACORDA_FILA.set()
@@ -1819,7 +1918,13 @@ def _enviar_da_fila(lote):
             e["tentativas"] = int(e.get("tentativas") or 0) + 1
         _salvar_fila()                       # MARCA ANTES DE IR À REDE (garantia 2)
         conferir = any(e["tentativas"] > 1 for e in lote)
-    linhas = [l for e in lote for l in e["linhas"]]
+    linhas, _ids = [], set()
+    for l in (l for e in lote for l in e["linhas"]):
+        k = str(l.get("id", "")).strip()
+        if k and k in _ids:
+            continue
+        _ids.add(k)
+        linhas.append(l)
     a = _aba(ABA_MOV, COL_MOV)
     cab = _cabecalho_gravavel(a, COL_MOV)
     if conferir:
@@ -2013,6 +2118,10 @@ def salvar_foto(dados, nome):
 
 
 if __name__ == "__main__":
+    # A FILA DESTE TESTE É SÓ DELE (26/12): com a fila do disco, os testes em
+    # paralelo (a mutação, as jornadas) comiam o bipe um do outro.
+    import tempfile as _tf_iso, os as _os_iso
+    globals()["ARQUIVO_FILA"] = _os_iso.path.join(_tf_iso.mkdtemp(prefix="fila_teste_"), "fila.json")
     falhas = 0
 
     def ok(nome, cond):
@@ -3069,6 +3178,57 @@ if __name__ == "__main__":
            and escolher_pasta_da_fila("", _tem("/dados")) == "/dados"
            and escolher_pasta_da_fila("/vol/x", _tem()) == "/tmp"
            and escolher_pasta_da_fila("", _tem()) == "/tmp")
+        # DOIS PROCESSOS NA MESMA PASTA (Subida, 26/12: o @ em paralelo, e o
+        # deploy sobreposto em produção): a fila do vivo é só dele; a do morto
+        # é adotada e vai UMA vez. Processos de verdade (subprocess + kill).
+        import subprocess as _sp_f, signal as _sig_f, sys as _sys_f
+        _dir_p = _tf_f.mkdtemp(prefix="fila_procs_")
+        _filho = _sp_f.Popen([_sys_f.executable, "-c", (
+            "import estoque as E, time\n"
+            "def _caiu(*a):\n    raise ConnectionError('sem rede')\n"
+            "E._aba = _caiu\nE.ESPERA_FILA_S = 0.05\nE.ESPERAS_REENVIO_FILA = (0.2,)\n"
+            "p = E.linhas_de_produto('7890000000017', 'F', 'Porta 2 Relógio + Jóias', 1, [('', '')], 't', 'x')[0]\n"
+            "E.enfileirar_movimentos(E.linhas_de_saida([(p, 1)], E.VENDA, 'filho', 'x'))\n"
+            "print('PRONTO', flush=True)\ntime.sleep(120)\n")],
+            cwd=_os.path.dirname(_os.path.abspath(__file__)), stdout=_sp_f.PIPE, stderr=_sp_f.DEVNULL,
+            env=dict(_os.environ, FILA_ESTOQUE_DIR=_dir_p), text=True)
+        _pronto = _filho.stdout.readline().strip() == "PRONTO"
+        _env_antes = _os.environ.get("FILA_ESTOQUE_DIR")
+        _estado_antes = dict(_FILA_ESTADO)
+        try:
+            _os.environ["FILA_ESTOQUE_DIR"] = _dir_p
+            globals()["ARQUIVO_FILA"] = ""
+            _FILA.clear()
+            _FILA_ESTADO.update(arquivo="", trinco=None, adotou_em=0.0)
+            _n_antes = len(_ids_na_aba())
+            retomar_fila()
+            _vivo_intacto = (not fila_situacao()["bipes"]
+                             and any(f.endswith(".json") and str(_filho.pid) in f for f in _os.listdir(_dir_p)))
+            _filho.send_signal(_sig_f.SIGKILL)
+            _filho.wait(10)
+            _FILA_ESTADO["adotou_em"] = 0.0
+            retomar_fila()
+            _adotou = fila_situacao()["bipes"] == 1
+            _esperar(lambda: not fila_situacao()["bipes"])
+            _novos = [r for r in _af.vals[1:][_n_antes:] if r[COL_MOV.index("quem")] == "filho"]
+            _sobrou = [f for f in _os.listdir(_dir_p) if str(_filho.pid) in f]
+        finally:
+            if _filho.poll() is None:
+                _filho.kill()
+            if _env_antes is None:
+                _os.environ.pop("FILA_ESTOQUE_DIR", None)
+            else:
+                _os.environ["FILA_ESTOQUE_DIR"] = _env_antes
+            if _FILA_ESTADO.get("trinco"):
+                _FILA_ESTADO["trinco"].close()
+            _FILA_ESTADO.update(arquivo=_estado_antes["arquivo"], trinco=None, adotou_em=0.0)
+            globals()["ARQUIVO_FILA"] = _orig_f[3]
+        ok("fila: dois processos na mesma pasta — a fila do VIVO não é tocada",
+           _pronto and _vivo_intacto)
+        ok("fila: o processo morreu — a fila dele é adotada, vai UMA vez, e sai do disco",
+           _adotou and len(_novos) == 1 and not _sobrou)
+        ok("fila: o volume que não existe não é criado (o /dados de mentira dividia os testes)",
+           not _gravavel(_os.path.join(_dir_p, "nao_existe")) and not _os.path.exists(_os.path.join(_dir_p, "nao_existe")))
         ok("fila: o gravador não lê st.session_state (Forma 6: a thread recebe tudo pronto)",
            not any("session_state" in _insp_f.getsource(f)
                    for f in (_gravador, esvaziar_fila, _enviar_da_fila, enfileirar_movimentos)))

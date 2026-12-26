@@ -7118,6 +7118,21 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    # ── Uma fila por processo (Subida, 26/12) ──
+    (
+        'a fila de um processo VIVO volta a ser adotada por outro: dois Studios (ou dois testes) comem o bipe um do outro',
+        "estoque.py",
+        [("            fd.close()                       # vivo: a fila é dele\n            continue\n", "            pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a fila volta a CRIAR o /dados que não existe, e os testes de um container sem volume dividem a pasta',
+        "estoque.py",
+        [("        if not _os.path.isdir(pasta):\n            return False\n", "        _os.makedirs(pasta, exist_ok=True)\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
 ]
 
 

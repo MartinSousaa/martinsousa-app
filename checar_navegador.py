@@ -114,6 +114,14 @@ if aba == "Estoque":
     _E.carregar = lambda: (list(_db["p"]), list(_db["m"]), list(_db["c"]))
     _E.gravar_produtos = lambda l: _db["p"].extend(l) or len(l)
     _E.gravar_movimentos = lambda l: _db["m"].extend(l) or len(l)
+    # GRAVAÇÃO LENTA SÓ NO CENÁRIO DOS BIPES RÁPIDOS (26/12): com a marca
+    # `lento` na pasta deste app, cada gravação leva 0,8 s — toda passada fica
+    # longa, e o bipe a 250 ms cai no meio dela em qualquer máquina. Sem isto
+    # o cenário dependia da carga: com o defeito de volta, passava por sorte.
+    import os as _os_l, time as _t_l
+    _LENTO = _os_l.path.join(_os_l.path.dirname(_os_l.path.abspath(__file__)), "lento")
+    _grav_rapido = _E.gravar_movimentos
+    _E.gravar_movimentos = lambda l: (_t_l.sleep(0.8) if _os_l.path.exists(_LENTO) else None) or _grav_rapido(l)
     # A Saída grava pela fila (25/12); aqui a fila é o mesmo duplo, síncrono.
     _E.enfileirar_movimentos = _E.gravar_movimentos
     _E.gravar_codigo = lambda l: _db["c"].append(l) or 1
@@ -845,11 +853,17 @@ def main():
             # 1º bipe faz o aviso aparecer em cima da barra — é nessa troca
             # de lugar que o 2º se perdia.
             pg.locator(".st-key-est_bipe input").click()
-            for _k in range(20):
-                pg.keyboard.type("5901234123457", delay=4)
-                pg.keyboard.press("Enter")
-                pg.wait_for_timeout(250)
-            pg.wait_for_timeout(6000)
+            _lento = os.path.join(pasta, "lento")
+            open(_lento, "w").close()
+            try:
+                for _k in range(20):
+                    pg.keyboard.type("5901234123457", delay=4)
+                    pg.keyboard.press("Enter")
+                    pg.wait_for_timeout(250)
+                _ate(pg, f"/Embaralhador automático:{_e0 - 20}[^0-9]/.test(document.body.innerText)", 45000)
+                pg.wait_for_timeout(3000)
+            finally:
+                os.remove(_lento)
             _e12 = _emb()
             _t_b = time.time()
             pg.keyboard.type("5901234123457", delay=4)
