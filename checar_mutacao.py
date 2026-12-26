@@ -6973,6 +6973,13 @@ MUTACOES = [
         '        linhas = _med._aba().get_all_values()[1:]\n',
         ["python3", "retrato_diario.py"],
     ),
+    (
+        "a aba de saldos volta a escrever o cabecalho ao nascer (uma escrita a mais no arrastar) (25/12)",
+        "saldos.py",
+        '        return planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))\n',
+        '        _n = planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))\n        _n.append_row(COLUNAS, value_input_option="RAW")\n        return _n\n',
+        ["python3", "saldos.py"],
+    ),
 ]
 
 
