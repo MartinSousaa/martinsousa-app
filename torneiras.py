@@ -26,6 +26,18 @@ AS TORNEIRAS DESTA FASE (2a)
 9  Informativo, FORA do total: devolução que não foi culpa nossa.
 As torneiras 3 (ociosidade acima da folga) e 4 (retrabalho) vêm na fase 2b:
 dependem da linha do tempo do Trello, que é pesada e roda no clique.
+
+FASE 2B (25/12)
+---------------
+3  Ociosidade ACIMA da folga do dia × o valor da hora de cada pessoa. A
+   ociosidade é a MESMA da Análise de Metas (`relogio_ponto.
+   get_ociosidade_mes`, que já desconta a folga diária); o valor da hora é o
+   do holerite (`folha_mes.valor_da_hora`).
+4  Retrabalho: o tempo medido nos cartões das colunas de correção × o valor
+   da hora de quem estava no cartão. As colunas são as de COLUNAS_RETRABALHO,
+   cada uma em linha própria no detalhe.
+Quem não tem salário cadastrado fica FORA da soma e é dito pelo nome em
+`falta` — a torneira não sai menor calada.
 """
 
 
@@ -111,7 +123,54 @@ def perdas(baixas):
 SEM_FONTE_ANTECIPACAO = "falta fonte: o Studio não lê a antecipação do Mercado Pago"
 SEM_FONTE_ASSINATURA = ("falta fonte: o Studio não registra o uso das assinaturas "
                         "(falta a coluna «último uso» no cadastro)")
-FASE_2B = "chega na fase 2b: depende da linha do tempo do Trello e do ponto"
+# 25/12: a leitura existe, mas só roda no clique (Trello + ponto são pesados).
+NO_CLIQUE = "clique em «Medir ociosidade e retrabalho»: lê o Trello e o ponto"
+# As colunas de correção. O próprio Studio já chama a de fotos de retrabalho
+# (`placar_core`: correcao_concl, "CORREÇÃO DE FOTOS: 0 PONTOS").
+COLUNAS_RETRABALHO = ("CORREÇÕES/RETRABALHOS: 0 PONTOS", "CORREÇÃO DE FOTOS: 0 PONTOS")
+
+
+def _custo(minutos, vh):
+    return _centavos(float(minutos or 0) / 60.0 * float(vh or 0))
+
+
+def trabalho(meses, ocio, valor_hora, eh_retrabalho):
+    """(torneira 3, torneira 4), as duas no formato de `montar`. Pura.
+
+    `meses`: [((ano, mes), d)] com `d["tempo_membro_lista"]` de
+    `placar_core._processar`; `ocio`: {(ano, mes): {username: minutos acima da
+    folga}}; `valor_hora`: {(ano, mes): {username: R$/h}}; `eh_retrabalho`:
+    função que diz se a coluna é de correção (`placar_core.coluna_em`).
+    """
+    o_val, o_det, r_val, r_det, sem = 0.0, {}, 0.0, {}, set()
+    for ym, d in meses or []:
+        vh = (valor_hora or {}).get(ym) or {}
+        for u, minutos in ((ocio or {}).get(ym) or {}).items():
+            if not minutos:
+                continue
+            if not vh.get(u):
+                sem.add(u)
+                continue
+            c = _custo(minutos, vh[u])
+            o_val += c
+            o_det[u] = _centavos(o_det.get(u, 0.0) + c)
+        for u, por_col in ((d or {}).get("tempo_membro_lista") or {}).items():
+            for col, ts in (por_col or {}).items():
+                if not eh_retrabalho(col):
+                    continue
+                m = sum(float(t or 0) for t in ts or [])
+                if not m:
+                    continue
+                if not vh.get(u):
+                    sem.add(u)
+                    continue
+                c = _custo(m, vh[u])
+                r_val += c
+                k = f"{col} · {u}"
+                r_det[k] = _centavos(r_det.get(k, 0.0) + c)
+    falta = (f"sem salário cadastrado, fora da soma: {', '.join(sorted(sem))}" if sem else "")
+    return ({"valor": _centavos(o_val), "falta": falta, "detalhe": o_det},
+            {"valor": _centavos(r_val), "falta": falta, "detalhe": r_det})
 
 
 def montar(devs, periodo, aliquota, baixas, juros):
@@ -132,9 +191,9 @@ def montar(devs, periodo, aliquota, baixas, juros):
         {"n": 2, "nome": "Devolução culpa nossa (frete)", "valor": t2["valor"], "falta": "",
          "detalhe": t2["por_motivo"],
          "fecha": "Conferir produto, cor e embalagem antes de enviar."},
-        {"n": 3, "nome": "Ociosidade acima da folga", "valor": None, "falta": FASE_2B,
+        {"n": 3, "nome": "Ociosidade acima da folga", "valor": None, "falta": NO_CLIQUE,
          "detalhe": {}, "fecha": "Cartão rodando enquanto o ponto está batido."},
-        {"n": 4, "nome": "Retrabalho", "valor": None, "falta": FASE_2B, "detalhe": {},
+        {"n": 4, "nome": "Retrabalho", "valor": None, "falta": NO_CLIQUE, "detalhe": {},
          "fecha": "Revisar antes de entregar: retrabalho é a mesma hora paga duas vezes."},
         {"n": 5, "nome": "Taxa de antecipação de recebíveis (Mercado Pago)", "valor": None,
          "falta": SEM_FONTE_ANTECIPACAO, "detalhe": {},
@@ -149,12 +208,30 @@ def montar(devs, periodo, aliquota, baixas, juros):
     ]
     for t in lista:
         t["informativo"] = False
-    medidas = sorted([t for t in lista if t["valor"] is not None], key=lambda t: -t["valor"])
-    sem = [t for t in lista if t["valor"] is None]
     info = {"n": 9, "nome": "Informativo: devolução que não foi culpa nossa (arrependimento)",
             "valor": t9["valor"], "falta": "", "detalhe": t9["por_motivo"],
             "fecha": "Fora do total: não tinha conserto do nosso lado.", "informativo": True}
-    return medidas + sem + [info]
+    return _ordenar(lista + [info])
+
+
+def _ordenar(lista):
+    """Maior primeiro; as sem fonte depois; o informativo no fim. Pura.
+    UMA ordem: `montar` e `com_trabalho` passam por aqui."""
+    info = [t for t in lista if t.get("informativo")]
+    resto = [t for t in lista if not t.get("informativo")]
+    medidas = sorted([t for t in resto if t["valor"] is not None], key=lambda t: -t["valor"])
+    return medidas + [t for t in resto if t["valor"] is None] + info
+
+
+def com_trabalho(lista, trab):
+    """A lista com as torneiras 3 e 4 MEDIDAS no lugar da falta, reordenada.
+    `trab` é o par de `trabalho`. Pura — não muda a lista recebida (ela vem
+    do cache da DRE)."""
+    novas = [dict(t) for t in lista or []]
+    for t in novas:
+        if t["n"] in (3, 4) and trab is not None:
+            t.update(trab[t["n"] - 3])
+    return _ordenar(novas)
 
 
 def total(lista):
@@ -225,5 +302,17 @@ if __name__ == "__main__":
        periodo_anterior(2026, 11, 11) == [(2026, 10)]
        and periodo_anterior(2026, 1, 3) == [(2025, 10), (2025, 11), (2025, 12)])
     ok("valor em texto brasileiro também lê", _num("1.234,56") == 1234.56 and _num(12.5) == 12.5)
+    # 2b (25/12): antes do clique, o convite; depois, o valor no lugar.
+    _l2 = montar([], {(2026, 12)}, {}, [], 10.0)
+    ok("2b: antes do clique, ociosidade e retrabalho dizem como medir",
+       all(t["valor"] is None and t["falta"] == NO_CLIQUE for t in _l2 if t["n"] in (3, 4)))
+    _c2 = com_trabalho(_l2, ({"valor": 50.0, "falta": "", "detalhe": {"a": 50.0}},
+                             {"valor": 5.0, "falta": "", "detalhe": {}}))
+    ok("2b: com_trabalho põe o valor e reordena (50 > 10 > 5), sem mexer na lista dada",
+       [t["n"] for t in _c2 if t["valor"] is not None and not t["informativo"]][:3] == [3, 7, 4]
+       and _c2[-1]["informativo"] and next(t for t in _l2 if t["n"] == 3)["valor"] is None)
+    ok("2b: as duas colunas de correção, a de fotos inclusive",
+       len(COLUNAS_RETRABALHO) == 2 and any("FOTOS" in c for c in COLUNAS_RETRABALHO))
+
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)
