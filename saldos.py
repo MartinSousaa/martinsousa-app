@@ -68,9 +68,11 @@ def _aba():
     try:
         return planilha.worksheet(ABA_NOME)
     except gspread.WorksheetNotFound:
-        nova = planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))
-        nova.append_row(COLUNAS, value_input_option="RAW")
-        return nova
+        # SEM escrever o cabeçalho aqui (25/12): o `gravar` já escreve
+        # [COLUNAS] + linhas numa ida só. Escrever o cabeçalho antes custava uma
+        # escrita a mais na 1ª importação — e a jornada Extratos conta escritas.
+        # A aba vazia lê como [] (`get_all_records`).
+        return planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))
 
 
 def _normalizar(registros):
@@ -248,6 +250,42 @@ if __name__ == "__main__":
        (_n1, _e1, _n2, _e2) == (2, "", 0, "") and _as.escritas == 1
        and {(r["data"], r["fechado"]) for r in _normalizar(_as.get_all_records())}
        == {("2026-11-30", True), ("2026-12-23", False)})
+    # A 1ª IMPORTAÇÃO, sem a aba: criar + gravar = UMA escrita (25/12). A
+    # jornada Extratos conta as escritas do arrastar; o cabeçalho escrito na
+    # criação era uma a mais.
+    import gspread as _gs
+    import sheets as _sh_s
+
+    class _AbaNova(_AbaS):
+        def __init__(self):
+            super().__init__()
+            self.linhas = []
+
+        def append_row(self, r, *a, **k):
+            self.escritas += 1
+            self.linhas.append(list(r))
+
+    class _Plan:
+        def __init__(self):
+            self.aba = None
+
+        def worksheet(self, nome):
+            if self.aba is None:
+                raise _gs.WorksheetNotFound(nome)
+            return self.aba
+
+        def add_worksheet(self, title, rows=0, cols=0, **k):
+            self.aba = _AbaNova()
+            return self.aba
+    _pl = _Plan()
+    _g_pl = _sh_s.planilha
+    try:
+        _sh_s.planilha = lambda *a, **k: _pl
+        _n3, _e3 = gravar(do_itau({"saldos": [("2026-11-30", 39580.98, True)]}, C))
+    finally:
+        _sh_s.planilha = _g_pl
+    ok("1ª importação: a aba nasce e o saldo grava em UMA escrita, com o cabeçalho",
+       (_n3, _e3) == (1, "") and _pl.aba.escritas == 1 and _pl.aba.linhas[0] == COLUNAS)
     ok("a data do banco (dd/mm/aaaa) e a do Studio dão o mesmo dia",
        _txt_data("30/11/2026") == _txt_data(date(2026, 11, 30)) == "2026-11-30")
 
