@@ -436,6 +436,41 @@ def margem(valor, receita_liquida):
     return valor / receita_liquida * 100
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def trabalho_do_periodo(meses):
+    """(torneira 3, torneira 4) dos meses [(ano, mes)] — DRE 2b, 25/12.
+
+    PESADO: lê o board do Trello (`placar_core._buscar_board`, com cache
+    próprio), processa cada mês e lê o ponto. Por isso só roda no clique da
+    aba Torneiras, e guarda 10 min. Os mesmos passos da Análise de Metas —
+    nenhuma conta nova de ociosidade, nem de valor da hora.
+    """
+    import analise_metas as _am
+    import folha_mes as _fm
+    import metas_config as _mc
+    import placar_core as _pc
+    import relogio_ponto as _rp
+    import torneiras as _tn
+    board = _pc._buscar_board()
+    if not board or not board[0]:
+        raise RuntimeError("não li o Trello")
+    listas, cards, mm, ip, it, ii = board
+    meses_d, ocio, vh = [], {}, {}
+    for a, m in meses:
+        ym = (int(a), int(m))
+        d = _pc._processar(listas, cards, mm, ip, it, ii, filtro_mes=ym)
+        meses_d.append((ym, d))
+        _reg = [{"filtro_mes": ym, "tempo_membro_lista": d.get("tempo_membro_lista") or {},
+                 "analise_membro_lista": d.get("analise_membro_lista") or {}}]
+        o = _rp.get_ociosidade_mes(ym[0], ym[1], _am._min_em_cartoes(_reg, ym),
+                                   d.get("intervalos_membro") or {})
+        ocio[ym] = {u: float((r or {}).get("ociosidade_min") or 0) for u, r in o.items()}
+        jor = float((_mc.carregar_config(*ym) or {}).get("jornada_diaria_min", 480) or 480)
+        horas = _fm.horas_do_periodo(ym[0], ym[1], jor)
+        vh[ym] = {u: _fm.valor_da_hora(sal, horas) for u, sal in _fm.salarios_do_mes(*ym).items()}
+    return _tn.trabalho(meses_d, ocio, vh, lambda c: _pc.coluna_em(c, _tn.COLUNAS_RETRABALHO))
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def dados(ano, m_ini, m_fim):
     """Vendas e fixos do período. Cache de 5 min: a planilha é lida pelo
@@ -750,6 +785,34 @@ def fluxo_html(f, lucro, sd=None, conf=None):
             f'compras do cartão (o caixa sai no pagamento da fatura). {f["fora"]} lançamento(s) fora.</div>')
 
 
+def chave_trabalho(ano, m_ini, m_fim):
+    return f"dre_trab_{int(ano)}_{int(m_ini)}_{int(m_fim)}"
+
+
+def _medir_trabalho(chave):
+    """O clique de «Medir ociosidade e retrabalho». Callback: marca antes do
+    redesenho, e o resumo do topo já sai medido nesta passada."""
+    st.session_state[chave] = True
+
+
+def _com_trabalho_medido(ano, m_ini, m_fim, torn, torn_ant):
+    """(lista, total do período anterior) com as torneiras 3 e 4 medidas.
+    Falha de leitura vira falta com o motivo — nunca R$ 0."""
+    import torneiras as _tn
+    meses = tuple((int(ano), m) for m in range(int(m_ini), int(m_fim) + 1))
+    try:
+        with st.spinner("Lendo o Trello e o ponto…"):
+            tr = trabalho_do_periodo(meses)
+            tra = trabalho_do_periodo(tuple(_tn.periodo_anterior(int(ano), int(m_ini), int(m_fim))))
+    except Exception as e:
+        motivo = f"não consegui medir: {type(e).__name__}: {str(e)[:100]}"
+        falha = {"valor": None, "falta": motivo, "detalhe": {}}
+        return _tn.com_trabalho(torn or [], (falha, falha)), torn_ant
+    if torn_ant is not None:
+        torn_ant = _r2(torn_ant + sum(float(t["valor"] or 0) for t in tra))
+    return _tn.com_trabalho(torn or [], tr), torn_ant
+
+
 def pagina(ano, hoje):
     """A aba DRE da Visão Geral."""
     c1, c2 = st.columns(2)
@@ -782,8 +845,14 @@ def pagina(ano, hoje):
         st.caption(f"A conferência com o Bling roda para até {MAX_MESES_BLING} meses de uma vez.")
     etapas = montar(d["vendas"], d["fixos"], d.get("financeiro"))
     erros = list(d["erros"]) + list(d.get("erros_torneiras") or [])
-    st.markdown(resumo_html(etapas, d["info"], d.get("financeiro"), erros, d.get("torneiras"),
-                            d.get("torneiras_anterior")), unsafe_allow_html=True)
+    # OCIOSIDADE E RETRABALHO (2b): só depois do clique, que marca o período
+    # (`_medir_trabalho`, callback — o resumo do topo já sai com elas).
+    _k_trab = chave_trabalho(ano, m_ini, m_fim)
+    torn, torn_ant = d.get("torneiras"), d.get("torneiras_anterior")
+    if st.session_state.get(_k_trab):
+        torn, torn_ant = _com_trabalho_medido(ano, m_ini, m_fim, torn, torn_ant)
+    st.markdown(resumo_html(etapas, d["info"], d.get("financeiro"), erros, torn,
+                            torn_ant), unsafe_allow_html=True)
     # O seletor de sub-aba do Studio, e não st.tabs: as abas do st.tabs rodam
     # todas a cada clique e a escolhida volta para a primeira (checar_interacao).
     aba = st.radio("Detalhe", ["DRE detalhada", "🚰 Torneiras abertas", "Fluxo de caixa"],
@@ -810,8 +879,12 @@ def pagina(ano, hoje):
                                etapas[5]["valor"], sd, _fc.conferencia_saldo(lancs, sel, sd)),
                     unsafe_allow_html=True)
     elif aba == "🚰 Torneiras abertas":
-        st.markdown(torneiras_html(d.get("torneiras") or [], d.get("torneiras_anterior")),
-                    unsafe_allow_html=True)
+        if not st.session_state.get(_k_trab):
+            st.button("📏 Medir ociosidade e retrabalho", key="dre_trab_medir",
+                      on_click=_medir_trabalho, args=(_k_trab,),
+                      help="Lê o Trello e o ponto do período (leva alguns segundos). "
+                           "Fica guardado 10 minutos.")
+        st.markdown(torneiras_html(torn or [], torn_ant), unsafe_allow_html=True)
     else:
         st.markdown(html(etapas, titulo, d["plataformas"], d["info"], erros,
                          d.get("lancamentos")), unsafe_allow_html=True)
@@ -998,7 +1071,7 @@ if __name__ == "__main__":
     ok("a torneira 7 é o MESMO juro do resultado financeiro", _n[7]["valor"] == _fin["juros"])
     _ht = torneiras_html(_tor, _tor_ant)
     ok("torneira sem fonte aparece como falta, nunca R$ 0",
-       "falta fonte" in _ht and "chega na fase 2b" in _ht)
+       "falta fonte" in _ht and "Medir ociosidade e retrabalho" in _ht)
     ok("o informativo aparece, e o total não o soma",
        "Informativo" in _ht and "Total medido" in _ht)
     _rt = resumo_html(_ef, _info, _fin, (), _tor, _tor_ant)
@@ -1157,6 +1230,92 @@ if __name__ == "__main__":
     ok("justificativa: a torneira de juros lista as linhas do extrato (o juro não pede justificativa)",
        "IOF ADICIONAL" in _htj and "⚠️ falta justificar" not in _htj
        and all(l.strip() for l in _htj.split("\n")))
+
+    # ── 2b (25/12): OCIOSIDADE E RETRABALHO, pela cadeia ──────────────────
+    # O `d` sai de `placar_core.contar_cartoes` (o miolo do `_processar`) com
+    # cartões nas duas colunas de correção e um de edição; o valor da hora,
+    # de `folha_mes` com o período de verdade de dezembro.
+    import placar_core as _pc_t
+    import folha_mes as _fm_t
+    import torneiras as _tn_t
+    import colunas_config as _cc_t
+    _g_cc_t = _cc_t.carregar
+    _cc_t.carregar = lambda *a, **k: {}          # a configuração editada na planilha
+    _g_mb_t = dict(_pc_t.MEMBROS_ATIVOS)
+    _pc_t.MEMBROS_ATIVOS.clear()
+    _pc_t.MEMBROS_ATIVOS.update({"nicollas1": "Nicollas", "beatriz51": "Beatriz"})
+    try:
+        _cd = lambda i, l, u: {"id": i, "idList": l, "idMembers": [u], "dueComplete": True,
+                               "name": i, "labels": [], "idLabels": [], "customFieldItems": [],
+                               "dateLastActivity": "2026-12-10T10:00:00.000Z"}
+        _d_t = _pc_t.contar_cartoes(
+            {"LR": "CORREÇÕES/RETRABALHOS: 0 PONTOS", "LF": "CORREÇÃO DE FOTOS: 0 PONTOS",
+             "LE": "EDIÇÃO"},
+            [_cd("r1", "LR", "nicollas1"), _cd("f1", "LF", "beatriz51"), _cd("e1", "LE", "nicollas1")],
+            {"nicollas1": "Nicollas", "beatriz51": "Beatriz"}, "idp", "idt", "idi", None,
+            tempos={"r1": {"total": 120.0, "por_membro": {"nicollas1": 120.0}},
+                    "f1": {"total": 60.0, "por_membro": {"beatriz51": 60.0}},
+                    "e1": {"total": 300.0, "por_membro": {"nicollas1": 300.0}}},
+            conclusoes={}, janela_ini=None, entradas={},
+            prioridade_de=lambda nl: 5, regra_placar=False)
+    finally:
+        _pc_t.MEMBROS_ATIVOS.clear()
+        _pc_t.MEMBROS_ATIVOS.update(_g_mb_t)
+        _cc_t.carregar = _g_cc_t
+    _ym = (2026, 12)
+    _vh_n = _fm_t.valor_da_hora(2200.0, _fm_t.horas_do_periodo(2026, 12))
+    _t3, _t4 = _tn_t.trabalho([(_ym, _d_t)], {_ym: {"nicollas1": 90.0, "beatriz51": 30.0}},
+                              {_ym: {"nicollas1": _vh_n, "beatriz51": 0.0}},
+                              lambda c: _pc_t.coluna_em(c, _tn_t.COLUNAS_RETRABALHO))
+    ok("2b: ociosidade acima da folga × valor da hora do holerite (90 min do Nicollas)",
+       _t3["valor"] == round(90 / 60 * _vh_n, 2) and set(_t3["detalhe"]) == {"nicollas1"})
+    ok("2b: retrabalho = só as colunas de correção (120 min), e não a EDIÇÃO",
+       _t4["valor"] == round(120 / 60 * _vh_n, 2)
+       and list(_t4["detalhe"]) == ["CORREÇÕES/RETRABALHOS: 0 PONTOS · nicollas1"])
+    _t4b = _tn_t.trabalho([(_ym, _d_t)], {}, {_ym: {"nicollas1": _vh_n, "beatriz51": _vh_n}},
+                          lambda c: _pc_t.coluna_em(c, _tn_t.COLUNAS_RETRABALHO))[1]
+    ok("2b: a CORREÇÃO DE FOTOS também é retrabalho, em linha própria",
+       sorted(_t4b["detalhe"]) == ["CORREÇÃO DE FOTOS: 0 PONTOS · beatriz51",
+                                   "CORREÇÕES/RETRABALHOS: 0 PONTOS · nicollas1"]
+       and _t4b["valor"] == round(round(120 / 60 * _vh_n, 2) + round(60 / 60 * _vh_n, 2), 2))
+    ok("2b: quem está sem salário fica fora da soma e é dito pelo nome",
+       "beatriz51" in _t3["falta"] and "beatriz51" in _t4["falta"])
+    ok("2b: o valor da hora é o do holerite (salário ÷ horas do período 30→29)",
+       abs(_vh_n - 2200.0 / (_fm_t.horas_do_periodo(2026, 12) / 60)) < 1e-9
+       and _fm_t.apurar(2200.0, 0, 0, 0, horas_do_mes_min=_fm_t.horas_do_periodo(2026, 12))["valor_hora"]
+       == round(_vh_n, 4))
+    _lista_t = _tn_t.montar([], {(2026, 12)}, {}, [], 19.8)
+    _com_t = _tn_t.com_trabalho(_lista_t, (_t3, _t4))
+    ok("2b: medidas entram no lugar da falta, maior primeiro, e a lista do cache não muda",
+       [t["n"] for t in _com_t if t["valor"] is not None][:2] == sorted(
+           [3, 4, 7], key=lambda n: -{3: _t3["valor"], 4: _t4["valor"], 7: 19.8}[n])[:2]
+       and next(t for t in _lista_t if t["n"] == 3)["valor"] is None)
+    _ht_t = torneiras_html(_com_t)
+    ok("2b: a aba mostra o valor e quem ficou de fora; antes do clique, o convite",
+       _r(_t3["valor"]) in _ht_t and "sem salário cadastrado" in _ht_t
+       and _tn_t.NO_CLIQUE in torneiras_html(_lista_t))
+    # A LEITURA NO CLIQUE, com as fontes trocadas por duplos: a ligação entre
+    # o board, o ponto, a folha e a conta (chaves e formatos).
+    import analise_metas as _am_t
+    import metas_config as _mc_t
+    import relogio_ponto as _rp_t
+    _g2 = (_pc_t._buscar_board, _pc_t._processar, _rp_t.get_ociosidade_mes,
+           _fm_t.salarios_do_mes, _mc_t.carregar_config)
+    try:
+        _pc_t._buscar_board = lambda: ({"x": "y"}, [], {}, "p", "t", "i")
+        _pc_t._processar = lambda *a, **k: _d_t
+        _rp_t.get_ociosidade_mes = lambda a, m, tc, iv: {"nicollas1": {"ociosidade_min": 90.0},
+                                                        "beatriz51": {"ociosidade_min": 0.0}}
+        _fm_t.salarios_do_mes = lambda a, m: {"nicollas1": 2200.0}
+        _mc_t.carregar_config = lambda a, m: {"jornada_diaria_min": 480}
+        trabalho_do_periodo.clear()
+        _w3, _w4 = trabalho_do_periodo(((2026, 12),))
+    finally:
+        (_pc_t._buscar_board, _pc_t._processar, _rp_t.get_ociosidade_mes,
+         _fm_t.salarios_do_mes, _mc_t.carregar_config) = _g2
+        trabalho_do_periodo.clear()
+    ok("2b: a leitura no clique chega ao mesmo número da conta pura",
+       (_w3["valor"], _w4["valor"]) == (_t3["valor"], _t4["valor"]))
 
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)
