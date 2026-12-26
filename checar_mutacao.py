@@ -7176,6 +7176,13 @@ MUTACOES = [
         None,
         ["python3", "clique.py"],
     ),
+    (
+        "Estoque: clicar no modo já aceso volta a apagar a seleção (modo_ativo, 26/12)",
+        "estoque_tela.py",
+        '                                on_change=_clq.repor_selecao,\n                                args=("est_modo",',
+        '                                args=("est_modo",',
+        ["python3", "checar_jornadas.py", "modo_ativo"],
+    ),
 ]
 
 

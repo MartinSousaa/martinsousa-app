@@ -954,16 +954,8 @@ TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "en
 # branch que ainda não subiu. Ela aparece, com o motivo, e NÃO reprova — senão
 # o @ de toda conversa ficaria vermelho pelo defeito de outra. Ficou verde:
 # o verificador avisa para sair daqui (a lista só desce).
-VERMELHAS_CONHECIDAS = {
-    "ean": "defeito (3) do dono, 25/12: o bipe no «Incluir outro código de barras» "
-           "vai para a barra e fecha o quadro — correção na trabalho/bipe-saida-rapido",
-    "rajada": "(b) do Testador, 25/12: com a gravação a 0,9 s, 6 bipes a cada 0,6 s viram 3 "
-              "baixas — os outros somem sem aviso; correção na trabalho/bipe-saida-rapido",
-    "clique_no_meio": "(c) do Testador, 25/12: bipe e clique em outro modo em 100 ms — o bipe "
-                      "não vira baixa e nada avisa; correção na trabalho/bipe-saida-rapido",
-    "modo_ativo": "achado das jornadas, 25/12: clicar no modo já aceso apaga a seleção "
-                  "(o app.py repõe nas abas dele, a tela do Estoque não) — levado à Triagem",
-}
+VERMELHAS_CONHECIDAS = {}   # 26/12: as quatro (ean, rajada, clique_no_meio, modo_ativo) ficaram
+                            # verdes com o lote do bipe do Operacional; agora reprovam de verdade
 
 
 # (d) do Testador, 25/12: «todo segmented_control de navegação: clicar no modo
@@ -971,17 +963,7 @@ VERMELHAS_CONHECIDAS = {
 # `seletor` prova no navegador), e quem repõe é um `on_change` — o padrão do
 # `app.py:2024` (`_repor_selecao`). Todo seletor sem `on_change` está numa das
 # duas listas, com motivo; um seletor NOVO fora delas reprova.
-SEGMENTADOS_PENDENTES = {   # navegação que ainda desmarca — a base só desce
-    "analise_metas.py:'am_aba_sel'": "seções da Análise de Metas",
-    "estoque_tela.py:'est_modo'": "os modos do Estoque — jornada `modo_ativo`; com o Operacional",
-    "estoque_tela.py:'est_sai_vista'": "a vista da Saída; com o Operacional",
-    "estoque_tela.py:'est_hist_dest'": "o histórico da Saída por destino; com o Operacional",
-    "placar.py:'pl_cartoes_vista'": "a vista dos cartões do Painel de Metas",
-    "produtos_analise.py:'pa_periodo'": "o período de Produtos",
-    "produtos_analise.py:'pa_plat'": "a plataforma de Produtos",
-    "promocoes_ml.py:'pml_aba'": "as abas de Promoções",
-    "relogio_ponto.py:'ponto_aba'": "as seções do Ponto",
-}
+SEGMENTADOS_PENDENTES = {}  # 26/12: os nove repõem (trabalho/segmented-reselecao); a base chegou a zero
 SEGMENTADOS_ESCOLHA = {     # campo de escolha, não navegação: fora do (d)
     "estoque_tela.py:'est_origem_entra'": "dono, 15/12: nasce SEM nada marcado de propósito",
     "estoque_tela.py:'est_var_origem'": "Varejo/Atacado das variações novas: escolha de quem preenche",
