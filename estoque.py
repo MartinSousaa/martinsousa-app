@@ -1502,8 +1502,9 @@ def _carregar_lido():
 
 def _carregar_somado(lido):
     lido_em, (p, m, c) = lido
+    retomar_fila()
     return (com_anexadas(ABA_PRODUTOS, COL_PRODUTOS, p, lido_em),
-            com_anexadas(ABA_MOV, COL_MOV, m, lido_em),
+            com_pendentes(com_anexadas(ABA_MOV, COL_MOV, m, lido_em)),
             com_anexadas(ABA_CODIGOS, COL_CODIGOS, c, lido_em))
 
 
@@ -1608,16 +1609,23 @@ def cabecalho_completo(cab_da_aba, colunas):
     return cab + [c for c in colunas if c not in cab]
 
 
-def _anexar(nome, colunas, linhas):
-    if not linhas:
-        return 0
-    a = _aba(nome, colunas)
+def _cabecalho_gravavel(a, colunas):
+    """O cabeçalho da aba já com as colunas novas no fim (gravadas na aba, se
+    faltavam). Um só para `_anexar` e para o gravador da fila."""
     atual = a.row_values(1)
     cab = cabecalho_completo(atual, colunas)
     if cab != [str(c).strip() for c in atual]:
         if a.col_count < len(cab):
             a.add_cols(len(cab) - a.col_count)
         a.update(values=[cab], range_name="A1", value_input_option="RAW")
+    return cab
+
+
+def _anexar(nome, colunas, linhas):
+    if not linhas:
+        return 0
+    a = _aba(nome, colunas)
+    cab = _cabecalho_gravavel(a, colunas)
     valores = [[str(l.get(c, "")) for c in cab] for l in linhas]
     instante = _time.time()
     a.append_rows(valores, value_input_option="RAW")
@@ -1632,6 +1640,352 @@ def gravar_produtos(linhas):
 
 def gravar_movimentos(linhas):
     return _anexar(ABA_MOV, COL_MOV, linhas)
+
+
+# ── A FILA DA SAÍDA (Triagem, 25/12: "demora demais para identificar o próximo bipe") ──
+# Medido na banca (Streamlit + Chromium de verdade, planilha num duplo com
+# 300 ms por ida à rede, 20 mil movimentos): do Enter à barra pronta ~1,15 s,
+# e ~0,9 s disso são as TRÊS idas de `_anexar` (worksheet, cabeçalho,
+# append). Sem rede o bipe inteiro dá ~0,24 s. Então a Saída não espera mais
+# a planilha: põe as linhas AQUI e volta; um gravador (thread) as manda em
+# lote, de ESPERA_FILA_S em ESPERA_FILA_S.
+#
+# O que isto garante, e quem confere (auto-teste daqui e de estoque_tela):
+#  1. VISÍVEL NA HORA. `carregar` soma as pendentes (`com_pendentes`): saldo,
+#     cartão do bipe e «✖ excluir» veem o bipe antes de a planilha ter.
+#  2. NEM 9 NEM 11. Envio que falhou PODE ter gravado (o Google escreveu e a
+#     resposta não voltou). A tentativa é marcada NO DISCO antes de ir à rede;
+#     a segunda tentativa lê a coluna `id` da aba e manda só o que falta.
+#  3. SOBREVIVE A REINÍCIO: a fila mora num arquivo (a mesma pasta-base do
+#     rascunho — no volume do Railway, se houver; senão /tmp, que um deploy
+#     leva: por isso o gravador esvazia em ~1 s, e a Subida sobe depois das 19h).
+#  4. FALHA NÃO SOME: o erro fica até um envio passar, e a tela mostra em vermelho.
+#  5. O GRAVADOR NÃO LÊ st.session_state (Forma 6): recebe as linhas prontas.
+import os as _os
+
+ESPERA_FILA_S = 0.8                     # junta os bipes deste intervalo num envio
+ESPERAS_REENVIO_FILA = (2, 5, 10, 30, 60)  # e repete para sempre, no último
+ARQUIVO_FILA = ""                        # vazio = ao lado do rascunho (testes trocam)
+
+_TRAVA_FILA = _threading.RLock()
+_FILA = []                               # [{"linhas": [dict], "tentativas": n}], em ordem
+_FILA_ESTADO = {"erro": "", "erro_em": 0.0, "carregada": False, "gravador": None, "arquivo": "",
+                "trinco": None, "adotou_em": 0.0}
+_ACORDA_FILA = _threading.Event()
+
+
+NOME_ARQUIVO_FILA = "ms_studio_fila_estoque.json"
+VOLUME_DO_RAILWAY = "/dados"     # o volume do serviço (Triagem conferiu na API, 25/12)
+
+
+def escolher_pasta_da_fila(rascunho_dir, gravavel):
+    """A pasta da fila: RASCUNHO_DIR, se gravável; senão o volume /dados, se
+    gravável; só então /tmp — que um deploy leva junto. Pura (`gravavel` é
+    quem testa o disco)."""
+    for pasta in (rascunho_dir, VOLUME_DO_RAILWAY):
+        if pasta and gravavel(pasta):
+            return pasta
+    return "/tmp"
+
+
+def _gravavel(pasta):
+    """A pasta EXISTE e grava? Nunca a cria (26/12): criar o /dados fazia os
+    testes de um container sem volume dividirem a mesma pasta."""
+    try:
+        if not _os.path.isdir(pasta):
+            return False
+        teste = _os.path.join(pasta, ".fila_escrita")
+        with open(teste, "w") as f:
+            f.write("ok")
+        _os.remove(teste)
+        return True
+    except Exception:
+        return False
+
+
+# UMA FILA POR PROCESSO (Subida, 26/12). Com um arquivo fixo, os auto-testes,
+# as 4 cópias da mutação e as jornadas gravavam e esvaziavam a MESMA fila no
+# /dados — um processo comia o bipe do outro, e o @ reprovou só em paralelo. E
+# era o mesmo defeito em produção num deploy sobreposto: dois Studios no mesmo
+# volume dividindo a fila. Agora cada processo tem a SUA (pid + instante no
+# nome) e segura um trinco (`flock`) nela enquanto vive. A fila de quem MORREU
+# tem o trinco livre: o processo vivo a ADOTA (`adotar_orfas`), de 30 em 30 s.
+PREFIXO_FILA = "ms_studio_fila_estoque_"
+ADOTAR_A_CADA_S = 30
+
+
+def _pasta_base_da_fila():
+    """FILA_ESTOQUE_DIR (teste e jornada isolam por processo) → RASCUNHO_DIR
+    → /dados → /tmp."""
+    env = str(_os.environ.get("FILA_ESTOQUE_DIR") or "").strip()
+    if env:
+        _os.makedirs(env, exist_ok=True)
+        return env
+    import rascunho as _ras
+    rd = "" if _ras.PASTA_BASE == _ras._PADRAO else _os.path.dirname(_ras.PASTA_BASE)
+    return escolher_pasta_da_fila(rd, _gravavel)
+
+
+def _arquivo_fila():
+    if ARQUIVO_FILA:
+        return ARQUIVO_FILA
+    if not _FILA_ESTADO.get("arquivo"):
+        import fcntl as _fcntl
+        pasta = _pasta_base_da_fila()
+        base = _os.path.join(pasta, f"{PREFIXO_FILA}{_os.getpid()}_{int(_time.time() * 1000)}")
+        trinco = open(base + ".lock", "w")
+        _fcntl.flock(trinco, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        _FILA_ESTADO.update(trinco=trinco, arquivo=base + ".json")
+    return _FILA_ESTADO["arquivo"]
+
+
+def adotar_orfas(pasta, meu_arquivo):
+    """As entradas das filas de processos MORTOS nesta pasta (o trinco delas
+    está livre), que saem do disco. A fila de processo vivo não é tocada.
+    Toda entrada adotada confere pelo id antes de ir (`tentativas` ≥ 1): o
+    morto pode ter mandado e não ter apagado."""
+    import fcntl as _fcntl
+    import glob as _glob
+    fora = []
+    meu_trinco = _os.path.splitext(meu_arquivo)[0] + ".lock"
+    for trinco in sorted(_glob.glob(_os.path.join(pasta, PREFIXO_FILA + "*.lock"))):
+        if trinco == meu_trinco:
+            continue
+        try:
+            fd = open(trinco, "a")
+        except OSError:
+            continue
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        except OSError:
+            fd.close()                       # vivo: a fila é dele
+            continue
+        js = trinco[:-len(".lock")] + ".json"
+        try:
+            with open(js, encoding="utf-8") as f:
+                velhas = json.load(f)
+        except FileNotFoundError:
+            velhas = []
+        except Exception:
+            fd.close()                       # ilegível: fica no disco para alguém ler
+            continue
+        fora += [dict(e, tentativas=max(1, int(e.get("tentativas") or 0)))
+                 for e in velhas if isinstance(e, dict) and e.get("linhas")]
+        fora.append({"_apagar": (js, trinco, fd)})
+    return fora
+
+
+def pasta_da_fila():
+    """Onde a fila está gravando (para a tela de saúde)."""
+    try:
+        return _os.path.dirname(_arquivo_fila())
+    except Exception as e:
+        return f"(não consegui escolher: {type(e).__name__})"
+
+
+def _salvar_fila():
+    """Grava a fila inteira (sob a trava). Troca atômica: o arquivo nunca fica
+    pela metade."""
+    cam = _arquivo_fila()
+    tmp = cam + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(_FILA, f, ensure_ascii=False)
+    _os.replace(tmp, cam)
+
+
+def retomar_fila():
+    """O que ficou na fila de um processo que morreu volta e segue para a
+    planilha. Com ARQUIVO_FILA (teste), é o arquivo dele, lido uma vez; sem
+    ele, as filas órfãs da pasta, de ADOTAR_A_CADA_S em ADOTAR_A_CADA_S."""
+    agora = _time.time()
+    if ARQUIVO_FILA:
+        if _FILA_ESTADO["carregada"]:
+            return
+    elif agora - float(_FILA_ESTADO.get("adotou_em") or 0) < ADOTAR_A_CADA_S:
+        return
+    with _TRAVA_FILA:
+        if ARQUIVO_FILA:
+            if _FILA_ESTADO["carregada"]:
+                return
+            _FILA_ESTADO["carregada"] = True
+            try:
+                if not _os.path.exists(ARQUIVO_FILA):
+                    return
+                with open(ARQUIVO_FILA, encoding="utf-8") as f:
+                    velhas = json.load(f)
+                _FILA[:0] = [e for e in velhas if isinstance(e, dict) and e.get("linhas")]
+            except Exception as e:
+                _FILA_ESTADO.update(erro=f"a fila guardada no disco não abriu: {e}", erro_em=_time.time())
+                return
+        else:
+            _FILA_ESTADO["adotou_em"] = agora
+            try:
+                meu = _arquivo_fila()
+                achadas = adotar_orfas(_os.path.dirname(meu), meu)
+            except Exception as e:
+                _FILA_ESTADO.update(erro=f"não consegui ler as filas guardadas no disco: {e}",
+                                    erro_em=_time.time())
+                return
+            novas = [e for e in achadas if "_apagar" not in e]
+            if novas:
+                _FILA.extend(novas)
+                try:
+                    _salvar_fila()           # na MINHA, antes de apagar a do morto
+                except Exception as e:
+                    _FILA_ESTADO.update(erro=f"a fila adotada não gravou no disco: {e}", erro_em=_time.time())
+                    del _FILA[-len(novas):]
+                    for e in achadas:
+                        if "_apagar" in e:
+                            e["_apagar"][2].close()
+                    return
+            for e in achadas:
+                if "_apagar" in e:
+                    js, trinco, fd = e["_apagar"]
+                    for cam in (js, trinco):
+                        try:
+                            _os.remove(cam)
+                        except OSError:
+                            pass
+                    fd.close()
+    if _FILA:
+        _garantir_gravador()
+        _ACORDA_FILA.set()
+
+
+def _normalizar_mov(linhas):
+    """As linhas como `_ler` as devolveria (a mesma função, o mesmo cabeçalho)."""
+    return linhas_para_dicts([COL_MOV] + [[str(l.get(c, "")) for c in COL_MOV] for l in linhas], COL_MOV)
+
+
+def enfileirar_movimentos(linhas):
+    """Grava movimentos SEM esperar a planilha. Volta na hora; o gravador manda.
+
+    Disco que não grava cai no caminho de antes (`gravar_movimentos`,
+    síncrono): mais lento, mas nunca uma saída que só existe na memória."""
+    if not linhas:
+        return 0
+    retomar_fila()
+    entrada = {"linhas": _normalizar_mov(linhas), "tentativas": 0, "desde": _time.time()}
+    with _TRAVA_FILA:
+        _FILA.append(entrada)
+        try:
+            _salvar_fila()
+            no_disco = True
+        except Exception:
+            _FILA.remove(entrada)
+            no_disco = False
+    if not no_disco:
+        return gravar_movimentos(linhas)
+    _garantir_gravador()
+    _ACORDA_FILA.set()
+    return len(linhas)
+
+
+def com_pendentes(movs):
+    """Os movimentos + os que ainda estão na fila, sem repetir (pelo `id`)."""
+    with _TRAVA_FILA:
+        pend = [l for e in _FILA for l in e["linhas"]]
+    if not pend:
+        return movs
+    ja = {str(m.get("id", "")).strip() for m in movs}
+    fora = list(movs)
+    for l in pend:
+        k = str(l.get("id", "")).strip()
+        if k not in ja:
+            ja.add(k)
+            fora.append(dict(l))
+    return fora
+
+
+def lote_na_fila(lote):
+    with _TRAVA_FILA:
+        return any(str(l.get("lote")) == str(lote) for e in _FILA for l in e["linhas"])
+
+
+def fila_situacao():
+    """{"bipes", "erro", "erro_em", "espera_s"} — o que a tela mostra.
+    `espera_s`: há quanto tempo o mais velho da fila espera."""
+    with _TRAVA_FILA:
+        desde = min((float(e.get("desde") or 0) for e in _FILA), default=0.0)
+        return {"bipes": len(_FILA), "erro": _FILA_ESTADO["erro"], "erro_em": _FILA_ESTADO["erro_em"],
+                "espera_s": (_time.time() - desde) if _FILA and desde else 0.0}
+
+
+def _enviar_da_fila(lote):
+    """Manda as entradas `lote` (as primeiras da fila) numa gravação só."""
+    with _TRAVA_FILA:
+        for e in lote:
+            e["tentativas"] = int(e.get("tentativas") or 0) + 1
+        _salvar_fila()                       # MARCA ANTES DE IR À REDE (garantia 2)
+        conferir = any(e["tentativas"] > 1 for e in lote)
+    linhas, _ids = [], set()
+    for l in (l for e in lote for l in e["linhas"]):
+        k = str(l.get("id", "")).strip()
+        if k and k in _ids:
+            continue
+        _ids.add(k)
+        linhas.append(l)
+    a = _aba(ABA_MOV, COL_MOV)
+    cab = _cabecalho_gravavel(a, COL_MOV)
+    if conferir:
+        ja = {str(x).strip() for x in a.col_values(cab.index("id") + 1)}
+        linhas = [l for l in linhas if str(l.get("id", "")).strip() not in ja]
+    valores = [[str(l.get(c, "")) for c in cab] for l in linhas]
+    instante = _time.time()
+    if valores:
+        a.append_rows(valores, value_input_option="RAW")
+        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)
+    with _TRAVA_FILA:
+        for e in lote:
+            if e in _FILA:
+                _FILA.remove(e)
+        try:
+            _salvar_fila()
+        except Exception:
+            pass       # o disco ainda as tem: a volta confere pelo id e não duplica
+    return len(valores)
+
+
+def esvaziar_fila():
+    """Manda tudo o que está na fila, agora. Erro sobe. Quantas linhas foram."""
+    with _TRAVA_FILA:
+        lote = list(_FILA)
+    return _enviar_da_fila(lote) if lote else 0
+
+
+def _gravador():
+    """Dorme até um bipe; junta os que chegarem em ESPERA_FILA_S; manda.
+    Falhou: espera e repete, até passar — a fila nunca é jogada fora."""
+    falhas = 0
+    while True:
+        _ACORDA_FILA.wait()
+        _time.sleep(ESPERA_FILA_S)
+        _ACORDA_FILA.clear()
+        while True:
+            with _TRAVA_FILA:
+                if not _FILA:
+                    break
+            try:
+                esvaziar_fila()
+            except Exception as e:
+                with _TRAVA_FILA:
+                    _FILA_ESTADO.update(erro=f"{type(e).__name__}: {str(e)[:160]}",
+                                        erro_em=_time.time())
+                _time.sleep(ESPERAS_REENVIO_FILA[min(falhas, len(ESPERAS_REENVIO_FILA) - 1)])
+                falhas += 1
+                continue
+            falhas = 0
+            with _TRAVA_FILA:
+                _FILA_ESTADO.update(erro="", erro_em=0.0)
+
+
+def _garantir_gravador():
+    with _TRAVA_FILA:
+        t = _FILA_ESTADO["gravador"]
+        if t is None or not t.is_alive():
+            t = _threading.Thread(target=_gravador, daemon=True, name="fila-estoque")
+            _FILA_ESTADO["gravador"] = t
+            t.start()
 
 
 def abrir_contagem(quem, quando):
@@ -1764,6 +2118,10 @@ def salvar_foto(dados, nome):
 
 
 if __name__ == "__main__":
+    # A FILA DESTE TESTE É SÓ DELE (26/12): com a fila do disco, os testes em
+    # paralelo (a mutação, as jornadas) comiam o bipe um do outro.
+    import tempfile as _tf_iso, os as _os_iso
+    globals()["ARQUIVO_FILA"] = _os_iso.path.join(_tf_iso.mkdtemp(prefix="fila_teste_"), "fila.json")
     falhas = 0
 
     def ok(nome, cond):
@@ -2704,6 +3062,248 @@ if __name__ == "__main__":
         ok("gravar em outra aba não relê as três do bipe", len(_leituras) == _n1)
     finally:
         globals()["_aba"], globals()["_ler"], globals()["carregar"] = _orig_bipe
+        _ANEXADAS.clear()
+
+    # ── A FILA DA SAÍDA (25/12): a cadeia de verdade — enfileirar, o
+    # gravador (thread), `_cabecalho_gravavel`, `_anexar` do lado da aba — com
+    # SÓ a aba trocada por um duplo que falha quando mandado.
+    import tempfile as _tf_f
+    import inspect as _insp_f
+
+    class _AbaQueFalha(_AbaFalsa):
+        def __init__(self, cab):
+            super().__init__(cab)
+            self.col_count, self.idas, self.falhar = len(cab), 0, []   # "antes" | "depois"
+
+        def row_values(self, i):
+            self.idas += 1
+            return super().row_values(i)
+
+        def col_values(self, i):
+            self.idas += 1
+            return [r[i - 1] if len(r) >= i else "" for r in self.vals]
+
+        def append_rows(self, linhas, value_input_option="RAW"):
+            self.idas += 1
+            modo = self.falhar.pop(0) if self.falhar else ""
+            if modo == "antes":
+                raise ConnectionError("rede caiu antes de gravar")
+            super().append_rows(linhas)
+            if modo == "depois":
+                raise TimeoutError("o Google gravou e a resposta não voltou")
+
+    _af = _AbaQueFalha(COL_MOV)
+    _abas_f = {ABA_PRODUTOS: _AbaFalsa(COL_PRODUTOS), ABA_MOV: _af, ABA_CODIGOS: _AbaFalsa(COL_CODIGOS)}
+    _dir_f = _tf_f.mkdtemp()
+    _orig_f = (_aba, _ler, carregar, ARQUIVO_FILA, ESPERA_FILA_S, ESPERAS_REENVIO_FILA)
+    globals()["_aba"] = lambda nome, colunas: _abas_f[nome]
+    globals()["_ler"] = lambda nome, colunas: linhas_para_dicts(_abas_f[nome].get_all_values(), colunas)
+    globals()["carregar"] = lambda: _carregar_somado(_carregar_lido())
+    globals().update(ARQUIVO_FILA=_os.path.join(_dir_f, "fila.json"), ESPERA_FILA_S=0.3,
+                     ESPERAS_REENVIO_FILA=(0.4,))
+    _FILA.clear()
+    _FILA_ESTADO.update(erro="", erro_em=0.0, carregada=True)
+    _ANEXADAS.clear()
+
+    def _ids_na_aba():
+        return [r[COL_MOV.index("id")] for r in _af.vals[1:]]
+
+    def _esperar(cond, limite=8.0):
+        t = _time.time()
+        while not cond() and _time.time() - t < limite:
+            _time.sleep(0.02)
+        return cond()
+    try:
+        _pf = linhas_de_produto("7890000000017", "F1", "Porta 2 Relógio + Jóias", 10, [("", "")],
+                                "t", "x")[0]
+        _bipes = [linhas_de_saida([(_pf, 1)], VENDA, "leo", "25/12/2026 10:00") for _ in range(10)]
+        for _b in _bipes:
+            enfileirar_movimentos(_b)
+        ok("fila: 10 bipes voltam SEM ir à rede (a tela não espera a planilha)", _af.idas == 0)
+        ok("fila: o lote pendente está na fila (o «excluir» vai atrás dele), e a pasta é a configurada",
+           lote_na_fila(_bipes[3][0]["lote"]) and not lote_na_fila("L-que-nao-existe")
+           and pasta_da_fila() == _dir_f)
+        _pm = carregar()[1]
+        ok("fila: o bipe pendente já está no saldo e no histórico (carregar soma a fila)",
+           len(_pm) == 10 and saldos(_pm).get((_pf["id"], FISICO)) == -10
+           and _pm[0] == linhas_para_dicts([COL_MOV] + [[str(_bipes[0][0].get(c, "")) for c in COL_MOV]],
+                                           COL_MOV)[0])
+        ok("fila: 10 bipes rápidos = EXATAMENTE 10 saídas na planilha, num envio só",
+           _esperar(lambda: not fila_situacao()["bipes"]) and len(_ids_na_aba()) == 10
+           and len(set(_ids_na_aba())) == 10 and _af.idas == 2)
+        ok("fila: gravada, a linha não conta duas vezes (fila + aba + releitura)",
+           len(carregar()[1]) == 10 and not lote_na_fila(_bipes[3][0]["lote"]))
+        # A REDE CAI NO MEIO, DEPOIS de o Google gravar: o reenvio confere pelo id.
+        _af.falhar = ["depois"]
+        for _ in range(5):
+            enfileirar_movimentos(linhas_de_saida([(_pf, 1)], VENDA, "leo", "25/12/2026 10:01"))
+        ok("fila: a falha aparece (erro guardado) enquanto não passa",
+           _esperar(lambda: fila_situacao()["erro"] != "") and fila_situacao()["bipes"] == 5)
+        ok("fila: falha DEPOIS de gravar + reenvio = 15, nem 14 nem 20",
+           _esperar(lambda: not fila_situacao()["bipes"]) and len(_ids_na_aba()) == 15
+           and len(set(_ids_na_aba())) == 15)
+        ok("fila: passou, o erro some", fila_situacao()["erro"] == "")
+        # A REDE CAI ANTES de gravar: o reenvio manda tudo.
+        _af.falhar = ["antes", "antes"]
+        for _ in range(5):
+            enfileirar_movimentos(linhas_de_saida([(_pf, 1)], VENDA, "leo", "25/12/2026 10:02"))
+        ok("fila: falha ANTES de gravar (duas vezes) + reenvio = 20",
+           _esperar(lambda: not fila_situacao()["bipes"]) and len(_ids_na_aba()) == 20
+           and len(set(_ids_na_aba())) == 20 and saldos(carregar()[1])[(_pf["id"], FISICO)] == -20)
+        # REINÍCIO NO MEIO DO ENVIO: o disco tem uma entrada que JÁ foi (tentativa 1)
+        # e uma que não foi. O processo novo manda só a que falta.
+        _ja = _normalizar_mov(linhas_de_saida([(_pf, 1)], VENDA, "leo", "x"))
+        _nao = _normalizar_mov(linhas_de_saida([(_pf, 1)], VENDA, "leo", "x"))
+        _af.vals.append([str(_ja[0].get(c, "")) for c in COL_MOV])
+        with open(ARQUIVO_FILA, "w", encoding="utf-8") as _f:
+            json.dump([{"linhas": _ja, "tentativas": 1}, {"linhas": _nao, "tentativas": 0}], _f)
+        _FILA.clear()
+        _FILA_ESTADO["carregada"] = False
+        carregar()                       # o Estoque abriu no processo novo
+        ok("fila: reinício — volta do disco e manda SÓ o que faltava (22, sem repetir)",
+           _esperar(lambda: not fila_situacao()["bipes"]) and len(_ids_na_aba()) == 22
+           and len(set(_ids_na_aba())) == 22)
+        with open(ARQUIVO_FILA, encoding="utf-8") as _f:
+            ok("fila: vazia, o disco também fica vazio", json.load(_f) == [])
+        # DISCO QUE NÃO GRAVA: cai no caminho de antes, síncrono — nunca uma
+        # saída que só existe na memória.
+        globals()["ARQUIVO_FILA"] = _os.path.join(_dir_f, "nao", "existe", "fila.json")
+        enfileirar_movimentos(linhas_de_saida([(_pf, 1)], VENDA, "leo", "x"))
+        ok("fila: disco sem escrita grava direto na planilha (23), e a fila fica vazia",
+           len(_ids_na_aba()) == 23 and not fila_situacao()["bipes"])
+        _tem = lambda *ok_: (lambda p: p in ok_)
+        ok("fila: a pasta é RASCUNHO_DIR → /dados → /tmp, cada uma só se grava",
+           escolher_pasta_da_fila("/vol/x", _tem("/vol/x", "/dados")) == "/vol/x"
+           and escolher_pasta_da_fila("/vol/x", _tem("/dados")) == "/dados"
+           and escolher_pasta_da_fila("", _tem("/dados")) == "/dados"
+           and escolher_pasta_da_fila("/vol/x", _tem()) == "/tmp"
+           and escolher_pasta_da_fila("", _tem()) == "/tmp")
+        # DOIS PROCESSOS NA MESMA PASTA (Subida, 26/12: o @ em paralelo, e o
+        # deploy sobreposto em produção): a fila do vivo é só dele; a do morto
+        # é adotada e vai UMA vez. Processos de verdade (subprocess + kill).
+        import subprocess as _sp_f, signal as _sig_f, sys as _sys_f
+        _dir_p = _tf_f.mkdtemp(prefix="fila_procs_")
+        _filho = _sp_f.Popen([_sys_f.executable, "-c", (
+            "import estoque as E, time\n"
+            "def _caiu(*a):\n    raise ConnectionError('sem rede')\n"
+            "E._aba = _caiu\nE.ESPERA_FILA_S = 0.05\nE.ESPERAS_REENVIO_FILA = (0.2,)\n"
+            "p = E.linhas_de_produto('7890000000017', 'F', 'Porta 2 Relógio + Jóias', 1, [('', '')], 't', 'x')[0]\n"
+            "E.enfileirar_movimentos(E.linhas_de_saida([(p, 1)], E.VENDA, 'filho', 'x'))\n"
+            "print('PRONTO', flush=True)\ntime.sleep(120)\n")],
+            cwd=_os.path.dirname(_os.path.abspath(__file__)), stdout=_sp_f.PIPE, stderr=_sp_f.DEVNULL,
+            env=dict(_os.environ, FILA_ESTOQUE_DIR=_dir_p), text=True)
+        _pronto = _filho.stdout.readline().strip() == "PRONTO"
+        _env_antes = _os.environ.get("FILA_ESTOQUE_DIR")
+        _estado_antes = dict(_FILA_ESTADO)
+        try:
+            _os.environ["FILA_ESTOQUE_DIR"] = _dir_p
+            globals()["ARQUIVO_FILA"] = ""
+            _FILA.clear()
+            _FILA_ESTADO.update(arquivo="", trinco=None, adotou_em=0.0)
+            _n_antes = len(_ids_na_aba())
+            retomar_fila()
+            _vivo_intacto = (not fila_situacao()["bipes"]
+                             and any(f.endswith(".json") and str(_filho.pid) in f for f in _os.listdir(_dir_p)))
+            _filho.send_signal(_sig_f.SIGKILL)
+            _filho.wait(10)
+            _FILA_ESTADO["adotou_em"] = 0.0
+            retomar_fila()
+            _adotou = fila_situacao()["bipes"] == 1
+            _esperar(lambda: not fila_situacao()["bipes"])
+            _novos = [r for r in _af.vals[1:][_n_antes:] if r[COL_MOV.index("quem")] == "filho"]
+            _sobrou = [f for f in _os.listdir(_dir_p) if str(_filho.pid) in f]
+        finally:
+            if _filho.poll() is None:
+                _filho.kill()
+            if _env_antes is None:
+                _os.environ.pop("FILA_ESTOQUE_DIR", None)
+            else:
+                _os.environ["FILA_ESTOQUE_DIR"] = _env_antes
+            if _FILA_ESTADO.get("trinco"):
+                _FILA_ESTADO["trinco"].close()
+            _FILA_ESTADO.update(arquivo=_estado_antes["arquivo"], trinco=None, adotou_em=0.0)
+            globals()["ARQUIVO_FILA"] = _orig_f[3]
+        ok("fila: dois processos na mesma pasta — a fila do VIVO não é tocada",
+           _pronto and _vivo_intacto)
+        ok("fila: o processo morreu — a fila dele é adotada, vai UMA vez, e sai do disco",
+           _adotou and len(_novos) == 1 and not _sobrou)
+        ok("fila: o volume que não existe não é criado (o /dados de mentira dividia os testes)",
+           not _gravavel(_os.path.join(_dir_p, "nao_existe")) and not _os.path.exists(_os.path.join(_dir_p, "nao_existe")))
+        # DUAS SESSÕES NO MESMO PROCESSO (Triagem, 26/12): o Streamlit atende
+        # cada pessoa numa thread, e as duas dividem a fila do processo.
+        _n_t0 = len(_ids_na_aba())
+        _pt = linhas_de_produto("7890000000024", "F2", "Caneca (P) + tampa", 5, [("", "")], "t", "x")[0]
+        _tr = [_threading.Thread(target=lambda q=q: [enfileirar_movimentos(
+                   linhas_de_saida([(_pt, 1)], VENDA, q, "x")) for _ in range(20)]) for q in ("pc", "celular")]
+        import sys as _sys_t
+        _troca = _sys_t.getswitchinterval()
+        _sys_t.setswitchinterval(1e-6)     # as threads se alternam o tempo todo: a disputa aparece
+        try:
+            for _t in _tr:
+                _t.start()
+            for _t in _tr:
+                _t.join()
+        finally:
+            _sys_t.setswitchinterval(_troca)
+        _esperar(lambda: not fila_situacao()["bipes"])
+        _ids_t = _ids_na_aba()[_n_t0:]
+        with open(ARQUIVO_FILA, encoding="utf-8") as _f:
+            _arq_ok = json.load(_f) == []
+        ok("fila: 2 sessões (threads) × 20 bipes ao mesmo tempo = 40 gravados, nenhum repetido",
+           len(_ids_t) == 40 and len(set(_ids_t)) == 40 and _arq_ok)
+        # DOIS PROCESSOS AO MESMO TEMPO, cada um com 2 threads × 10 bipes, na
+        # mesma pasta e gravando na mesma «planilha» (um arquivo com trinco).
+        _dir_2p = _tf_f.mkdtemp(prefix="fila_2proc_")
+        _planilha_2p = _os.path.join(_dir_2p, "planilha.jsonl")
+        _script_2p = (
+            "import estoque as E, json, fcntl, sys, time, threading\n"
+            "ARQ = sys.argv[1]\n"
+            "class A:\n"
+            "    col_count = len(E.COL_MOV)\n"
+            "    def row_values(self, i): return list(E.COL_MOV)\n"
+            "    def update(self, **k): pass\n"
+            "    def col_values(self, i):\n"
+            "        try: return [''] + [json.loads(l)[i - 1] for l in open(ARQ)]\n"
+            "        except FileNotFoundError: return ['']\n"
+            "    def append_rows(self, vals, value_input_option=None):\n"
+            "        with open(ARQ, 'a') as f:\n"
+            "            fcntl.flock(f, fcntl.LOCK_EX)\n"
+            "            for v in vals: f.write(json.dumps(v) + '\\n')\n"
+            "E._aba = lambda n, c: A()\nE.ESPERA_FILA_S = 0.05\n"
+            "p = E.linhas_de_produto('7890000000031', 'F', 'Porta 2 Relógio + Jóias', 1, [('', '')], 't', 'x')[0]\n"
+            "ts = [threading.Thread(target=lambda: [E.enfileirar_movimentos(E.linhas_de_saida([(p, 1)], E.VENDA, 'x', 'x'))"
+            " for _ in range(10)]) for _ in range(2)]\n"
+            "[t.start() for t in ts]; [t.join() for t in ts]\n"
+            "t0 = time.time()\n"
+            "while E.fila_situacao()['bipes'] and time.time() - t0 < 150: time.sleep(0.05)\n"
+            "print('FIM', E.fila_situacao()['bipes'], flush=True)\n")
+        _procs = [_sp_f.Popen([_sys_f.executable, "-c", _script_2p, _planilha_2p],
+                              cwd=_os.path.dirname(_os.path.abspath(__file__)), stdout=_sp_f.PIPE,
+                              stderr=_sp_f.DEVNULL, text=True,
+                              env=dict(_os.environ, FILA_ESTOQUE_DIR=_dir_2p)) for _ in range(2)]
+        _saidas = [pr.communicate(timeout=300)[0].strip() for pr in _procs]
+        with open(_planilha_2p, encoding="utf-8") as _f:
+            _ids_2p = [json.loads(l)[COL_MOV.index("id")] for l in _f]
+        _filas_2p = []
+        for _nome in _os.listdir(_dir_2p):
+            if _nome.startswith(PREFIXO_FILA) and _nome.endswith(".json"):
+                with open(_os.path.join(_dir_2p, _nome), encoding="utf-8") as _f:
+                    _filas_2p.append(json.load(_f))      # corrompido explodiria aqui
+        ok("fila: 2 PROCESSOS × 20 bipes ao mesmo tempo, na mesma pasta = 40 gravados, nenhum repetido, "
+           f"e toda fila no disco é JSON inteiro e vazio (saídas={_saidas}, gravados={len(_ids_2p)}, "
+           f"distintos={len(set(_ids_2p))}, filas={[len(f) for f in _filas_2p]})",
+           _saidas == ["FIM 0", "FIM 0"] and len(_ids_2p) == 40 and len(set(_ids_2p)) == 40
+           # 1 ou 2 arquivos: o processo que acaba depois pode ADOTAR a fila
+           # (vazia) do que acabou antes e apagá-la — é a regra, e sob carga
+           # acontece (Subida, 26/12). O que não pode: fila sobrando com bipe.
+           and 1 <= len(_filas_2p) <= 2 and all(f == [] for f in _filas_2p))
+        ok("fila: o gravador não lê st.session_state (Forma 6: a thread recebe tudo pronto)",
+           not any("session_state" in _insp_f.getsource(f)
+                   for f in (_gravador, esvaziar_fila, _enviar_da_fila, enfileirar_movimentos)))
+    finally:
+        (globals()["_aba"], globals()["_ler"], globals()["carregar"], globals()["ARQUIVO_FILA"],
+         globals()["ESPERA_FILA_S"], globals()["ESPERAS_REENVIO_FILA"]) = _orig_f
+        _FILA.clear()
         _ANEXADAS.clear()
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

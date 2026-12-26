@@ -5430,8 +5430,8 @@ MUTACOES = [
     (
         'o bipe com o cursor na quantidade volta a ser digitado DENTRO dela (11/11)',
         "estoque_tela.py",
-        [("      if (bipe && document.activeElement !== barra) {",
-          "      if (false) {")],
+        [("      if (bipe) {\n        e.preventDefault(); e.stopPropagation();",
+          "      if (false) {\n        e.preventDefault(); e.stopPropagation();")],
         None,
         ["python3", "checar_navegador.py"],
     ),
@@ -5498,8 +5498,8 @@ MUTACOES = [
     (
         'a aba de cabecalho velho volta a receber a linha pela ordem do codigo (11/11)',
         "estoque.py",
-        [("    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
-          "    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
+        [("    cab = _cabecalho_gravavel(a, colunas)\n    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
+          "    cab = _cabecalho_gravavel(a, colunas)\n    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
         None,
         ["python3", "estoque.py"],
     ),
@@ -5813,7 +5813,9 @@ MUTACOES = [
         'o seletor de modo do estoque volta a ter default= e valor escrito pelo codigo (13/11)',
         "estoque_tela.py",
         [('    st.session_state.setdefault("est_modo", MODOS[0])\n'
+          '    import clique as _clq\n'
           '    modo = st.segmented_control("Modo", MODOS, key="est_modo",',
+          '    import clique as _clq\n'
           '    modo = st.segmented_control("Modo", MODOS, default=MODOS[0], key="est_modo",')],
         None,
         ["python3", "checar_navegador.py"],
@@ -5861,8 +5863,9 @@ MUTACOES = [
     (
         'o Ponto volta a usar st.tabs: aprovar abono roda a RHiD e a aba volta para a primeira (13/11)',
         "relogio_ponto.py",
-        [('    aba = st.segmented_control("Seção do ponto", abas, key="ponto_aba",\n'
-          '                               label_visibility="collapsed") or abas[0]',
+        [('    aba = st.segmented_control("Seção do ponto", abas, key="ponto_aba", label_visibility="collapsed",\n'
+          '                               on_change=_clq.repor_selecao,\n'
+          '                               args=("ponto_aba", st.session_state["ponto_aba"])) or abas[0]',
           '    aba = st.tabs(abas) and abas[0]')],
         None,
         ["python3", "checar_interacao.py"],
@@ -6546,7 +6549,7 @@ MUTACOES = [
         'o Excel do Baixar volta a ficar LENTO por linha — o teste de tempo, medido em CPU, tem de ver',
         'anuncios_tela.py',
         [('            cels.append(cel)\n        ws.append(cels)',
-          '            cels.append(cel)\n        sum(range(len(cels) * 15000))   # trabalho de CPU a cada linha (25/12: com 4000 ficava abaixo de 8 s e o teste seguia verde)\n        ws.append(cels)')],
+          '            cels.append(cel)\n        sum(range(len(cels) * 20000))   # trabalho de CPU a cada linha (×20000: com ×4000 dava ~8 s, em cima do limite, e saía verde às vezes — 26/12)\n        ws.append(cels)')],
         None,
         ["python3", 'anuncios_tela.py'],
     ),
@@ -7050,13 +7053,140 @@ MUTACOES = [
         '            if (not plataformas or e["plataforma"] in plataformas)\n',
         ["python3", "envios_do_dia.py"],
     ),
+    # ── O bipe da Saída não espera a planilha (Triagem, 25/12) ──
+    (
+        'o bipe da Saída volta a gravar SÍNCRONO: a barra espera as três idas à rede antes do próximo bipe',
+        "estoque_tela.py",
+        [("    if not linhas:\n        return None\n    E.enfileirar_movimentos(linhas)",
+          "    if not linhas:\n        return None\n    E.gravar_movimentos(linhas)")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'o reenvio da fila deixa de conferir pelo id: a rede que cai DEPOIS de o Google gravar dobra a saída',
+        "estoque.py",
+        [("    if conferir:\n        ja = {str(x).strip() for x in a.col_values(",
+          "    if False:\n        ja = {str(x).strip() for x in a.col_values(")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a fila deixa de reenviar: o bipe que falhou some (9 saídas para 10 bipes)',
+        "estoque.py",
+        [("            try:\n                esvaziar_fila()\n            except Exception as e:\n                with _TRAVA_FILA:\n",
+          "            try:\n                esvaziar_fila()\n            except Exception as e:\n                with _TRAVA_FILA:\n                    _FILA.clear()\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        # As três defesas se cobrem quando a passada é curta (o duplo do
+        # navegador grava síncrono, sem rede): uma sozinha fora continua 12 de
+        # 12, medido. As três fora = o código de antes, e ele perdia 7 de 12.
+        'bipe rápido na Saída: a barra volta a mudar de lugar, o bipe com o cursor na barra fica com o navegador e o próximo não espera a passada — bipes somem',
+        "estoque_tela.py",
+        [('    with st.container(key="est_sai_avisos"):\n', '    if True:\n'),
+         ("      if (marca() === esperando.n && performance.now() - esperando.t < 20000) return;",
+          "      if (false) return;"),
+         ("      if (bipe) {\n        e.preventDefault(); e.stopPropagation();",
+          "      if (bipe && document.activeElement !== barra) {\n        e.preventDefault(); e.stopPropagation();")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'a escuta volta a tirar o bipe do campo de código: «Incluir outro código» esvazia, o quadro fecha e o Inventário confirma o anterior',
+        "estoque_tela.py",
+        [("    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }\n", "")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'a fila deixa de procurar o volume /dados e grava no /tmp, que o deploy leva',
+        "estoque.py",
+        [("    for pasta in (rascunho_dir, VOLUME_DO_RAILWAY):", "    for pasta in (rascunho_dir,):")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o cursor deixa de voltar à barra depois do bipe: a equipe tem de clicar na linha a cada produto',
+        "estoque_tela.py",
+        [("  try { window.parent.eval(FOCAR); } catch (err) {}", "  try { } catch (err) {}")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'carregar deixa de somar a fila: o bipe pendente some do saldo e do cartão até gravar',
+        "estoque.py",
+        [("            com_pendentes(com_anexadas(ABA_MOV, COL_MOV, m, lido_em)),",
+          "            com_anexadas(ABA_MOV, COL_MOV, m, lido_em),")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    # ── Uma fila por processo (Subida, 26/12) ──
+    (
+        'a fila de um processo VIVO volta a ser adotada por outro: dois Studios (ou dois testes) comem o bipe um do outro',
+        "estoque.py",
+        [("            fd.close()                       # vivo: a fila é dele\n            continue\n", "            pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a fila volta a CRIAR o /dados que não existe, e os testes de um container sem volume dividem a pasta',
+        "estoque.py",
+        [("        if not _os.path.isdir(pasta):\n            return False\n", "        _os.makedirs(pasta, exist_ok=True)\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a fila volta a ter UM nome para todos os processos: dois Studios no mesmo volume dividem e comem bipe',
+        "estoque.py",
+        [('        base = _os.path.join(pasta, f"{PREFIXO_FILA}{_os.getpid()}_{int(_time.time() * 1000)}")',
+          '        base = _os.path.join(pasta, f"{PREFIXO_FILA}unica")')],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o próximo bipe deixa de esperar a passada do anterior acabar: com a gravação lenta, 15 de 20 somem',
+        "estoque_tela.py",
+        [("      if (marca() === esperando.n && performance.now() - esperando.t < 20000) return;",
+          "      if (false) return;")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        "jornadas: sob a mutação, o verificador volta a engolir falha que não é de tempo (26/12)",
+        "checar_jornadas.py",
+        '    return [f for f in falhas if "(limite" not in f]\n',
+        '    return []\n',
+        ["python3", "checar_jornadas.py", "envios"],
+    ),
+    # ── Clicar no já marcado não desmarca (Testador, 25/12) ──
+    (
+        'o modo do Estoque volta a desmarcar ao clicar no já marcado: a tela cai na Entrada e o próximo bipe vira ENTRADA',
+        "estoque_tela.py",
+        [("                                on_change=_clq.repor_selecao,\n                                args=(\"est_modo\",",
+          "                                on_change=None,\n                                args=(\"est_modo\",")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'a seção do Ponto volta a desmarcar ao clicar na já marcada',
+        "relogio_ponto.py",
+        [("                               on_change=_clq.repor_selecao,\n                               args=(\"ponto_aba\",",
+          "                               args=(\"ponto_aba\",")],
+        None,
+        ["python3", "clique.py"],
+    ),
 ]
 
 
 def _roda(cmd):
     """(codigo, saida). Sem shell, e com o cwd na raiz do projeto."""
+    # A marca «estou dentro da mutação» (26/12): o checar_jornadas deixa de
+    # cobrar TEMPO aqui (a carga das fatias não é o Studio), e continua
+    # cobrando contagem e conteúdo. Não é a CHECAR_MUTACAO_NIVEL, que diz
+    # «não abra processo» e mudaria os outros verificadores.
     p = subprocess.run(cmd, cwd=RAIZ, capture_output=True, text=True,
-                       timeout=600)
+                       timeout=600, env=dict(os.environ, CHECAR_MUTACAO_EM_CURSO="1"))
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 

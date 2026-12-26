@@ -7526,9 +7526,12 @@ def pagina_analise_metas(usuario_logado):
     # Streamlit avisar em inglês, numa caixa amarela no meio da tela, toda vez
     # que a página carrega. Com `key=`, o valor JÁ vem do session_state — o
     # default é redundante e é ele que dispara o aviso.
+    import clique as _clq
     _aba_sel = st.segmented_control(
         "Seção", _ABAS,
         key="am_aba_sel", label_visibility="collapsed",
+        on_change=_clq.repor_selecao,
+        args=("am_aba_sel", st.session_state.get("am_aba_sel") or st.session_state[_chave_aba]),
     ) or st.session_state[_chave_aba]
 
     if _aba_sel != st.session_state[_chave_aba]:

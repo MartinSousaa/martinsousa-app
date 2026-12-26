@@ -188,6 +188,20 @@ def _tabela_pessoas(linhas):
     st.dataframe(linhas_tab, use_container_width=True, hide_index=True)
 
 
+def _fila_do_estoque():
+    """A fila do bipe da Saída (25/12): em que pasta ela grava — no /tmp, um
+    deploy leva o que ainda não foi à planilha — e o que está pendente."""
+    try:
+        import estoque as _E
+        sit, pasta = _E.fila_situacao(), _E.pasta_da_fila()
+    except Exception as e:
+        st.caption(f"Fila do estoque: não consegui ler ({type(e).__name__})")
+        return
+    risco = " — ⚠️ some num deploy" if pasta.startswith("/tmp") else ""
+    st.caption(f"Fila do bipe da Saída: grava em `{pasta}`{risco} · {sit['bipes']} pendente(s)"
+               + (f" · 🔴 {sit['erro']}" if sit.get("erro") else ""))
+
+
 def _reinicios():
     """O diário de reinícios, que é a outra metade do custo.
 
@@ -197,6 +211,7 @@ def _reinicios():
     segunda.
     """
     st.markdown("#### Reinícios do Studio")
+    _fila_do_estoque()
     try:
         import saude as _sd
         eventos = _sd.reinicios(20)

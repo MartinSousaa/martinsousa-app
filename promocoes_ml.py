@@ -787,9 +787,11 @@ def pagina(usuario_logado=None):
                "auto": "⚙️ Automático"}
     if st.session_state.get("pml_aba") not in rotulos:
         st.session_state["pml_aba"] = "and"
+    import clique as _clq
     aba = st.segmented_control("Promoções", list(rotulos), key="pml_aba",
                                format_func=rotulos.get,
-                               label_visibility="collapsed") or "and"
+                               label_visibility="collapsed", on_change=_clq.repor_selecao,
+                               args=("pml_aba", st.session_state["pml_aba"])) or "and"
     if aba == "and":
         _aba_andamento(dados)
     elif aba == "disp":

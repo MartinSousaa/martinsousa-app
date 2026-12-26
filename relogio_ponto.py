@@ -2285,8 +2285,10 @@ def pagina_ponto(usuario_logado: str):
         ["📡 Status Hoje", "✏️ Registrar", "📋 Histórico Mensal"]
     if st.session_state.get("ponto_aba") not in abas:
         st.session_state["ponto_aba"] = abas[0]
-    aba = st.segmented_control("Seção do ponto", abas, key="ponto_aba",
-                               label_visibility="collapsed") or abas[0]
+    import clique as _clq
+    aba = st.segmented_control("Seção do ponto", abas, key="ponto_aba", label_visibility="collapsed",
+                               on_change=_clq.repor_selecao,
+                               args=("ponto_aba", st.session_state["ponto_aba"])) or abas[0]
 
     if aba == "📊 Relatório RHiD":
         st.markdown("#### 📊 Relatório de Ponto — RHiD")
