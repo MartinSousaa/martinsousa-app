@@ -6952,6 +6952,13 @@ MUTACOES = [
         "    evs, cad = (E.leitura().get(\"resultado\") or {}).get(\"envios\") or [], (E.leitura().get(\"resultado\") or {}).get(\"cadastro\") or {}\n    junto = (ss.get(\"ev_agrupar\") or AGRUPAR[0]) == \"Tudo junto\"\n    ss[\"ev_ordem\"]",
         ["python3", "checar_jornadas.py", "envios"],
     ),
+    (
+        "a aba de saldos volta a escrever o cabecalho ao nascer (uma escrita a mais no arrastar) (25/12)",
+        "saldos.py",
+        '        return planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))\n',
+        '        _n = planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))\n        _n.append_row(COLUNAS, value_input_option="RAW")\n        return _n\n',
+        ["python3", "saldos.py"],
+    ),
 ]
 
 
