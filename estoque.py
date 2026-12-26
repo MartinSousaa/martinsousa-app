@@ -1664,7 +1664,7 @@ def gravar_movimentos(linhas):
 import os as _os
 
 ESPERA_FILA_S = 0.8                     # junta os bipes deste intervalo num envio
-ESPERAS_FALHA_FILA = (2, 5, 10, 30, 60)  # e repete para sempre, no último
+ESPERAS_REENVIO_FILA = (2, 5, 10, 30, 60)  # e repete para sempre, no último
 ARQUIVO_FILA = ""                        # vazio = ao lado do rascunho (testes trocam)
 
 _TRAVA_FILA = _threading.RLock()
@@ -1866,7 +1866,7 @@ def _gravador():
                 with _TRAVA_FILA:
                     _FILA_ESTADO.update(erro=f"{type(e).__name__}: {str(e)[:160]}",
                                         erro_em=_time.time())
-                _time.sleep(ESPERAS_FALHA_FILA[min(falhas, len(ESPERAS_FALHA_FILA) - 1)])
+                _time.sleep(ESPERAS_REENVIO_FILA[min(falhas, len(ESPERAS_REENVIO_FILA) - 1)])
                 falhas += 1
                 continue
             falhas = 0
@@ -2986,12 +2986,12 @@ if __name__ == "__main__":
     _af = _AbaQueFalha(COL_MOV)
     _abas_f = {ABA_PRODUTOS: _AbaFalsa(COL_PRODUTOS), ABA_MOV: _af, ABA_CODIGOS: _AbaFalsa(COL_CODIGOS)}
     _dir_f = _tf_f.mkdtemp()
-    _orig_f = (_aba, _ler, carregar, ARQUIVO_FILA, ESPERA_FILA_S, ESPERAS_FALHA_FILA)
+    _orig_f = (_aba, _ler, carregar, ARQUIVO_FILA, ESPERA_FILA_S, ESPERAS_REENVIO_FILA)
     globals()["_aba"] = lambda nome, colunas: _abas_f[nome]
     globals()["_ler"] = lambda nome, colunas: linhas_para_dicts(_abas_f[nome].get_all_values(), colunas)
     globals()["carregar"] = lambda: _carregar_somado(_carregar_lido())
     globals().update(ARQUIVO_FILA=_os.path.join(_dir_f, "fila.json"), ESPERA_FILA_S=0.3,
-                     ESPERAS_FALHA_FILA=(0.4,))
+                     ESPERAS_REENVIO_FILA=(0.4,))
     _FILA.clear()
     _FILA_ESTADO.update(erro="", erro_em=0.0, carregada=True)
     _ANEXADAS.clear()
@@ -3074,7 +3074,7 @@ if __name__ == "__main__":
                    for f in (_gravador, esvaziar_fila, _enviar_da_fila, enfileirar_movimentos)))
     finally:
         (globals()["_aba"], globals()["_ler"], globals()["carregar"], globals()["ARQUIVO_FILA"],
-         globals()["ESPERA_FILA_S"], globals()["ESPERAS_FALHA_FILA"]) = _orig_f
+         globals()["ESPERA_FILA_S"], globals()["ESPERAS_REENVIO_FILA"]) = _orig_f
         _FILA.clear()
         _ANEXADAS.clear()
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))

@@ -6546,7 +6546,7 @@ MUTACOES = [
         'o Excel do Baixar volta a ficar LENTO por linha — o teste de tempo, medido em CPU, tem de ver',
         'anuncios_tela.py',
         [('            cels.append(cel)\n        ws.append(cels)',
-          '            cels.append(cel)\n        sum(range(len(cels) * 4000))   # trabalho de CPU a cada linha\n        ws.append(cels)')],
+          '            cels.append(cel)\n        sum(range(len(cels) * 20000))   # trabalho de CPU a cada linha (×20000: com ×4000 dava ~8 s, em cima do limite, e saía verde às vezes — 26/12)\n        ws.append(cels)')],
         None,
         ["python3", 'anuncios_tela.py'],
     ),

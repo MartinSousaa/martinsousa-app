@@ -6593,13 +6593,13 @@ if __name__ == "__main__":
     _rp = _AbaRede(E.COL_PRODUTOS)
     _rp.vals += [[str(p.get(c, "")) for c in E.COL_PRODUTOS] for p in _pb]
     _rede_b = {E.ABA_MOV: _rm, E.ABA_PRODUTOS: _rp, E.ABA_CODIGOS: _AbaRede(E.COL_CODIGOS)}
-    _o_b = (E._aba, E.carregar, E.ARQUIVO_FILA, E.ESPERA_FILA_S, E.ESPERAS_FALHA_FILA, _avisar, st.session_state)
+    _o_b = (E._aba, E.carregar, E.ARQUIVO_FILA, E.ESPERA_FILA_S, E.ESPERAS_REENVIO_FILA, _avisar, st.session_state)
     _av_b = []
     try:
         E._aba = lambda nome, colunas: _rede_b[nome]
         E.carregar = lambda: E._carregar_somado(E._carregar_lido())
         E.ARQUIVO_FILA = _os_b.path.join(_tf_b.mkdtemp(), "fila.json")
-        E.ESPERA_FILA_S, E.ESPERAS_FALHA_FILA = 0.5, (0.2,)
+        E.ESPERA_FILA_S, E.ESPERAS_REENVIO_FILA = 0.5, (0.2,)
         E._FILA.clear()
         E._FILA_ESTADO.update(erro="", carregada=True)
         globals()["_avisar"] = lambda msg, erro=False: _av_b.append((msg, erro))
@@ -6619,7 +6619,7 @@ if __name__ == "__main__":
         _ids_b = [r[0] for r in _rm.vals[1:] if r[E.COL_MOV.index("tipo")] == E.VENDA]
         _saldo_b = E.saldos(E.carregar()[1]).get((_pb[0]["id"], E.FISICO))
     finally:
-        (E._aba, E.carregar, E.ARQUIVO_FILA, E.ESPERA_FILA_S, E.ESPERAS_FALHA_FILA) = _o_b[:5]
+        (E._aba, E.carregar, E.ARQUIVO_FILA, E.ESPERA_FILA_S, E.ESPERAS_REENVIO_FILA) = _o_b[:5]
         globals()["_avisar"], st.session_state = _o_b[5], _o_b[6]
         E._FILA.clear()
         E._ANEXADAS.clear()
