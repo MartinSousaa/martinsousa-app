@@ -3011,6 +3011,9 @@ if __name__ == "__main__":
         for _b in _bipes:
             enfileirar_movimentos(_b)
         ok("fila: 10 bipes voltam SEM ir à rede (a tela não espera a planilha)", _af.idas == 0)
+        ok("fila: o lote pendente está na fila (o «excluir» vai atrás dele), e a pasta é a configurada",
+           lote_na_fila(_bipes[3][0]["lote"]) and not lote_na_fila("L-que-nao-existe")
+           and pasta_da_fila() == _dir_f)
         _pm = carregar()[1]
         ok("fila: o bipe pendente já está no saldo e no histórico (carregar soma a fila)",
            len(_pm) == 10 and saldos(_pm).get((_pf["id"], FISICO)) == -10
@@ -3020,7 +3023,7 @@ if __name__ == "__main__":
            _esperar(lambda: not fila_situacao()["bipes"]) and len(_ids_na_aba()) == 10
            and len(set(_ids_na_aba())) == 10 and _af.idas == 2)
         ok("fila: gravada, a linha não conta duas vezes (fila + aba + releitura)",
-           len(carregar()[1]) == 10)
+           len(carregar()[1]) == 10 and not lote_na_fila(_bipes[3][0]["lote"]))
         # A REDE CAI NO MEIO, DEPOIS de o Google gravar: o reenvio confere pelo id.
         _af.falhar = ["depois"]
         for _ in range(5):

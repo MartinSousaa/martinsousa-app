@@ -5430,8 +5430,8 @@ MUTACOES = [
     (
         'o bipe com o cursor na quantidade volta a ser digitado DENTRO dela (11/11)',
         "estoque_tela.py",
-        [("      if (bipe && document.activeElement !== barra) {",
-          "      if (false) {")],
+        [("      if (bipe) {\n        e.preventDefault(); e.stopPropagation();",
+          "      if (false) {\n        e.preventDefault(); e.stopPropagation();")],
         None,
         ["python3", "checar_navegador.py"],
     ),
@@ -5498,8 +5498,8 @@ MUTACOES = [
     (
         'a aba de cabecalho velho volta a receber a linha pela ordem do codigo (11/11)',
         "estoque.py",
-        [("    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
-          "    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
+        [("    cab = _cabecalho_gravavel(a, colunas)\n    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
+          "    cab = _cabecalho_gravavel(a, colunas)\n    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
         None,
         ["python3", "estoque.py"],
     ),

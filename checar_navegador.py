@@ -830,8 +830,9 @@ def main():
             # BIPES RÁPIDOS NÃO SE PERDEM (Triagem, 25/12). Medido no Chromium
             # com o código de antes: bipe que chegava com a passada do
             # anterior rodando, ou com a barra mudando de lugar (o aviso
-            # aparecendo em cima), sumia — 6 de 10 gravados. 12 bipes a 4 por
-            # segundo têm de dar 12 saídas, nem 11 nem 13. E o tempo do Enter
+            # aparecendo em cima), sumia — 6 de 10 gravados. 20 bipes a 4 por
+            # segundo têm de dar 20 saídas, nem 19 nem 21 (12 passavam por sorte
+            # com o defeito de volta, na máquina carregada da mutação). E o tempo do Enter
             # até a tela pronta para o próximo, medido.
             # Por ÚLTIMO no Estoque: 13 saídas mudam o saldo que os de cima conferem.
             pg.get_by_text("Saída", exact=True).click()
@@ -844,7 +845,7 @@ def main():
             # 1º bipe faz o aviso aparecer em cima da barra — é nessa troca
             # de lugar que o 2º se perdia.
             pg.locator(".st-key-est_bipe input").click()
-            for _k in range(12):
+            for _k in range(20):
                 pg.keyboard.type("5901234123457", delay=4)
                 pg.keyboard.press("Enter")
                 pg.wait_for_timeout(250)
@@ -857,10 +858,10 @@ def main():
             _ms_b = round((time.time() - _t_b) * 1000)
             pg.wait_for_timeout(1500)
             _e1 = _emb()
-            ok = _e0 - _e12 == 12 and _e12 - _e1 == 1 and _ms_b < 1500 and len(navegou) == 1
+            ok = _e0 - _e12 == 20 and _e12 - _e1 == 1 and _ms_b < 1500 and len(navegou) == 1
             falhas += not ok
-            print(("ok    " if ok else "FALHA ") + f"estoque: 12 bipes a 4/s viram 12 saídas, nenhum perdido "
-                  f"({_e0 - _e12} de 12; Enter→saldo novo na tela {_ms_b} ms; recargas={len(navegou) - 1})")
+            print(("ok    " if ok else "FALHA ") + f"estoque: 20 bipes a 4/s viram 20 saídas, nenhum perdido "
+                  f"({_e0 - _e12} de 20; Enter→saldo novo na tela {_ms_b} ms; recargas={len(navegou) - 1})")
             # O CURSOR VOLTA SOZINHO (dono, 25/12: «não tá ficando pronto para
             # bipar o próximo, tenho que clicar na linha de novo»): 10 bipes
             # sem clique nenhum, com o cartão do bipe aberto e a pergunta do
