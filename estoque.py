@@ -3229,6 +3229,70 @@ if __name__ == "__main__":
            _adotou and len(_novos) == 1 and not _sobrou)
         ok("fila: o volume que não existe não é criado (o /dados de mentira dividia os testes)",
            not _gravavel(_os.path.join(_dir_p, "nao_existe")) and not _os.path.exists(_os.path.join(_dir_p, "nao_existe")))
+        # DUAS SESSÕES NO MESMO PROCESSO (Triagem, 26/12): o Streamlit atende
+        # cada pessoa numa thread, e as duas dividem a fila do processo.
+        _n_t0 = len(_ids_na_aba())
+        _pt = linhas_de_produto("7890000000024", "F2", "Caneca (P) + tampa", 5, [("", "")], "t", "x")[0]
+        _tr = [_threading.Thread(target=lambda q=q: [enfileirar_movimentos(
+                   linhas_de_saida([(_pt, 1)], VENDA, q, "x")) for _ in range(20)]) for q in ("pc", "celular")]
+        import sys as _sys_t
+        _troca = _sys_t.getswitchinterval()
+        _sys_t.setswitchinterval(1e-6)     # as threads se alternam o tempo todo: a disputa aparece
+        try:
+            for _t in _tr:
+                _t.start()
+            for _t in _tr:
+                _t.join()
+        finally:
+            _sys_t.setswitchinterval(_troca)
+        _esperar(lambda: not fila_situacao()["bipes"])
+        _ids_t = _ids_na_aba()[_n_t0:]
+        with open(ARQUIVO_FILA, encoding="utf-8") as _f:
+            _arq_ok = json.load(_f) == []
+        ok("fila: 2 sessões (threads) × 20 bipes ao mesmo tempo = 40 gravados, nenhum repetido",
+           len(_ids_t) == 40 and len(set(_ids_t)) == 40 and _arq_ok)
+        # DOIS PROCESSOS AO MESMO TEMPO, cada um com 2 threads × 10 bipes, na
+        # mesma pasta e gravando na mesma «planilha» (um arquivo com trinco).
+        _dir_2p = _tf_f.mkdtemp(prefix="fila_2proc_")
+        _planilha_2p = _os.path.join(_dir_2p, "planilha.jsonl")
+        _script_2p = (
+            "import estoque as E, json, fcntl, sys, time, threading\n"
+            "ARQ = sys.argv[1]\n"
+            "class A:\n"
+            "    col_count = len(E.COL_MOV)\n"
+            "    def row_values(self, i): return list(E.COL_MOV)\n"
+            "    def update(self, **k): pass\n"
+            "    def col_values(self, i):\n"
+            "        try: return [''] + [json.loads(l)[i - 1] for l in open(ARQ)]\n"
+            "        except FileNotFoundError: return ['']\n"
+            "    def append_rows(self, vals, value_input_option=None):\n"
+            "        with open(ARQ, 'a') as f:\n"
+            "            fcntl.flock(f, fcntl.LOCK_EX)\n"
+            "            for v in vals: f.write(json.dumps(v) + '\\n')\n"
+            "E._aba = lambda n, c: A()\nE.ESPERA_FILA_S = 0.05\n"
+            "p = E.linhas_de_produto('7890000000031', 'F', 'Porta 2 Relógio + Jóias', 1, [('', '')], 't', 'x')[0]\n"
+            "ts = [threading.Thread(target=lambda: [E.enfileirar_movimentos(E.linhas_de_saida([(p, 1)], E.VENDA, 'x', 'x'))"
+            " for _ in range(10)]) for _ in range(2)]\n"
+            "[t.start() for t in ts]; [t.join() for t in ts]\n"
+            "t0 = time.time()\n"
+            "while E.fila_situacao()['bipes'] and time.time() - t0 < 30: time.sleep(0.05)\n"
+            "print('FIM', E.fila_situacao()['bipes'], flush=True)\n")
+        _procs = [_sp_f.Popen([_sys_f.executable, "-c", _script_2p, _planilha_2p],
+                              cwd=_os.path.dirname(_os.path.abspath(__file__)), stdout=_sp_f.PIPE,
+                              stderr=_sp_f.DEVNULL, text=True,
+                              env=dict(_os.environ, FILA_ESTOQUE_DIR=_dir_2p)) for _ in range(2)]
+        _saidas = [pr.communicate(timeout=120)[0].strip() for pr in _procs]
+        with open(_planilha_2p, encoding="utf-8") as _f:
+            _ids_2p = [json.loads(l)[COL_MOV.index("id")] for l in _f]
+        _filas_2p = []
+        for _nome in _os.listdir(_dir_2p):
+            if _nome.startswith(PREFIXO_FILA) and _nome.endswith(".json"):
+                with open(_os.path.join(_dir_2p, _nome), encoding="utf-8") as _f:
+                    _filas_2p.append(json.load(_f))      # corrompido explodiria aqui
+        ok("fila: 2 PROCESSOS × 20 bipes ao mesmo tempo, na mesma pasta = 40 gravados, nenhum repetido, "
+           "e toda fila no disco é JSON inteiro e vazio",
+           _saidas == ["FIM 0", "FIM 0"] and len(_ids_2p) == 40 and len(set(_ids_2p)) == 40
+           and len(_filas_2p) == 2 and all(f == [] for f in _filas_2p))
         ok("fila: o gravador não lê st.session_state (Forma 6: a thread recebe tudo pronto)",
            not any("session_state" in _insp_f.getsource(f)
                    for f in (_gravador, esvaziar_fila, _enviar_da_fila, enfileirar_movimentos)))

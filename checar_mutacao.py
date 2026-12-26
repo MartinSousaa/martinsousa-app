@@ -7133,6 +7133,14 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    (
+        'a fila volta a ter UM nome para todos os processos: dois Studios no mesmo volume dividem e comem bipe',
+        "estoque.py",
+        [('        base = _os.path.join(pasta, f"{PREFIXO_FILA}{_os.getpid()}_{int(_time.time() * 1000)}")',
+          '        base = _os.path.join(pasta, f"{PREFIXO_FILA}unica")')],
+        None,
+        ["python3", "estoque.py"],
+    ),
 ]
 
 
