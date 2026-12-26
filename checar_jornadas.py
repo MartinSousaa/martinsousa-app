@@ -750,6 +750,16 @@ def jornada_ean(pg, navegou, eans):
     return j.fechar()
 
 
+def _cobrar_clique(j, passo, seg):
+    """Clique que NUNCA respondeu (seg None) é falha de conteúdo — o sinal não
+    chegou —, e não lentidão: sob a mutação, só a lentidão deixa de ser
+    cobrada (26/12: a mutação de Anúncios só reprovava pelo «None s (limite»)."""
+    if seg is None:
+        j.falhas.append(f"{passo}: o clique não respondeu (o sinal da tela não chegou)")
+    elif seg > LIMITE_CLIQUE_S:
+        j.falhas.append(f"{passo}: {seg} s (limite {LIMITE_CLIQUE_S} s)")
+
+
 LIMITE_CLIQUE_S = 1.0     # clique comum (buscar, marcar): o limite do medidor em produção
 JS_SUB_ANU = ("(() => { const r = document.querySelector('.st-key-anu_sub input:checked');"
               " return r ? r.closest('label').innerText.trim() : ''; })()")
@@ -774,8 +784,7 @@ def jornada_anuncios(pg, navegou):
     if p2["s"] is not None and not pg.evaluate(JS_MARCADOS):
         j.falhas.append("«Marcar só os ativos» não mostrou quantos marcou")
     for q in (p, p2):
-        if q["s"] is None or q["s"] > LIMITE_CLIQUE_S:
-            j.falhas.append(f"{q['passo']}: {q['s']} s (limite {LIMITE_CLIQUE_S} s)")
+        _cobrar_clique(j, q["passo"], q["s"])
     sub = pg.evaluate(JS_SUB_ANU)
     if sub != "Desativação":
         j.falhas.append(f"a sub-aba virou «{sub}»")
@@ -813,8 +822,7 @@ def jornada_extratos(pg, navegou, pasta):
     j.passos.append({"passo": "arrastar o extrato", "s": s_up, "rede": round(rede, 2),
                      "gravacoes": depois[1] - antes[1],
                      "fila": fila})
-    if s_up is None or s_up > LIMITE_CLIQUE_S:
-        j.falhas.append(f"arrastar o extrato: {s_up} s (limite {LIMITE_CLIQUE_S} s)")
+    _cobrar_clique(j, "arrastar o extrato", s_up)
     if not fila:
         j.falhas.append("o extrato com nomes novos não virou fila de perguntas")
     if depois[1] - antes[1] > 10:
@@ -836,8 +844,7 @@ def jornada_extratos(pg, navegou, pasta):
     p = j.clique(pg.get_by_role("button", name="💾 Salvar").first, "clique salvar", ms=30000)
     fila2 = pg.evaluate(JS_FILA_EXT)
     p.update({"gravacoes": j.estado()[1] - g_antes, "fila": fila2})
-    if p["s"] is None or p["s"] > LIMITE_CLIQUE_S:
-        j.falhas.append(f"salvar: {p['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    _cobrar_clique(j, "salvar", p["s"])
     if fila2:
         j.falhas.append(f"depois do Salvar ainda há {fila2} nome(s) sem finalidade")
     abas_sv = pg.evaluate(JS_NOME_EXT)
@@ -866,8 +873,7 @@ def jornada_envios(pg, navegou):
     p = j.clique(pg.get_by_role("button", name="🖨 Gerar ordem de separação"), "clique gerar ordem")
     pg.wait_for_timeout(300)
     o = pg.evaluate(JS_ORDEM)
-    if p["s"] is None or p["s"] > LIMITE_CLIQUE_S:
-        j.falhas.append(f"gerar ordem: {p['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    _cobrar_clique(j, "gerar ordem", p["s"])
     if not o:
         j.falhas.append("a ordem de separação não abriu")
     elif NOME_REAL not in o:
@@ -882,8 +888,7 @@ def jornada_envios(pg, navegou):
     p2 = j.clique(pg.get_by_role("button", name="🖨 Gerar ordem de separação"), "clique gerar ordem só Flex")
     pg.wait_for_timeout(300)
     o2 = pg.evaluate(JS_ORDEM)
-    if p2["s"] is None or p2["s"] > LIMITE_CLIQUE_S:
-        j.falhas.append(f"gerar ordem só Flex: {p2['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    _cobrar_clique(j, "gerar ordem só Flex", p2["s"])
     if not o2 or o2 == o:
         j.falhas.append("filtrar só o Flex não mudou a ordem de separação")
     # 2: o Excel baixado com o Flex não pode ser o que se salva depois de
@@ -1034,7 +1039,22 @@ def conferir_segmentados(lista=None):
 
 def so_tempo(falhas):
     """A jornada falhou SÓ por tempo? Pura."""
-    return bool(falhas) and all("(limite" in f or "não aceitou" in f for f in falhas)
+    return bool(falhas) and all("(limite" in f or "não aceitou" in f or "não respondeu" in f for f in falhas)
+
+
+def sem_tempo(falhas):
+    """As falhas que NÃO são de tempo. Pura. «não aceitou» fica: é bipe
+    perdido, não lentidão."""
+    return [f for f in falhas if "(limite" not in f]
+
+
+def sob_mutacao():
+    """Rodando DENTRO do `checar_mutacao` (4 cópias + auto-testes ao mesmo
+    tempo na máquina)? Ali o tempo mede a carga, não o Studio (Operacional,
+    26/12: saida 0,56 s e extratos 1,1 s só sob as fatias; sozinhas, 0,38 s e
+    0,31 s). As mutações daqui reprovam por CONTAGEM e CONTEÚDO — o tempo é
+    cobrado no `conferir`, onde a jornada roda sem as fatias."""
+    return bool(os.environ.get("CHECAR_MUTACAO_NIVEL"))
 
 
 def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
@@ -1086,6 +1106,11 @@ def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
 
 def main(so=None):
     _fs, _as = conferir_segmentados()
+    # Pura: sob a mutação só o TEMPO sai; gravação, conteúdo e bipe perdido ficam.
+    _f = ["salvar: 1.16 s (limite 1.0 s)", "60 lançamentos viraram 11 escritas",
+          "saida: 2 passo(s) a tela não aceitou o bipe"]
+    if sem_tempo(_f) != _f[1:]:
+        _fs = _fs + ["sem_tempo() tirou mais (ou menos) que o tempo: " + str(sem_tempo(_f))]
     print(("ok    " if not _fs else "FALHA ") + f"seletores: {len(segmentados())} segmented_control, "
           f"{len(SEGMENTADOS_PENDENTES)} de navegação ainda desmarcam (a base só desce)")
     for f in _fs + _as:
@@ -1121,6 +1146,10 @@ def main(so=None):
             nav = p.chromium.launch(executable_path=CHROMIUM)
             for nome in (so or JORNADAS):
                 r = _rodar_uma(nav, nome, porta, eans, pasta, _ET)
+                if not r["ok"] and sob_mutacao():
+                    r["tempo_sob_carga"] = [f for f in r["falhas"] if f not in sem_tempo(r["falhas"])]
+                    r["falhas"] = sem_tempo(r["falhas"])
+                    r["ok"] = not r["falhas"]
                 if not r["ok"] and so_tempo(r["falhas"]):
                     # FALHA SÓ DE TEMPO SE REPETE UMA VEZ: o `conferir` roda os
                     # verificadores em paralelo, e uma passada lenta por carga
@@ -1156,6 +1185,8 @@ def main(so=None):
                   "VERMELHAS_CONHECIDAS")
         for f in r["falhas"]:
             print(f"        {f}")
+        if r.get("tempo_sob_carga"):
+            print("        (tempo não cobrado sob a mutação: " + "; ".join(r["tempo_sob_carga"]) + ")")
         if r.get("primeira"):
             print("        (repetida: na 1ª vez, " + "; ".join(r["primeira"]) + ")")
     if "--json" in sys.argv:
