@@ -33,6 +33,22 @@ motivo — mas é uma resposta honesta, e escrita ela para de ser esquecimento.
 
 ## ABERTOS
 
+### Estoque: bipe durante a gravação se PERDE, e bipe + clique em outro modo não vira baixa (jornadas e Testador, 25/12)
+ONDE: estoque_tela.py (a barra `est_bipe` e o `_ESCUTA`) · `checar_jornadas.py rajada` e `clique_no_meio`, com a latência padrão (0,9 s por gravação)
+POR QUE AINDA NÃO: a correção é do Operacional (trabalho/bipe-saida-rapido). Medido na main: 6 bipes a cada 0,6 s viram 3 baixas (saldo −3); bipe e clique em 100 ms viram 0 baixa, sem aviso. As duas jornadas estão em `VERMELHAS_CONHECIDAS`. A latência real de produção o `medidor_tela` passa a medir.
+
+### Seletores de navegação que desmarcam no clique (d do Testador, 25/12)
+ONDE: checar_jornadas.py `SEGMENTADOS_PENDENTES` — 9 seletores em analise_metas, estoque_tela, placar, produtos_analise, promocoes_ml e relogio_ponto
+POR QUE AINDA NÃO: cada tela tem dono de área; a regra trava seletor NOVO sem `on_change` e a lista só desce. Correção de cada um: o `_repor_selecao` do app.py:2024.
+
+### Estoque: clicar no modo já aceso apaga a seleção e a tela cai na Entrada (jornadas, 25/12)
+ONDE: estoque_tela.py:4860-4861 (`segmented_control` sem repor a seleção, `or MODOS[0]`) · `checar_jornadas.py modo_ativo`
+POR QUE AINDA NÃO: a tela do Estoque está com o Operacional (trabalho/bipe-saida-rapido); levado à Triagem em 25/12. A jornada fica em `VERMELHAS_CONHECIDAS` e avisa quando ficar verde.
+
+### Estoque: o bipe no «Incluir outro código de barras» vai para a barra e fecha o quadro (defeito 3 do dono, 25/12)
+ONDE: estoque_tela.py `_codigos_do_painel` + `_ESCUTA` · `checar_jornadas.py ean`
+POR QUE AINDA NÃO: a correção é do Operacional (trabalho/bipe-saida-rapido), ainda fora. Vermelho reproduzido na main em 25/12; fica em `VERMELHAS_CONHECIDAS`.
+
 ### [STAND-BY] Custo da API do Gemini no cartão pessoal do dono (25/10)
 ONDE: Google Cloud › conta de faturamento "My Billing Account" (projetos Default Gemini Project, martinsousa-app, ms-studio-504813) · no código, todo leitor de `GEMINI_API_KEY`
 POR QUE AINDA NÃO: o dono pediu só o registro. Cerca de R$ 980 em setembro e R$ 511 em outubro até agora, em lotes de R$ 120, 100% "Gemini API". Quando for tratar: (1) localizar onde o Gemini é chamado — qual app, qual chave, qual modelo; (2) estimar o custo por operação e apontar desperdício; (3) avaliar migrar para a API do Claude com os US$ 100/mês de créditos do plano Max. Sai daqui quando os três tiverem resposta.

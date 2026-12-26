@@ -6896,6 +6896,62 @@ MUTACOES = [
         '11/12/2026|PIX ENVIADO|PESSOA B|123.456.' '789-09|-150.0|\n',
         ["python3", "checar_alcance.py"],
     ),
+    (
+        "Estoque: o cursor deixa de voltar à barra entre bipes (defeito 1 do dono, 25/12)",
+        "estoque_tela.py",
+        "    if (i && !digitando) i.focus({preventScroll: true});\n",
+        "    if (false) i.focus({preventScroll: true});\n",
+        ["python3", "checar_jornadas.py", "saida"],
+    ),
+    (
+        "Extratos: o Salvar da fila deixa de gravar a finalidade (jornadas, 25/12)",
+        "extratos_tela.py",
+        "    n, erro = _fv.salvar_varios(respostas, usuario_logado)\n",
+        "    n, erro = len(respostas), \"\"\n",
+        ["python3", "checar_jornadas.py", "extratos"],
+    ),
+    (
+        "Anúncios: «Marcar só os ativos» deixa de marcar (jornadas, 25/12)",
+        "anuncios_tela.py",
+        "    marcar_so_ativos(st.session_state.get(\"anu_linhas\") or [], _mapa_ativos(), contas)\n",
+        "    pass\n",
+        ["python3", "checar_jornadas.py", "anuncios"],
+    ),
+    (
+        "medidor: o token do login (_s) volta a ir para o registro da tela",
+        "medidor_tela.py",
+        "    partes = [str(v) for k, v in qp.items() if k not in FORA_DA_URL and str(v).strip()]\n",
+        "    partes = [str(v) for k, v in qp.items() if str(v).strip()]\n",
+        ["python3", "medidor_tela.py"],
+    ),
+    (
+        "medidor: o começo da passada some do app.py (nada mais é medido)",
+        "app.py",
+        "    _med.inicio(st.session_state, st.query_params)\n",
+        "    pass\n",
+        ["python3", "medidor_tela.py"],
+    ),
+    (
+        "medidor: toda passada vira «lenta» e a aba enche de ruído",
+        "medidor_tela.py",
+        "    if segundos is not None and segundos > LIMITE_S:\n",
+        "    if segundos is not None and segundos >= 0:\n",
+        ["python3", "medidor_tela.py"],
+    ),
+    (
+        "um seletor de navegação volta a desmarcar no clique (d do Testador, 25/12)",
+        "app.py",
+        "        on_change=_repor_selecao,\n",
+        "",
+        ["python3", "checar_jornadas.py", "seletor"],
+    ),
+    (
+        "Envios do dia: a ordem de separação deixa de respeitar o filtro (jornadas, 25/12)",
+        "envios_do_dia_tela.py",
+        "    evs, cad = _visiveis()\n    junto = (ss.get(\"ev_agrupar\") or AGRUPAR[0]) == \"Tudo junto\"\n    ss[\"ev_ordem\"]",
+        "    evs, cad = (E.leitura().get(\"resultado\") or {}).get(\"envios\") or [], (E.leitura().get(\"resultado\") or {}).get(\"cadastro\") or {}\n    junto = (ss.get(\"ev_agrupar\") or AGRUPAR[0]) == \"Tudo junto\"\n    ss[\"ev_ordem\"]",
+        ["python3", "checar_jornadas.py", "envios"],
+    ),
 ]
 
 
