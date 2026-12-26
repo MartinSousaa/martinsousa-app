@@ -3293,7 +3293,10 @@ if __name__ == "__main__":
            f"e toda fila no disco é JSON inteiro e vazio (saídas={_saidas}, gravados={len(_ids_2p)}, "
            f"distintos={len(set(_ids_2p))}, filas={[len(f) for f in _filas_2p]})",
            _saidas == ["FIM 0", "FIM 0"] and len(_ids_2p) == 40 and len(set(_ids_2p)) == 40
-           and len(_filas_2p) == 2 and all(f == [] for f in _filas_2p))
+           # 1 ou 2 arquivos: o processo que acaba depois pode ADOTAR a fila
+           # (vazia) do que acabou antes e apagá-la — é a regra, e sob carga
+           # acontece (Subida, 26/12). O que não pode: fila sobrando com bipe.
+           and 1 <= len(_filas_2p) <= 2 and all(f == [] for f in _filas_2p))
         ok("fila: o gravador não lê st.session_state (Forma 6: a thread recebe tudo pronto)",
            not any("session_state" in _insp_f.getsource(f)
                    for f in (_gravador, esvaziar_fila, _enviar_da_fila, enfileirar_movimentos)))
