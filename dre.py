@@ -668,6 +668,119 @@ def html(etapas, titulo, plataformas=None, info=None, erros=(), lancs=None):
             f'pago no extrato é a NF da venda e não entra de novo.</div></div>')
 
 
+# ── FASE 4 (25/12): A DRE EM TABELA, E OS MESES LADO A LADO ────────────────
+#
+# UMA LISTA DE LINHAS, lida pelas duas telas: a Tabela e o Mês a mês saem de
+# `linhas(etapas)`, que lê as MESMAS etapas do funil (um lucro, uma conta).
+
+def linhas(etapas):
+    """[(tipo, rótulo, valor)] na ordem da DRE: etapa, deduções, etapa... Pura.
+
+    `tipo` é "etapa" ou "deducao"; a dedução vem com o valor que SAI (o
+    rendimento, que soma, vem negativo — como em `montar`)."""
+    fora = []
+    for e in etapas or []:
+        for rot, x, _fonte in e.get("deducoes") or []:
+            fora.append(("deducao", rot, float(x or 0)))
+        fora.append(("etapa", f'({e["n"]}) {e["nome"]}', float(e["valor"] or 0)))
+    return fora
+
+
+# Previsto e ano anterior linha a linha dependem de fonte que a Triagem ainda
+# decide (25/12): sem ela, "—" com o motivo — nunca zero.
+FALTA_PREVISTO = "previsto linha a linha: aguardando a fonte (Triagem, 25/12)"
+FALTA_ANTERIOR = "ano anterior linha a linha: falta a BASE de 2025 com as mesmas colunas"
+
+
+def _var(real, outro, custo):
+    """(texto, cor) da variação. Verde = melhor; vermelho = custo que piorou."""
+    if outro is None:
+        return "—", "#9aa0a6"
+    d = real - outro
+    if abs(d) < 0.005:
+        return "R$ 0", "#9aa0a6"
+    melhor = (d < 0) if custo else (d > 0)
+    return (("+ " if d > 0 else "") + _r(d)), ("#7cc68a" if melhor else "#e57373")
+
+
+def tabela_html(etapas, previsto=None, anterior=None):
+    """A visão «Tabela» da DRE detalhada. Pura.
+
+    Colunas: Real · % da líquida · Previsto · vs previsto · Ano anterior · vs
+    ano anterior. `previsto`/`anterior`: etapas na forma de `montar`, ou None
+    (a coluna mostra "—" e a nota diz o motivo)."""
+    import visao_faturamento as _vf
+    V, SEC, BOR = _vf.VIDRO, _vf.SEC, _vf.BORDA
+    rl = etapas[1]["valor"] if len(etapas) > 1 else 0.0
+    lp = linhas(previsto) if previsto else None
+    la = linhas(anterior) if anterior else None
+    cab = ("<tr>" + "".join(f'<th style="text-align:{al};padding:6px 8px;font-size:12px;color:{SEC}">{t}</th>'
+                            for t, al in (("Linha", "left"), ("Real", "right"), ("% da líquida", "right"),
+                                          ("Previsto", "right"), ("vs previsto", "right"),
+                                          ("Ano anterior", "right"), ("vs ano anterior", "right")))
+           + "</tr>")
+    corpo = ""
+    for i, (tipo, rot, v) in enumerate(linhas(etapas)):
+        custo = tipo == "deducao"
+        pv = lp[i][2] if lp and i < len(lp) else None
+        av = la[i][2] if la and i < len(la) else None
+        tp, cp = _var(v, pv, custo)
+        ta, ca = _var(v, av, custo)
+        peso = 800 if tipo == "etapa" else 400
+        pad = "8px" if tipo == "etapa" else "22px"
+        pct = _pct(v / rl * 100) if rl else "—"
+        sinal = "(−) " if custo and v >= 0 else ("(+) " if custo else "")
+        corpo += (f'<tr style="border-top:1px solid {BOR}"><td style="padding:5px 8px 5px {pad};font-size:13px;'
+                  f'font-weight:{peso};color:#E8EAED">{sinal}{_txt(rot)}</td>'
+                  f'<td style="text-align:right;padding:5px 8px;font-size:13px;font-weight:{peso};color:#E8EAED">'
+                  f'{_r(abs(v) if custo else v)}</td>'
+                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{SEC}">{pct}</td>'
+                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{SEC}">'
+                  f'{"—" if pv is None else _r(abs(pv) if custo else pv)}</td>'
+                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{cp}">{tp}</td>'
+                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{SEC}">'
+                  f'{"—" if av is None else _r(abs(av) if custo else av)}</td>'
+                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{ca}">{ta}</td></tr>')
+    notas = " · ".join(n for n, falta in ((FALTA_PREVISTO, previsto is None),
+                                         (FALTA_ANTERIOR, anterior is None)) if falta)
+    return (f'<div style="{V};padding:14px 16px;overflow-x:auto"><table style="width:100%;'
+            f'border-collapse:collapse">{cab}{corpo}</table>'
+            + (f'<div style="font-size:11px;color:#f0c060;margin-top:8px">«—» = {_txt(notas)}</div>' if notas else "")
+            + '</div>')
+
+
+def mes_a_mes_html(por_mes):
+    """Os meses lado a lado: uma coluna por mês e o total. Pura.
+
+    `por_mes`: [(rótulo do mês, etapas)]. As linhas são as de `linhas` — a
+    mesma ordem e os mesmos valores da Tabela de cada mês."""
+    import visao_faturamento as _vf
+    V, SEC, BOR = _vf.VIDRO, _vf.SEC, _vf.BORDA
+    if not por_mes:
+        return f'<div style="{V};padding:14px 16px;color:{SEC}">Nenhum mês no período.</div>'
+    cols = [(rot, linhas(et)) for rot, et in por_mes]
+    base = cols[0][1]
+    cab = (f'<tr><th style="text-align:left;padding:6px 8px;font-size:12px;color:{SEC}">Linha</th>'
+           + "".join(f'<th style="text-align:right;padding:6px 8px;font-size:12px;color:{SEC}">{_txt(r)}</th>'
+                     for r, _l in cols)
+           + f'<th style="text-align:right;padding:6px 8px;font-size:12px;color:{SEC}">Total</th></tr>')
+    corpo = ""
+    for i, (tipo, rot, _v) in enumerate(base):
+        custo = tipo == "deducao"
+        vals = [l[i][2] if i < len(l) else 0.0 for _r_, l in cols]
+        tot = _r2(sum(vals))
+        peso = 800 if tipo == "etapa" else 400
+        pad = "8px" if tipo == "etapa" else "22px"
+        corpo += (f'<tr style="border-top:1px solid {BOR}"><td style="padding:5px 8px 5px {pad};font-size:13px;'
+                  f'font-weight:{peso};color:#E8EAED;white-space:nowrap">{"(−) " if custo else ""}{_txt(rot)}</td>'
+                  + "".join(f'<td style="text-align:right;padding:5px 8px;font-size:12px;font-weight:{peso};'
+                            f'color:#E8EAED">{_r(abs(x) if custo else x)}</td>' for x in vals)
+                  + f'<td style="text-align:right;padding:5px 8px;font-size:12px;font-weight:800;color:#E8EAED">'
+                    f'{_r(abs(tot) if custo else tot)}</td></tr>')
+    return (f'<div style="{V};padding:14px 16px;overflow-x:auto"><table style="width:100%;'
+            f'border-collapse:collapse">{cab}{corpo}</table></div>')
+
+
 def torneiras_html(lista, torn_ant=None):
     """A aba 🚰 Torneiras abertas: maior primeiro, «O que fecha», e o que falta
     fonte escrito como falta — nunca R$ 0. Pura."""
@@ -785,6 +898,10 @@ def fluxo_html(f, lucro, sd=None, conf=None):
             f'compras do cartão (o caixa sai no pagamento da fatura). {f["fora"]} lançamento(s) fora.</div>')
 
 
+MODOS = ["Mês", "Período", "Meses lado a lado"]
+ABAS = ["DRE detalhada", "🚰 Torneiras abertas", "Fluxo de caixa", "Mês a mês"]
+
+
 def chave_trabalho(ano, m_ini, m_fim):
     return f"dre_trab_{int(ano)}_{int(m_ini)}_{int(m_fim)}"
 
@@ -815,10 +932,17 @@ def _com_trabalho_medido(ano, m_ini, m_fim, torn, torn_ant):
 
 def pagina(ano, hoje):
     """A aba DRE da Visão Geral."""
-    c1, c2 = st.columns(2)
     padrao = (hoje.month - 1 if int(ano) == hoje.year else 12) - 1
-    ini = c1.selectbox("De", list(MESES), index=max(padrao, 0), key="dre_ini")
-    fim = c2.selectbox("Até", list(MESES), index=max(padrao, 0), key="dre_fim")
+    # FASE 4 (18/12): [Mês | Período | Meses lado a lado]. O seletor do
+    # Studio (radio), e não st.tabs.
+    modo = st.radio("Como ver", MODOS, horizontal=True, key="dre_modo",
+                    label_visibility="collapsed")
+    if modo == "Mês":
+        ini = fim = st.selectbox("Mês", list(MESES), index=max(padrao, 0), key="dre_mes")
+    else:
+        c1, c2 = st.columns(2)
+        ini = c1.selectbox("De", list(MESES), index=max(padrao, 0), key="dre_ini")
+        fim = c2.selectbox("Até", list(MESES), index=max(padrao, 0), key="dre_fim")
     m_ini, m_fim = MESES.index(ini) + 1, MESES.index(fim) + 1
     if m_fim < m_ini:
         st.warning("O mês final vem antes do inicial.")
@@ -855,8 +979,20 @@ def pagina(ano, hoje):
                             torn_ant), unsafe_allow_html=True)
     # O seletor de sub-aba do Studio, e não st.tabs: as abas do st.tabs rodam
     # todas a cada clique e a escolhida volta para a primeira (checar_interacao).
-    aba = st.radio("Detalhe", ["DRE detalhada", "🚰 Torneiras abertas", "Fluxo de caixa"],
-                   horizontal=True, key="dre_aba", label_visibility="collapsed")
+    aba = st.radio("Detalhe", ABAS, horizontal=True, key="dre_aba", label_visibility="collapsed")
+    # MESES LADO A LADO: a DRE detalhada já sai com um mês por coluna.
+    if aba == "Mês a mês" or (aba == "DRE detalhada" and modo == "Meses lado a lado"):
+        por_mes = []
+        with st.spinner("Montando mês a mês…"):
+            for m in range(m_ini, m_fim + 1):
+                try:
+                    dm = dados(int(ano), m, m)
+                    por_mes.append((f"{MESES[m - 1][:3].title()}/{int(ano) % 100:02d}",
+                                    montar(dm["vendas"], dm["fixos"], dm.get("financeiro"))))
+                except Exception as e:
+                    st.caption(f"{MESES[m - 1]}: não montei — {type(e).__name__}")
+        st.markdown(mes_a_mes_html(por_mes), unsafe_allow_html=True)
+        return
     if aba == "Fluxo de caixa":
         import fluxo_caixa as _fc
         lancs = d.get("lancamentos")
@@ -886,8 +1022,13 @@ def pagina(ano, hoje):
                            "Fica guardado 10 minutos.")
         st.markdown(torneiras_html(torn or [], torn_ant), unsafe_allow_html=True)
     else:
-        st.markdown(html(etapas, titulo, d["plataformas"], d["info"], erros,
-                         d.get("lancamentos")), unsafe_allow_html=True)
+        visao = st.radio("Visão", ["Funil", "Tabela"], horizontal=True, key="dre_visao",
+                         label_visibility="collapsed")
+        if visao == "Tabela":
+            st.markdown(tabela_html(etapas), unsafe_allow_html=True)
+        else:
+            st.markdown(html(etapas, titulo, d["plataformas"], d["info"], erros,
+                             d.get("lancamentos")), unsafe_allow_html=True)
     st.caption("Ainda não entra: a taxa de antecipação do Mercado Pago (o Studio não lê). A "
                "retirada dos sócios sai do que estiver marcado RETIRADA DE SÓCIOS nos Extratos.")
 
@@ -1316,6 +1457,40 @@ if __name__ == "__main__":
         trabalho_do_periodo.clear()
     ok("2b: a leitura no clique chega ao mesmo número da conta pura",
        (_w3["valor"], _w4["valor"]) == (_t3["valor"], _t4["valor"]))
+
+    # ── FASE 4 (25/12): A TABELA E OS MESES LADO A LADO ──────────────────
+    # Pelas MESMAS vendas da BASE (`_reg`: set/2026 e out/2026), pela mesma
+    # `vendas` e a mesma `montar`: um lucro, uma conta.
+    _fx0 = {"folha": 100.0, "custo_fixo": 30.0, "assinaturas": 10.0, "nao_operacional": 20.0}
+    _e_set = montar(vendas(_reg, _cols, 2026, [9])[0], _fx0)
+    _e_out = montar(vendas(_reg, _cols, 2026, [10])[0], _fx0)
+    _e_per = montar(vendas(_reg, _cols, 2026, [9, 10])[0], {k: 2 * v for k, v in _fx0.items()})
+    _ln = linhas(_e_out)
+    ok("fase 4: as linhas da Tabela são as do funil, na ordem, e fecham etapa a etapa",
+       [v for t, _r_, v in _ln if t == "etapa"] == [e["valor"] for e in _e_out]
+       and all(abs(_ln[i][2] - (_ln[j][2] - sum(v for t, _r_, v in _ln[j + 1:i]))) < 0.005
+               for j, i in zip([k for k, x in enumerate(_ln) if x[0] == "etapa"][:-1],
+                               [k for k, x in enumerate(_ln) if x[0] == "etapa"][1:])))
+    _tb = tabela_html(_e_out)
+    ok("fase 4: sem fonte, previsto e ano anterior são «—» com o motivo, nunca R$ 0",
+       FALTA_PREVISTO in _tb and FALTA_ANTERIOR in _tb and _tb.count(">—<") >= 4 * len(_ln))
+    _v_out = vendas(_reg, _cols, 2026, [10])[0]
+    _e_meio = montar({k: (v / 2 if isinstance(v, (int, float)) else v) for k, v in _v_out.items()},
+                     {k: v / 2 for k, v in _fx0.items()})
+    _tb2 = tabela_html(_e_out, anterior=_e_meio)
+    _lin_tb2 = {r.split("</td>")[0].split(">")[-1]: r for r in _tb2.split("<tr")[1:]}
+    _cmv = next(v for k, v in _lin_tb2.items() if k.startswith("(−) CMV"))
+    _rb = next(v for k, v in _lin_tb2.items() if k == "(1) Receita bruta")
+    ok("fase 4: com o ano anterior, o CMV que subiu é vermelho e a receita que subiu é verde",
+       "#e57373" in _cmv and "#7cc68a" not in _cmv and "#7cc68a" in _rb and "#e57373" not in _rb
+       and FALTA_ANTERIOR not in _tb2)
+    _mm = mes_a_mes_html([("Set/26", _e_set), ("Out/26", _e_out)])
+    _tot_ll = _e_per[5]["valor"]
+    ok("fase 4: o total do mês a mês é a DRE do período inteiro (lucro líquido igual)",
+       abs(_e_set[5]["valor"] + _e_out[5]["valor"] - _tot_ll) < 0.005 and _r(_tot_ll) in _mm
+       and "Set/26" in _mm and "Out/26" in _mm and "Total" in _mm)
+    ok("fase 4: as telas novas não navegam e não têm linha só de espaço",
+       all(l.strip() for l in (_tb + _mm).split("\n")) and "<a " not in _tb + _mm)
 
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)

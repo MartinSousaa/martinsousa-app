@@ -4355,6 +4355,33 @@ def _visao_dre(conta):
         conta("DRE 2b: depois do clique, o valor medido na aba e no total, e o botão some",
               "R$ 4.321" in _j_d and "R$ 123" in _j_d
               and not any(b.get("key") == "dre_trab_medir" for b in _b_d), _j_d[:200])
+        # ── FASE 4 (25/12): a Tabela, o Mês a mês e os meses lado a lado ──
+        def _dre_com(escolhas):
+            _tx4 = []
+            _f4 = instalar()
+            _f4.markdown = lambda t, *a, **k: _tx4.append(str(t))
+            _f4.warning = lambda t, *a, **k: _tx4.append(str(t))
+            _f4.caption = lambda t, *a, **k: _tx4.append(str(t))
+            _f4.selectbox = lambda rot, opcoes, *a, **k: list(opcoes)[k.get("index", 0) or 0]
+            _f4.radio = (lambda rot, opcoes, *a, **k:
+                         "DRE" if k.get("key") == "vg_aba" else
+                         escolhas.get(k.get("key"), list(opcoes)[k.get("index", 0) or 0]))
+            _f4.multiselect = lambda rot, opcoes, *a, **k: []
+            _vg_d.st = _f4
+            _dre.st = _f4
+            _dre.dados.clear()
+            _vg_d.pagina("leo")
+            return " ".join(_tx4)
+        _jt = _dre_com({"dre_visao": "Tabela"})
+        conta("DRE fase 4: a visão Tabela desenha Real, % da líquida, Previsto e Ano anterior, com «—» e o motivo",
+              all(t in _jt for t in ("% da líquida", "vs previsto", "vs ano anterior", "(6) Lucro líquido",
+                                     _dre.FALTA_PREVISTO)), _jt[:300])
+        _jm = _dre_com({"dre_aba": "Mês a mês"})
+        conta("DRE fase 4: a aba Mês a mês desenha os meses e o total",
+              "Total" in _jm and "(1) Receita bruta" in _jm, _jm[:300])
+        _jl = _dre_com({"dre_modo": "Meses lado a lado"})
+        conta("DRE fase 4: «Meses lado a lado» abre a DRE detalhada mês a mês",
+              "Total" in _jl and "(6) Lucro líquido" in _jl, _jl[:300])
     except (_Rerun, _Parou):
         conta("DRE: a tela monta", True, "")
     except Exception as e:

@@ -7008,6 +7008,34 @@ MUTACOES = [
         '        _n = planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))\n        _n.append_row(COLUNAS, value_input_option="RAW")\n        return _n\n',
         ["python3", "saldos.py"],
     ),
+    (
+        "o ano anterior sem fonte volta a aparecer como R$ 0 na Tabela da DRE (fase 4, 25/12)",
+        "dre.py",
+        """                  f'{"—" if av is None else _r(abs(av) if custo else av)}</td>'\n""",
+        """                  f'{_r(0) if av is None else _r(abs(av) if custo else av)}</td>'\n""",
+        ["python3", "dre.py"],
+    ),
+    (
+        "custo que subiu volta a sair verde na comparação da DRE (fase 4, 25/12)",
+        "dre.py",
+        '    melhor = (d < 0) if custo else (d > 0)\n',
+        '    melhor = d > 0\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "o total do mês a mês deixa de ser a soma dos meses (fase 4, 25/12)",
+        "dre.py",
+        '        tot = _r2(sum(vals))\n',
+        '        tot = _r2(vals[-1])\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "«Meses lado a lado» volta a abrir o funil de um mês só (fase 4, 25/12)",
+        "dre.py",
+        '    if aba == "Mês a mês" or (aba == "DRE detalhada" and modo == "Meses lado a lado"):\n',
+        '    if aba == "Mês a mês":\n',
+        ["python3", "checar_tela.py"],
+    ),
 ]
 
 
