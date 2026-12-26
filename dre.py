@@ -688,7 +688,8 @@ def linhas(etapas):
 
 # Previsto e ano anterior linha a linha dependem de fonte que a Triagem ainda
 # decide (25/12): sem ela, "—" com o motivo — nunca zero.
-FALTA_PREVISTO = "previsto linha a linha: aguardando a fonte (Triagem, 25/12)"
+FALTA_PREVISTO = ("previsto só na régua do faturado (a meta); as linhas fixas não têm previsto "
+                  "separado do real (decisão de 25/12)")
 FALTA_ANTERIOR = "ano anterior linha a linha: falta a BASE de 2025 com as mesmas colunas"
 
 
@@ -703,7 +704,58 @@ def _var(real, outro, custo):
     return (("+ " if d > 0 else "") + _r(d)), ("#7cc68a" if melhor else "#e57373")
 
 
-def tabela_html(etapas, previsto=None, anterior=None):
+# A RÉGUA DA META (decisão da Triagem por delegação do dono, 25/12): a META do
+# Controle MS e o ano anterior do FAT. CONSOLIDADO — os dois medem o faturado
+# SEM devoluções (FAT − DEV), como a tela de Faturamento (`visao_faturamento.
+# realizado_por_mes`). A Receita bruta da DRE é o FAT TOTAL; comparar os dois
+# seria bruto contra líquido. Por isso a comparação vai numa linha própria.
+ROTULO_REGUA = "Faturado sem devoluções (FAT − DEV) — a régua da meta e de 2025"
+
+
+def comparacao_receita(v, plan, ano, meses, hoje):
+    """{"real", "meta", "anterior", "notas"} do período. Pura.
+
+    `v`: as vendas de `vendas` (FAT − DEV = fat − dev); `plan`: o de
+    `visao_faturamento.ler_planilha`. MÊS ABERTO: a meta e o mesmo mês de
+    2025 vão só até o dia, pela curva do mês (`financeiro_historico.
+    fracao_ate_o_dia`) — meio mês contra o mês inteiro seria vermelho sempre.
+    Sem meta ou sem o mês em 2025: None, e a nota diz."""
+    import financeiro_historico as _fh
+    import visao_faturamento as _vf
+    cons = _vf.consolidado((plan or {}).get("consolidado"))
+    metas = (_vf.metas_da_dinamica((plan or {}).get("dinamica"), ano)
+             or _vf.metas_do_melhor_ano(cons, ano))
+    ant = cons.get(int(ano) - 1) or {}
+    meta, anterior, notas = 0.0, 0.0, []
+    for m in meses:
+        aberto = int(ano) == hoje.year and int(m) == hoje.month
+        f = _fh.fracao_ate_o_dia(hoje.day) if aberto else 1.0
+        mm = _vf.meta_do_mes(metas, m)
+        if mm is None:
+            meta = None
+        elif meta is not None:
+            meta += mm * f
+        a = (ant.get(int(m)) or (None,))[0]
+        if not a:
+            anterior = None
+        elif anterior is not None:
+            anterior += float(a) * f
+        if aberto:
+            notas.append(f"{MESES[int(m) - 1].title()} aberto: meta e {int(ano) - 1} até o dia {hoje.day}, pela curva do mês")
+    if meta is None:
+        notas.append("sem meta na DINAMICA nem ano completo para usar")
+    if anterior is None:
+        notas.append(f"falta mês de {int(ano) - 1} no FAT. CONSOLIDADO")
+    return {"real": _r2(v["fat"] - v["dev"]), "meta": None if meta is None else _r2(meta),
+            "anterior": None if anterior is None else _r2(anterior), "notas": notas}
+
+
+def _sinal(custo, v):
+    """"(−) " na dedução que sai; "(+) " na que soma (o rendimento). Pura."""
+    return ("(−) " if v >= 0 else "(+) ") if custo else ""
+
+
+def tabela_html(etapas, previsto=None, anterior=None, receita=None):
     """A visão «Tabela» da DRE detalhada. Pura.
 
     Colunas: Real · % da líquida · Previsto · vs previsto · Ano anterior · vs
@@ -721,6 +773,8 @@ def tabela_html(etapas, previsto=None, anterior=None):
            + "</tr>")
     corpo = ""
     for i, (tipo, rot, v) in enumerate(linhas(etapas)):
+        if i == 1 and receita is not None:
+            corpo += _linha_regua(receita, BOR, SEC)
         custo = tipo == "deducao"
         pv = lp[i][2] if lp and i < len(lp) else None
         av = la[i][2] if la and i < len(la) else None
@@ -728,25 +782,44 @@ def tabela_html(etapas, previsto=None, anterior=None):
         ta, ca = _var(v, av, custo)
         peso = 800 if tipo == "etapa" else 400
         pad = "8px" if tipo == "etapa" else "22px"
-        pct = _pct(v / rl * 100) if rl else "—"
-        sinal = "(−) " if custo and v >= 0 else ("(+) " if custo else "")
+        pct = _pct(abs(v) / rl * 100 if custo else v / rl * 100) if rl else "—"
+        sinal = _sinal(custo, v)
         corpo += (f'<tr style="border-top:1px solid {BOR}"><td style="padding:5px 8px 5px {pad};font-size:13px;'
                   f'font-weight:{peso};color:#E8EAED">{sinal}{_txt(rot)}</td>'
-                  f'<td style="text-align:right;padding:5px 8px;font-size:13px;font-weight:{peso};color:#E8EAED">'
+                  f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:13px;font-weight:{peso};color:#E8EAED">'
                   f'{_r(abs(v) if custo else v)}</td>'
-                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{SEC}">{pct}</td>'
-                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{SEC}">'
+                  f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{SEC}">{pct}</td>'
+                  f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{SEC}">'
                   f'{"—" if pv is None else _r(abs(pv) if custo else pv)}</td>'
-                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{cp}">{tp}</td>'
-                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{SEC}">'
+                  f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{cp}">{tp}</td>'
+                  f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{SEC}">'
                   f'{"—" if av is None else _r(abs(av) if custo else av)}</td>'
-                  f'<td style="text-align:right;padding:5px 8px;font-size:12px;color:{ca}">{ta}</td></tr>')
-    notas = " · ".join(n for n, falta in ((FALTA_PREVISTO, previsto is None),
-                                         (FALTA_ANTERIOR, anterior is None)) if falta)
+                  f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{ca}">{ta}</td></tr>')
+    notas = " · ".join([n for n, falta in ((FALTA_PREVISTO, previsto is None),
+                                          (FALTA_ANTERIOR, anterior is None)) if falta]
+                       + list((receita or {}).get("notas") or []))
     return (f'<div style="{V};padding:14px 16px;overflow-x:auto"><table style="width:100%;'
             f'border-collapse:collapse">{cab}{corpo}</table>'
             + (f'<div style="font-size:11px;color:#f0c060;margin-top:8px">«—» = {_txt(notas)}</div>' if notas else "")
             + '</div>')
+
+
+def _linha_regua(rc, BOR, SEC):
+    """A linha informativa da régua (FAT − DEV × meta × 2025), fora das somas."""
+    tp, cp = _var(rc["real"], rc.get("meta"), False)
+    ta, ca = _var(rc["real"], rc.get("anterior"), False)
+    pct_a = (f' ({_pct((rc["real"] / rc["anterior"] - 1) * 100)})' if rc.get("anterior") else "")
+    return (f'<tr style="border-top:1px solid {BOR};background:rgba(240,192,96,.06)">'
+            f'<td style="padding:5px 8px 5px 22px;font-size:12px;font-style:italic;color:#c9ced4">'
+            f'↳ {_txt(ROTULO_REGUA)}</td>'
+            f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:#c9ced4">{_r(rc["real"])}</td>'
+            f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{SEC}">—</td>'
+            f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{SEC}">'
+            f'{"—" if rc.get("meta") is None else _r(rc["meta"])}</td>'
+            f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{cp}">{tp}</td>'
+            f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{SEC}">'
+            f'{"—" if rc.get("anterior") is None else _r(rc["anterior"])}</td>'
+            f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;color:{ca}">{ta}{pct_a}</td></tr>')
 
 
 def mes_a_mes_html(por_mes):
@@ -772,10 +845,10 @@ def mes_a_mes_html(por_mes):
         peso = 800 if tipo == "etapa" else 400
         pad = "8px" if tipo == "etapa" else "22px"
         corpo += (f'<tr style="border-top:1px solid {BOR}"><td style="padding:5px 8px 5px {pad};font-size:13px;'
-                  f'font-weight:{peso};color:#E8EAED;white-space:nowrap">{"(−) " if custo else ""}{_txt(rot)}</td>'
-                  + "".join(f'<td style="text-align:right;padding:5px 8px;font-size:12px;font-weight:{peso};'
+                  f'font-weight:{peso};color:#E8EAED;white-space:nowrap">{_sinal(custo, tot)}{_txt(rot)}</td>'
+                  + "".join(f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;font-weight:{peso};'
                             f'color:#E8EAED">{_r(abs(x) if custo else x)}</td>' for x in vals)
-                  + f'<td style="text-align:right;padding:5px 8px;font-size:12px;font-weight:800;color:#E8EAED">'
+                  + f'<td style="text-align:right;white-space:nowrap;padding:5px 8px;font-size:12px;font-weight:800;color:#E8EAED">'
                     f'{_r(abs(tot) if custo else tot)}</td></tr>')
     return (f'<div style="{V};padding:14px 16px;overflow-x:auto"><table style="width:100%;'
             f'border-collapse:collapse">{cab}{corpo}</table></div>')
@@ -1025,7 +1098,15 @@ def pagina(ano, hoje):
         visao = st.radio("Visão", ["Funil", "Tabela"], horizontal=True, key="dre_visao",
                          label_visibility="collapsed")
         if visao == "Tabela":
-            st.markdown(tabela_html(etapas), unsafe_allow_html=True)
+            # A régua da meta: a planilha do Faturamento (cache de 10 min).
+            try:
+                import visao_faturamento as _vf_t
+                plan, _av = _vf_t.ler_planilha()
+                rc = comparacao_receita(d["vendas"], plan, int(ano), range(m_ini, m_fim + 1), hoje)
+            except Exception as e:
+                rc = {"real": _r2(d["vendas"]["fat"] - d["vendas"]["dev"]), "meta": None, "anterior": None,
+                      "notas": [f"não li a meta: {type(e).__name__}"]}
+            st.markdown(tabela_html(etapas, receita=rc), unsafe_allow_html=True)
         else:
             st.markdown(html(etapas, titulo, d["plataformas"], d["info"], erros,
                              d.get("lancamentos")), unsafe_allow_html=True)
@@ -1489,8 +1570,43 @@ if __name__ == "__main__":
     ok("fase 4: o total do mês a mês é a DRE do período inteiro (lucro líquido igual)",
        abs(_e_set[5]["valor"] + _e_out[5]["valor"] - _tot_ll) < 0.005 and _r(_tot_ll) in _mm
        and "Set/26" in _mm and "Out/26" in _mm and "Total" in _mm)
+    _e_rend = montar(vendas(_reg, _cols, 2026, [10])[0], _fx0, {"rendimento": 5.0, "juros": 0.0})
+    ok("fase 4: o rendimento SOMA — «(+)» na Tabela e no Mês a mês",
+       "(+) Resultado financeiro — rendimento" in mes_a_mes_html([("Out/26", _e_rend)])
+       and "(+) Resultado financeiro — rendimento" in tabela_html(_e_rend))
     ok("fase 4: as telas novas não navegam e não têm linha só de espaço",
        all(l.strip() for l in (_tb + _mm).split("\n")) and "<a " not in _tb + _mm)
+
+    # A RÉGUA DA META, pela cadeia: `visao_faturamento.consolidado` e
+    # `metas_da_dinamica` sobre linhas e células no formato da planilha.
+    from datetime import date as _dt4
+    _plan4 = {"consolidado": [{"FAT": "OUT", "2025": 300.0, "2025_2": 10},
+                              {"FAT": "NOV", "2025": 260952.0, "2025_2": 900}],
+              "dinamica": [(1, 2, 2026), (1, 11, "META 2026"), (1, 12, 2700000)]
+              + [(3 + q, 16, f"{q + 1}º Trimestre") for q in range(4)]
+              + [(3 + q, 18, 600000.0 + q * 30000) for q in range(4)]
+              + [(10 + q, 16, f"{q + 1}º Trimestre") for q in range(4)]
+              + [(10 + q, 18, 9000.0) for q in range(4)]}
+    _v_out4 = vendas(_reg, _cols, 2026, [10])[0]
+    _rc = comparacao_receita(_v_out4, _plan4, 2026, [10], _dt4(2026, 12, 23))
+    ok("fase 4: a régua compara o FAT − DEV com a meta do mês (trimestre ÷ 3) e com 2025",
+       _rc["real"] == _r2(_v_out4["fat"] - _v_out4["dev"]) and _rc["meta"] == _r2(690000.0 / 3)
+       and _rc["anterior"] == 300.0 and not _rc["notas"])
+    import financeiro_historico as _fh4
+    _rc_ab = comparacao_receita(_v_out4, _plan4, 2026, [11], _dt4(2026, 11, 15))
+    ok("fase 4: mês aberto — meta e 2025 só até o dia, pela curva do mês, e a nota diz",
+       _rc_ab["meta"] == _r2(690000.0 / 3 * _fh4.fracao_ate_o_dia(15))
+       and _rc_ab["anterior"] == _r2(260952.0 * _fh4.fracao_ate_o_dia(15))
+       and any("até o dia 15" in n for n in _rc_ab["notas"]))
+    _rc_sem = comparacao_receita(_v_out4, {"consolidado": [], "dinamica": []}, 2026, [10], _dt4(2026, 12, 23))
+    ok("fase 4: sem meta e sem 2025 é «—» com o motivo, e não zero",
+       _rc_sem["meta"] is None and _rc_sem["anterior"] is None and len(_rc_sem["notas"]) == 2)
+    _tb4 = tabela_html(_e_out, receita=_rc)
+    _lin_r = next(r for r in _tb4.split("<tr")[1:] if "régua da meta" in r)
+    ok("fase 4: a régua é uma linha à parte, logo abaixo da Receita bruta, fora das somas",
+       _tb4.index("(1) Receita bruta") < _tb4.index("régua da meta") < _tb4.index("Devoluções")
+       and _r(_rc["meta"]) in _lin_r and "#e57373" in _lin_r
+       and [v for t, _r_, v in linhas(_e_out) if t == "etapa"] == [e["valor"] for e in _e_out])
 
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)

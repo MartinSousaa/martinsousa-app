@@ -258,6 +258,15 @@ def metas_da_dinamica(celulas, ano):
             "vendas": [blocos[q][1] for q in (1, 2, 3, 4)], "fonte": "DINAMICA"}
 
 
+def meta_do_mes(metas, mes):
+    """A meta de faturamento do mês: a do trimestre ÷ 3. None sem meta. Pura.
+    UMA conta: o gráfico do acumulado e a DRE (fase 4) leem daqui."""
+    try:
+        return float((metas or {})["fat"][(int(mes) - 1) // 3]) / 3
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
 def metas_do_melhor_ano(cons, ano):
     """Os trimestres do melhor ano anterior, como meta. Função pura."""
     anos = {a: ms for a, ms in (cons or {}).items() if a < int(ano)
@@ -538,7 +547,7 @@ def _svg_donut(pct):
 
 def _svg_acumulado(fat_mes, metas_tri):
     W, H, L, B_ = 560, 200, 52, 24
-    meta_mes = [q / 3 for q in metas_tri for _ in range(3)] if metas_tri else []
+    meta_mes = [meta_do_mes({"fat": metas_tri}, m) for m in range(1, 13)] if metas_tri else []
     acm, s = [], 0.0
     for m in range(1, 13):
         if m not in fat_mes:

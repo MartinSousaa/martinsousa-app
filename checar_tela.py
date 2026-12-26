@@ -4372,10 +4372,22 @@ def _visao_dre(conta):
             _dre.dados.clear()
             _vg_d.pagina("leo")
             return " ".join(_tx4)
-        _jt = _dre_com({"dre_visao": "Tabela"})
+        # A régua da meta lê a planilha do Faturamento: troca só ela.
+        import visao_faturamento as _vf_t4
+        _g_lp = _vf_t4.ler_planilha
+        _vf_t4.ler_planilha = lambda: ({"consolidado": [{"FAT": m, "2025": 1000.0, "2025_2": 1}
+                                                        for m in ("JAN", "FEV", "MAR", "ABR", "MAI", "JUN",
+                                                                  "JUL", "AGO", "SET", "OUT", "NOV", "DEZ")],
+                                        "dinamica": []}, [])
+        try:
+            _jt = _dre_com({"dre_visao": "Tabela"})
+        finally:
+            _vf_t4.ler_planilha = _g_lp
         conta("DRE fase 4: a visão Tabela desenha Real, % da líquida, Previsto e Ano anterior, com «—» e o motivo",
               all(t in _jt for t in ("% da líquida", "vs previsto", "vs ano anterior", "(6) Lucro líquido",
                                      _dre.FALTA_PREVISTO)), _jt[:300])
+        conta("DRE fase 4: a régua do faturado aparece na Tabela, com 2025 lido da planilha (duplo)",
+              "régua da meta" in _jt and "não li a meta" not in _jt, _jt[-300:])
         _jm = _dre_com({"dre_aba": "Mês a mês"})
         conta("DRE fase 4: a aba Mês a mês desenha os meses e o total",
               "Total" in _jm and "(1) Receita bruta" in _jm, _jm[:300])

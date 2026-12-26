@@ -180,9 +180,16 @@ def esperado_do_mes(ano, mes, base_anual=None, crescimento=None):
     return (base_anual / 12.0) * INDICE_SAZONAL.get(int(mes), 1.0)
 
 
+def fracao_ate_o_dia(dia):
+    """Quanto do mês já deveria estar faturado ao fim do dia N (0 a 1).
+    UMA curva: `esperado_ate_o_dia` e a DRE (meta e ano anterior do mês
+    aberto, fase 4) leem daqui."""
+    return CURVA_DO_MES[_limitar_dia(dia)][0]
+
+
 def esperado_ate_o_dia(ano, mes, dia, base_anual=None, crescimento=None):
     """Quanto já deveria estar faturado ao fim do dia N do mês."""
-    fracao = CURVA_DO_MES[_limitar_dia(dia)][0]
+    fracao = fracao_ate_o_dia(dia)
     return esperado_do_mes(ano, mes, base_anual, crescimento) * fracao
 
 

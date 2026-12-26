@@ -7036,6 +7036,34 @@ MUTACOES = [
         '    if aba == "Mês a mês":\n',
         ["python3", "checar_tela.py"],
     ),
+    (
+        "a regua volta a comparar a meta com a Receita bruta (FAT TOTAL), e nao com o FAT - DEV (fase 4, 25/12)",
+        "dre.py",
+        '    return {"real": _r2(v["fat"] - v["dev"]), "meta": None if meta is None else _r2(meta),\n',
+        '    return {"real": _r2(v["fat"]), "meta": None if meta is None else _r2(meta),\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "o mes aberto volta a comparar meio mes com a meta do mes inteiro (fase 4, 25/12)",
+        "dre.py",
+        '        f = _fh.fracao_ate_o_dia(hoje.day) if aberto else 1.0\n',
+        '        f = 1.0\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "mes de 2025 que falta volta a contar como zero na regua (fase 4, 25/12)",
+        "dre.py",
+        '        if not a:\n            anterior = None\n',
+        '        if not a:\n            a = 0.0\n',
+        ["python3", "dre.py"],
+    ),
+    (
+        "a meta do mes volta a ter uma conta propria, diferente do grafico do Faturamento (fase 4, 25/12)",
+        "visao_faturamento.py",
+        '        return float((metas or {})["fat"][(int(mes) - 1) // 3]) / 3\n',
+        '        return float((metas or {})["fat"][(int(mes) - 1) // 3]) / 3.5\n',
+        ["python3", "dre.py"],
+    ),
 ]
 
 
