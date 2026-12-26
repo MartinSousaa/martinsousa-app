@@ -314,6 +314,9 @@ if __name__ == "__main__":
     ok("o índice sazonal soma 12 (é uma média de 1,00)",
        abs(sum(INDICE_SAZONAL.values()) - 12) < 0.02)
     ok("a curva termina em 100%", CURVA_DO_MES[31][0] == 1.0)
+    ok("fracao_ate_o_dia: a curva do mês, limitada a 1..31 (o esperado e a DRE leem daqui)",
+       fracao_ate_o_dia(15) == CURVA_DO_MES[15][0] and fracao_ate_o_dia(40) == 1.0
+       and fracao_ate_o_dia(0) == CURVA_DO_MES[1][0])
     ok("a curva só sobe",
        all(CURVA_DO_MES[d][0] < CURVA_DO_MES[d + 1][0] for d in range(1, 31)))
     ok("o erro da projeção só diminui ao longo do mês",

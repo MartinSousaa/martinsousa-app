@@ -1037,6 +1037,9 @@ if __name__ == "__main__":
     finally:
         _cms._bytes_do_arquivo = _g
         ler_planilha.clear()
+    ok("meta_do_mes: o trimestre ÷ 3; sem meta, None (e não zero)",
+       meta_do_mes({"fat": [300.0, 600.0, 900.0, 1200.0]}, 5) == 200.0
+       and meta_do_mes(None, 5) is None and meta_do_mes({"fat": [None] * 4}, 1) is None)
     ok("as três abas chegam pelo leitor do Studio", not av and len(plan["base"]) == 6)
     d = dados_do_ano(2026, date(2026, 10, 15), plan)
     ok("metas da DINAMICA: o ano e os quatro trimestres, faturamento e vendas",
