@@ -49,9 +49,23 @@ EM_CONSTRUCAO = {}
 # Mora NA PÁGINA (eval do pai), como a ponte do `clique.py`: a caixinha do
 # componente some quando a tela troca, e a escuta iria junto. Registra UMA
 # vez, e não faz nada em tela que não tem a barra.
+#
+# CAMPO DE CÓDIGO FICA COM O BIPE (Testador e dono, 25/12): bipar em «Incluir
+# outro código de barras» mandava o código à barra, fechava o quadro e — no
+# Inventário — CONFIRMAVA a contagem do produto anterior. Campo cujo rótulo ou
+# dica fala de código, EAN, SKU, pedido ou bipe é feito para receber o código:
+# a escuta não toca nele. Pelo RÓTULO, e não por lista de chaves: o próximo
+# campo de código nasce coberto (Forma 1). O auto-teste confere, por AST, que
+# todo campo de texto do Estoque que fala disso casa com esta regra.
+ROTULO_DE_CODIGO = r"c[óo]digo|\bEAN\b|\bSKU\b|pedido|bipe"
 _ESCUTA = r"""
 if (!window.__msBipe) { window.__msBipe = true;
   var buf = '', t0 = 0, ult = 0, alvo = null, antes = null;
+  var RX_COD = new RegExp(ROTULO_JS, 'i');
+  var eCodigo = function (el) {
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
+    return RX_COD.test((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('placeholder') || ''));
+  };
   var poe = function (el, v) {
     var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;
     Object.getOwnPropertyDescriptor(proto.prototype, 'value').set.call(el, v);
@@ -101,6 +115,7 @@ if (!window.__msBipe) { window.__msBipe = true;
   document.addEventListener('keydown', function (e) {
     var barra = document.querySelector('.st-key-est_bipe input');
     if (!barra) { buf = ''; return; }
+    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }
     var agora = performance.now();
     if (e.key === 'Enter') {
       var bipe = buf.length >= 6 && (ult - t0) / Math.max(buf.length - 1, 1) < 40;
@@ -139,6 +154,9 @@ NOME_MOTIVO = {E.QUEBRA: "Quebra", E.DESCARTE: "Descarte", E.DOACAO: "Doação",
 
 # Saída (Parte 2): para onde vai o que foi bipado.
 DESTINOS = {"🛒 Venda": E.VENDA, "🚚 Envio para o Full": E.ENVIO_FULL}
+
+import json as _json_rx
+_ESCUTA = _ESCUTA.replace("ROTULO_JS", _json_rx.dumps(ROTULO_DE_CODIGO))
 
 _FOCO = """<script>
 // O cursor volta para a barra de bipe depois de cada passada — a não ser que
@@ -6624,5 +6642,23 @@ if __name__ == "__main__":
        "fila.push(buf)" in _ESCUTA and "ms-fim-passada" in _ESCUTA
        and _src_pg.index("_pagina_do_modo(") < _src_pg.index("ms-fim-passada")
        and 'key="est_sai_avisos"' in _insp.getsource(_saida))
+    # CAMPO DE CÓDIGO FICA COM O BIPE (25/12): todo campo de texto do Estoque
+    # cujo rótulo fala de código casa com a regra da escuta, e os de
+    # quantidade e nome não — pelo AST, lendo os rótulos que a tela desenha.
+    import ast as _ast_c, re as _re_c
+    _rot_c = []
+    for _n in _ast_c.walk(_ast_c.parse(open(__file__, encoding="utf-8").read())):
+        if (isinstance(_n, _ast_c.Call) and getattr(_n.func, "attr", "") == "text_input" and _n.args
+                and isinstance(_n.args[0], _ast_c.Constant) and isinstance(_n.args[0].value, str)):
+            _rot_c.append(_n.args[0].value)
+    _cod_c = lambda t: bool(_re_c.search(ROTULO_DE_CODIGO, t, _re_c.I))
+    ok("campo de código fica com o bipe: os campos de código do Estoque casam com a regra da escuta",
+       all(r in _rot_c and _cod_c(r) for r in (
+           "Código do fornecedor", "Trocar o código de barras principal por", "Incluir outro código de barras",
+           "Código do fornecedor desse código", "Plataforma / pedido (opcional)", "Buscar SKU"))
+       and all(_cod_c(r) for r in ("SKU (varejo)", "SKU atacado"))
+       and not any(_cod_c(r) for r in ("Nome da variação", "Produto", "Fornecedor", "Observação",
+                                        "Custo da unidade", "Nome do kit", "Onde você vai contar"))
+       and "eCodigo(document.activeElement)" in _ESCUTA and "ROTULO_JS" not in _ESCUTA)
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

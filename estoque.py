@@ -1669,15 +1669,54 @@ ARQUIVO_FILA = ""                        # vazio = ao lado do rascunho (testes t
 
 _TRAVA_FILA = _threading.RLock()
 _FILA = []                               # [{"linhas": [dict], "tentativas": n}], em ordem
-_FILA_ESTADO = {"erro": "", "erro_em": 0.0, "carregada": False, "gravador": None}
+_FILA_ESTADO = {"erro": "", "erro_em": 0.0, "carregada": False, "gravador": None, "arquivo": ""}
 _ACORDA_FILA = _threading.Event()
+
+
+NOME_ARQUIVO_FILA = "ms_studio_fila_estoque.json"
+VOLUME_DO_RAILWAY = "/dados"     # o volume do serviço (Triagem conferiu na API, 25/12)
+
+
+def escolher_pasta_da_fila(rascunho_dir, gravavel):
+    """A pasta da fila: RASCUNHO_DIR, se gravável; senão o volume /dados, se
+    gravável; só então /tmp — que um deploy leva junto. Pura (`gravavel` é
+    quem testa o disco)."""
+    for pasta in (rascunho_dir, VOLUME_DO_RAILWAY):
+        if pasta and gravavel(pasta):
+            return pasta
+    return "/tmp"
+
+
+def _gravavel(pasta):
+    try:
+        _os.makedirs(pasta, exist_ok=True)
+        teste = _os.path.join(pasta, ".fila_escrita")
+        with open(teste, "w") as f:
+            f.write("ok")
+        _os.remove(teste)
+        return True
+    except Exception:
+        return False
 
 
 def _arquivo_fila():
     if ARQUIVO_FILA:
         return ARQUIVO_FILA
-    import rascunho as _ras
-    return _os.path.join(_os.path.dirname(_ras.PASTA_BASE), "ms_studio_fila_estoque.json")
+    if not _FILA_ESTADO.get("arquivo"):
+        # O RASCUNHO_DIR é o MESMO que o rascunho lê (secret, depois variável):
+        # `rascunho.PASTA_BASE` só sai do padrão quando ele existe e grava.
+        import rascunho as _ras
+        rd = "" if _ras.PASTA_BASE == _ras._PADRAO else _os.path.dirname(_ras.PASTA_BASE)
+        _FILA_ESTADO["arquivo"] = _os.path.join(escolher_pasta_da_fila(rd, _gravavel), NOME_ARQUIVO_FILA)
+    return _FILA_ESTADO["arquivo"]
+
+
+def pasta_da_fila():
+    """Onde a fila está gravando (para a tela de saúde)."""
+    try:
+        return _os.path.dirname(_arquivo_fila())
+    except Exception as e:
+        return f"(não consegui escolher: {type(e).__name__})"
 
 
 def _salvar_fila():
@@ -3020,6 +3059,13 @@ if __name__ == "__main__":
         enfileirar_movimentos(linhas_de_saida([(_pf, 1)], VENDA, "leo", "x"))
         ok("fila: disco sem escrita grava direto na planilha (23), e a fila fica vazia",
            len(_ids_na_aba()) == 23 and not fila_situacao()["bipes"])
+        _tem = lambda *ok_: (lambda p: p in ok_)
+        ok("fila: a pasta é RASCUNHO_DIR → /dados → /tmp, cada uma só se grava",
+           escolher_pasta_da_fila("/vol/x", _tem("/vol/x", "/dados")) == "/vol/x"
+           and escolher_pasta_da_fila("/vol/x", _tem("/dados")) == "/dados"
+           and escolher_pasta_da_fila("", _tem("/dados")) == "/dados"
+           and escolher_pasta_da_fila("/vol/x", _tem()) == "/tmp"
+           and escolher_pasta_da_fila("", _tem()) == "/tmp")
         ok("fila: o gravador não lê st.session_state (Forma 6: a thread recebe tudo pronto)",
            not any("session_state" in _insp_f.getsource(f)
                    for f in (_gravador, esvaziar_fila, _enviar_da_fila, enfileirar_movimentos)))

@@ -6753,6 +6753,27 @@ MUTACOES = [
         ["python3", "checar_navegador.py"],
     ),
     (
+        'a escuta volta a tirar o bipe do campo de código: «Incluir outro código» esvazia, o quadro fecha e o Inventário confirma o anterior',
+        "estoque_tela.py",
+        [("    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }\n", "")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'a fila deixa de procurar o volume /dados e grava no /tmp, que o deploy leva',
+        "estoque.py",
+        [("    for pasta in (rascunho_dir, VOLUME_DO_RAILWAY):", "    for pasta in (rascunho_dir,):")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o cursor deixa de voltar à barra depois do bipe: a equipe tem de clicar na linha a cada produto',
+        "estoque_tela.py",
+        [("  try { window.parent.eval(FOCAR); } catch (err) {}", "  try { } catch (err) {}")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
         'carregar deixa de somar a fila: o bipe pendente some do saldo e do cartão até gravar',
         "estoque.py",
         [("            com_pendentes(com_anexadas(ABA_MOV, COL_MOV, m, lido_em)),",
