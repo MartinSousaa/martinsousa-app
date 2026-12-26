@@ -5813,7 +5813,9 @@ MUTACOES = [
         'o seletor de modo do estoque volta a ter default= e valor escrito pelo codigo (13/11)',
         "estoque_tela.py",
         [('    st.session_state.setdefault("est_modo", MODOS[0])\n'
+          '    import clique as _clq\n'
           '    modo = st.segmented_control("Modo", MODOS, key="est_modo",',
+          '    import clique as _clq\n'
           '    modo = st.segmented_control("Modo", MODOS, default=MODOS[0], key="est_modo",')],
         None,
         ["python3", "checar_navegador.py"],
@@ -5861,8 +5863,9 @@ MUTACOES = [
     (
         'o Ponto volta a usar st.tabs: aprovar abono roda a RHiD e a aba volta para a primeira (13/11)',
         "relogio_ponto.py",
-        [('    aba = st.segmented_control("Seção do ponto", abas, key="ponto_aba",\n'
-          '                               label_visibility="collapsed") or abas[0]',
+        [('    aba = st.segmented_control("Seção do ponto", abas, key="ponto_aba", label_visibility="collapsed",\n'
+          '                               on_change=_clq.repor_selecao,\n'
+          '                               args=("ponto_aba", st.session_state["ponto_aba"])) or abas[0]',
           '    aba = st.tabs(abas) and abas[0]')],
         None,
         ["python3", "checar_interacao.py"],
