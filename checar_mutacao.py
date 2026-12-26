@@ -7161,8 +7161,12 @@ MUTACOES = [
 
 def _roda(cmd):
     """(codigo, saida). Sem shell, e com o cwd na raiz do projeto."""
+    # A marca «estou dentro da mutação» (26/12): o checar_jornadas deixa de
+    # cobrar TEMPO aqui (a carga das fatias não é o Studio), e continua
+    # cobrando contagem e conteúdo. Não é a CHECAR_MUTACAO_NIVEL, que diz
+    # «não abra processo» e mudaria os outros verificadores.
     p = subprocess.run(cmd, cwd=RAIZ, capture_output=True, text=True,
-                       timeout=600)
+                       timeout=600, env=dict(os.environ, CHECAR_MUTACAO_EM_CURSO="1"))
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 

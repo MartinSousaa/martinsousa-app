@@ -1054,7 +1054,12 @@ def sob_mutacao():
     26/12: saida 0,56 s e extratos 1,1 s só sob as fatias; sozinhas, 0,38 s e
     0,31 s). As mutações daqui reprovam por CONTAGEM e CONTEÚDO — o tempo é
     cobrado no `conferir`, onde a jornada roda sem as fatias."""
-    return bool(os.environ.get("CHECAR_MUTACAO_NIVEL"))
+    # CHECAR_MUTACAO_EM_CURSO (26/12): o `_roda` do checar_mutacao — pré-checagem
+    # e cada mutação — NÃO passa CHECAR_MUTACAO_NIVEL (ele é a marca de «não abra
+    # processo», e mudá-la mexeria nos outros verificadores). Sem esta marca,
+    # a regra acima nunca ligava na mutação de verdade: saida reprovou na
+    # pré-checagem com mediana 0,51 s.
+    return bool(os.environ.get("CHECAR_MUTACAO_NIVEL") or os.environ.get("CHECAR_MUTACAO_EM_CURSO"))
 
 
 def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
