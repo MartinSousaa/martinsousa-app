@@ -49,43 +49,94 @@ EM_CONSTRUCAO = {}
 # Mora NA PÁGINA (eval do pai), como a ponte do `clique.py`: a caixinha do
 # componente some quando a tela troca, e a escuta iria junto. Registra UMA
 # vez, e não faz nada em tela que não tem a barra.
+#
+# CAMPO DE CÓDIGO FICA COM O BIPE (Testador e dono, 25/12): bipar em «Incluir
+# outro código de barras» mandava o código à barra, fechava o quadro e — no
+# Inventário — CONFIRMAVA a contagem do produto anterior. Campo cujo rótulo ou
+# dica fala de código, EAN, SKU, pedido ou bipe é feito para receber o código:
+# a escuta não toca nele. Pelo RÓTULO, e não por lista de chaves: o próximo
+# campo de código nasce coberto (Forma 1). O auto-teste confere, por AST, que
+# todo campo de texto do Estoque que fala disso casa com esta regra.
+ROTULO_DE_CODIGO = r"c[óo]digo|\bEAN\b|\bSKU\b|pedido|bipe"
 _ESCUTA = r"""
 if (!window.__msBipe) { window.__msBipe = true;
   var buf = '', t0 = 0, ult = 0, alvo = null, antes = null;
+  var RX_COD = new RegExp(ROTULO_JS, 'i');
+  var eCodigo = function (el) {
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
+    return RX_COD.test((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('placeholder') || ''));
+  };
   var poe = function (el, v) {
     var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;
     Object.getOwnPropertyDescriptor(proto.prototype, 'value').set.call(el, v);
     el.dispatchEvent(new Event('input', {bubbles: true}));
   };
+  // UM BIPE DE CADA VEZ (25/12). Medido no Chromium, com o código de antes:
+  // bipe que chega com a passada do anterior ainda rodando SE PERDE — 6 de
+  // 10 gravados, a um bipe por segundo. O Streamlit não junta dois envios
+  // da mesma barra. Então o bipe entra numa fila AQUI, no navegador, e o
+  // próximo só vai quando a passada do anterior chegou ao fim da página: a
+  // marca `.ms-fim-passada` (`pagina`) muda de número. Sem marca na página,
+  // vai na hora, como antes. 20 s sem a marca mudar: solta a fila (nunca
+  // reenvia — reenviar o que pode ter gravado dobraria a saída).
+  var fila = [], esperando = null, enviando = false;
+  var marca = function () {
+    var m = document.querySelector('.ms-fim-passada');
+    return m ? m.getAttribute('data-n') : null;
+  };
+  var mandar = function () {
+    if (esperando) {
+      if (marca() === esperando.n && performance.now() - esperando.t < 20000) return;
+      esperando = null;
+    }
+    var barra = document.querySelector('.st-key-est_bipe input');
+    if (!fila.length || !barra) return;
+    var codigo = fila.shift(), n = marca();
+    esperando = n === null ? null : {n: n, t: performance.now()};
+    enviando = true;
+    barra.focus(); poe(barra, codigo);  // rola de propósito: a ficha do bipe abre logo abaixo da barra
+    // O Enter vai DEPOIS de a barra receber o código, numa volta à parte:
+    // medido no Chromium, com o Enter na mesma volta o campo que perdeu o
+    // foco (a quantidade) gravava primeiro e o bipe se perdia.
+    setTimeout(function () {
+      var b = document.querySelector('.st-key-est_bipe input') || barra;
+      if (b.value !== codigo) poe(b, codigo);
+      b.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter',
+        keyCode: 13, which: 13, bubbles: true}));
+      // E o campo perde o foco: o Streamlit grava o texto ao sair do
+      // campo. Medido: com outra passada em curso (a da quantidade que
+      // perdeu o foco) o Enter sintético era ignorado, e o bipe ficava
+      // parado na barra. A barra volta a ter o foco na passada seguinte.
+      b.blur();
+      enviando = false;
+    }, 60);
+  };
+  setInterval(mandar, 40);
   document.addEventListener('keydown', function (e) {
     var barra = document.querySelector('.st-key-est_bipe input');
     if (!barra) { buf = ''; return; }
+    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }
     var agora = performance.now();
     if (e.key === 'Enter') {
       var bipe = buf.length >= 6 && (ult - t0) / Math.max(buf.length - 1, 1) < 40;
-      if (bipe && document.activeElement !== barra) {
+      // TAMBÉM COM O CURSOR NA BARRA (25/12): com a Saída respondendo em
+      // ~0,2 s, a limpeza da barra (a passada do bipe anterior) chegava NO
+      // MEIO do próximo código — medido no Chromium, a 4 bipes/s: um bipe
+      // virou "00048" (cortado) e outro dois códigos grudados. O código é o
+      // que veio na rajada do leitor, e não o que sobrou no campo.
+      if (bipe) {
         e.preventDefault(); e.stopPropagation();
-        if (alvo && antes !== null && 'value' in alvo) poe(alvo, antes);
-        // O Enter vai DEPOIS de a barra receber o código, numa volta à
-        // parte: medido no Chromium, com o Enter na mesma volta o campo
-        // que perdeu o foco (a quantidade) gravava primeiro e o bipe se
-        // perdia.
-        var codigo = buf;
-        barra.focus(); poe(barra, codigo);  // rola de propósito: a ficha do bipe abre logo abaixo da barra
-        setTimeout(function () {
-          if (barra.value !== codigo) poe(barra, codigo);
-          barra.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter',
-            keyCode: 13, which: 13, bubbles: true}));
-          // E o campo perde o foco: o Streamlit grava o texto ao sair do
-          // campo. Medido: com outra passada em curso (a da quantidade que
-          // perdeu o foco) o Enter sintético era ignorado, e o bipe ficava
-          // parado na barra. A barra volta a ter o foco na passada seguinte.
-          barra.blur();
-        }, 60);
+        if (alvo && alvo !== barra && antes !== null && 'value' in alvo) poe(alvo, antes);
+        fila.push(buf); mandar();
       }
       buf = ''; return;
     }
     if (!e.key || e.key.length !== 1) return;
+    // BIPE EM ANDAMENTO: a tecla não entra na barra, só no código que está
+    // chegando (25/12). Medido no Chromium: o leitor digitava o PRÓXIMO
+    // código na barra enquanto o anterior ia, e o `blur` gravava o pedaço
+    // ("789000000", desconhecido).
+    if ((esperando || enviando || fila.length) && document.activeElement === barra) e.preventDefault();
     if (agora - ult > 60) {
       buf = ''; t0 = agora; alvo = document.activeElement;
       antes = (alvo && 'value' in alvo) ? alvo.value : null;
@@ -103,6 +154,9 @@ NOME_MOTIVO = {E.QUEBRA: "Quebra", E.DESCARTE: "Descarte", E.DOACAO: "Doação",
 
 # Saída (Parte 2): para onde vai o que foi bipado.
 DESTINOS = {"🛒 Venda": E.VENDA, "🚚 Envio para o Full": E.ENVIO_FULL}
+
+import json as _json_rx
+_ESCUTA = _ESCUTA.replace("ROTULO_JS", _json_rx.dumps(ROTULO_DE_CODIGO))
 
 _FOCO = """<script>
 // O cursor volta para a barra de bipe depois de cada passada — a não ser que
@@ -218,15 +272,16 @@ def _ao_bipar():
     if not cod:
         return
     try:
-        prods, _m, codigos = E.carregar()
+        lido = E.carregar()
+        prods, _m, codigos = lido
     except Exception:
-        prods, codigos = None, []
+        lido, prods, codigos = None, None, []
     if prods is not None and not eh_codigo_cadastrado(prods, codigos, cod) and procurar(bruto):
         # A tela vai junto: o resultado vale só onde foi procurado.
         ss["est_procura"] = {"texto": bruto, "modo": ss.get("est_modo"),
                              "eans": [p.get("ean") for p in buscar_produtos(prods, bruto)]}
         return
-    _despachar(cod)
+    _despachar(cod, lido)
 
 
 def procurar(bruto):
@@ -251,14 +306,15 @@ def _escolheu(ean):
     _despachar(E.limpar_codigo(ean))
 
 
-def _despachar(cod):
-    """O que o bipe faz, em cada tela."""
+def _despachar(cod, lido=None):
+    """O que o bipe faz, em cada tela. `lido`: o `E.carregar()` que quem
+    chamou já fez NESTA passada (o bipe da Saída não lê duas vezes)."""
     ss = st.session_state
     # Qualquer bipe, em qualquer modo, encerra a pergunta do kit: ela vale só
     # para a unidade que acabou de sair.
     ss.pop("est_kit_pergunta", None)
     if ss.get("est_modo") == "⬆ Saída":
-        _bipe_na_saida(cod)
+        _bipe_na_saida(cod, lido)
         return
     if ss.get("est_modo") == MODO_TROCA:
         ss["est_tr_cod"] = cod
@@ -517,7 +573,9 @@ def _desfazer(lote, quem):
         if not linhas:
             _avisar("Isso já tinha sido desfeito.", True)
             return
-        E.gravar_movimentos(linhas)
+        # Lote da Saída ainda na fila: o desfazer vai ATRÁS dele, na mesma
+        # fila — direto, chegaria à planilha antes do que ele desfaz.
+        (E.enfileirar_movimentos if E.lote_na_fila(lote) else E.gravar_movimentos)(linhas)
         _avisar("↶ Desfeito: o estoque voltou ao que era antes.")
     except Exception as e:
         _avisar(f"Não desfiz — a planilha respondeu: {e}", True)
@@ -2235,9 +2293,14 @@ def _ultimas(movs, por_id, quem):
 
 # ── SAÍDA (Parte 2) ──────────────────────────────────────────────────────────
 
-def _baixar(itens, destino, quem, rotulo, full=None):
-    """Grava a saída de um bipe e deixa o aviso com o que saiu. Levanta erro."""
-    prods, movs, _c = E.carregar()
+def _baixar(itens, destino, quem, rotulo, full=None, movs=None):
+    """Grava a saída de um bipe e deixa o aviso com o que saiu. Levanta erro.
+
+    PELA FILA (Triagem, 25/12): `E.enfileirar_movimentos` volta na hora e o
+    gravador manda à planilha em ~1 s. `movs`: os movimentos que quem chamou
+    já leu nesta passada, com o que ele mesmo acabou de enfileirar."""
+    if movs is None:
+        _p, movs, _c = E.carregar()
     if destino == E.ENVIO_FULL and full is None:
         full = _full_escolhido()
         if not full:
@@ -2246,7 +2309,7 @@ def _baixar(itens, destino, quem, rotulo, full=None):
     linhas = E.linhas_de_saida(itens, destino, quem, _quando(), obs=rotulo, full=full or "", movs=movs)
     if not linhas:
         return None
-    E.gravar_movimentos(linhas)
+    E.enfileirar_movimentos(linhas)
     lote = linhas[0]["lote"]
     st.session_state.setdefault("est_sessao", []).append(lote)
     saldo = E.saldos(movs + linhas)
@@ -2257,6 +2320,34 @@ def _baixar(itens, destino, quem, rotulo, full=None):
         msg += " · ⚠️ estoque físico ZEROU: " + ", ".join(zerados)
     _avisar(msg, False)
     return lote
+
+
+DEMORA_DA_FILA_S = 5      # antes disso o bipe ainda está indo — nada a dizer
+
+
+def aviso_da_fila(sit):
+    """(texto, é_erro) do que ainda não chegou à planilha, ou None. Pura.
+    O erro NÃO SOME: fica até um envio passar (`E.fila_situacao`). Pendente
+    há pouco é o normal (o gravador manda em ~1 s) e não vira aviso."""
+    n = int(sit.get("bipes") or 0)
+    if sit.get("erro"):
+        return (f"🔴 {n} bipe(s) AINDA NÃO GRAVARAM na planilha — ela respondeu: {sit['erro']}. "
+                "O Studio tenta de novo sozinho; o saldo da tela já conta com eles. "
+                "Não feche o Studio nem bipe de novo o que já saiu.", True)
+    if n and float(sit.get("espera_s") or 0) >= DEMORA_DA_FILA_S:
+        return (f"⏳ {n} bipe(s) esperando a planilha responder…", False)
+    return None
+
+
+def _situacao_da_fila():
+    """A linha da fila, na passada da tela. SEM `st.fragment(run_every)`, e
+    por um motivo medido (25/12, Chromium): a passada do fragmento leva ao
+    servidor o valor VELHO da barra, antes de a limpeza chegar ao navegador,
+    e o servidor dispara o bipe de novo — saída DOBRADA, e um bipe perdido,
+    em 20 bipes rápidos. Sem fragmento: 21 de 21."""
+    av = aviso_da_fila(E.fila_situacao())
+    if av:
+        (st.error if av[1] else st.caption)(av[0])
 
 
 def _destino():
@@ -2294,14 +2385,15 @@ def multiplicar_itens(itens, n):
     return [(p, int(q) * int(n)) for p, q in itens]
 
 
-def _bipe_na_saida(cod):
-    """Um bipe na Saída. Callback: roda antes de a tela ser desenhada."""
+def _bipe_na_saida(cod, lido=None):
+    """Um bipe na Saída. Callback: roda antes de a tela ser desenhada.
+    `lido`: o `E.carregar()` que a barra acabou de fazer (um só por bipe)."""
     ss = st.session_state
     quem = ss.get("est_quem", "")
     # O PRÓXIMO BIPE FECHA A PERGUNTA DO KIT: não clicou, a unidade fica.
     ss.pop("est_kit_pergunta", None)
     try:
-        prods, movs, codigos = E.carregar()
+        prods, movs, codigos = lido or E.carregar()
         itens, variacoes = E.itens_do_bipe(prods, codigos, cod)
         if variacoes:
             ss["est_janela"] = cod           # vários modelos: a tela pergunta qual
@@ -2314,10 +2406,12 @@ def _bipe_na_saida(cod):
         corr = ss.pop("est_corrigir", None)
         if corr:
             desf = como_correcao(E.linhas_que_desfazem(corr, movs, quem, _quando()), "trocado pelo código certo")
-            E.gravar_movimentos(desf)
+            E.enfileirar_movimentos(desf)
+            movs = movs + desf
         # CADA BIPE É 1 (dono, 11/12: a «Quantidade» de cima saiu). Mais peças:
         # «Quantidade que saiu» + «Salvar quantidade», no cartão do bipe.
-        lote = _baixar(itens, _destino(), quem, rotulo + (" (no lugar do bipe errado)" if corr else ""))
+        lote = _baixar(itens, _destino(), quem, rotulo + (" (no lugar do bipe errado)" if corr else ""),
+                       movs=movs)
         ss.pop("est_janela", None)
         if lote and not k:
             _perguntar_kit(lote, itens[0][0]["id"], codigos)
@@ -2333,8 +2427,8 @@ def _saiu_modelo(pid, quem):
         p = next(x for x in prods if x["id"] == pid)
         corr = ss.pop("est_corrigir", None)
         if corr:
-            E.gravar_movimentos(como_correcao(E.linhas_que_desfazem(corr, movs, quem, _quando()),
-                                              "trocado pelo código certo"))
+            E.enfileirar_movimentos(como_correcao(E.linhas_que_desfazem(corr, movs, quem, _quando()),
+                                                  "trocado pelo código certo"))
         ss.pop("est_kit_pergunta", None)
         lote = _baixar([(p, 1)], _destino(), quem, E.nome_completo(p))
         ss.pop("est_janela", None)
@@ -2379,8 +2473,8 @@ def _saiu_varios(ids, quem):
             return
         corr = ss.pop("est_corrigir", None)
         if corr:
-            E.gravar_movimentos(como_correcao(E.linhas_que_desfazem(corr, movs, quem, _quando()),
-                                              "trocado pelo código certo"))
+            E.enfileirar_movimentos(como_correcao(E.linhas_que_desfazem(corr, movs, quem, _quando()),
+                                                  "trocado pelo código certo"))
         ss.pop("est_kit_pergunta", None)
         rotulo = ", ".join(f"{n}× {E.nome_completo(p)}" for p, n in itens)
         lote = _baixar(itens, _destino(), quem, rotulo)
@@ -2411,8 +2505,8 @@ def _era_kit(codigo, quem):
         if not k or not itens:
             _avisar("Esse kit não existe mais — a unidade ficou como saiu.", True)
             return
-        E.gravar_movimentos(como_correcao(E.linhas_que_desfazem(perg["lote"], movs, quem, _quando()),
-                                          "trocado pelo kit"))
+        E.enfileirar_movimentos(como_correcao(E.linhas_que_desfazem(perg["lote"], movs, quem, _quando()),
+                                              "trocado pelo kit"))
         _baixar(itens, _destino(), quem, f'{k.get("nome")} (no lugar da unidade)')
     except Exception as e:
         _avisar(f"Não troquei pelo kit — a planilha respondeu: {e}", True)
@@ -2458,7 +2552,7 @@ def _mudar_qtd(lote, quem, campo=None):
                      and E.eh_full(m.get("local"))), None)
         _antes = sum(-E.inteiro(m["qtd"]) for m in linhas if m.get("tipo") != E.DESFEITO)
         desf = E.linhas_que_desfazem(lote, movs, quem, _quando())
-        E.gravar_movimentos(como_correcao(desf, f"quantidade {_antes} → {_antes * n}") if n > 0 else desf)
+        E.enfileirar_movimentos(como_correcao(desf, f"quantidade {_antes} → {_antes * n}") if n > 0 else desf)
         if n > 0:
             itens = [(por_id[m["produto_id"]], -E.inteiro(m["qtd"]) * n) for m in linhas
                      if m["produto_id"] in por_id]
@@ -2766,7 +2860,7 @@ def _salvar_pecas(lote, quem):
         # MUDAR A QUANTIDADE NÃO É EXCLUIR (dono, 11/12): o desfazer vai
         # marcado como correção, e os Excluídos o mostram como tal.
         desf = E.linhas_que_desfazem(lote, movs, quem, _quando())
-        E.gravar_movimentos(como_correcao(desf, f"quantidade {_antes} → {n}") if n > 0 else desf)
+        E.enfileirar_movimentos(como_correcao(desf, f"quantidade {_antes} → {n}") if n > 0 else desf)
         ss.pop(f"est_mp_{lote}", None)
         if n > 0:
             p = por_id[linhas[0]["produto_id"]]
@@ -3059,12 +3153,18 @@ def _saida(quem):
         st.segmented_control("Para qual Full?", list(E.FULLS.values()), key="est_full_dest")
         if not _full_escolhido():
             st.warning("Escolha para qual Full está indo — cada conta tem o seu estoque.")
-    aviso = ss.pop("est_aviso", None)
-    if aviso:
-        (st.error if aviso[1] else st.success)(aviso[0])
-    _mostrar_desconhecido()
-    if ss.get("est_corrigir"):
-        st.warning("🔁 Corrigindo um bipe: **bipe o código certo** (ou clique no modelo). ")
+    # OS AVISOS NUM QUADRO SÓ, SEMPRE PRESENTE (25/12): eles aparecem e somem
+    # a cada bipe, e a barra, logo abaixo, mudava de posição na página. O
+    # Streamlit refaz o campo que mudou de posição, e o bipe que estava
+    # chegando ia junto (medido no Chromium: o 2º de 20 bipes rápidos sumia).
+    with st.container(key="est_sai_avisos"):
+        aviso = ss.pop("est_aviso", None)
+        if aviso:
+            (st.error if aviso[1] else st.success)(aviso[0])
+        _situacao_da_fila()
+        _mostrar_desconhecido()
+        if ss.get("est_corrigir"):
+            st.warning("🔁 Corrigindo um bipe: **bipe o código certo** (ou clique no modelo). ")
     try:
         prods, movs, codigos = E.carregar()
     except Exception as e:
@@ -4846,6 +4946,16 @@ def filtrar_pendentes(linhas, pendentes, ligado):
 
 
 def pagina(usuario_logado=None):
+    _pagina_do_modo(usuario_logado)
+    # A MARCA DO FIM DA PASSADA (25/12): a escuta do bipe (`_ESCUTA`) só
+    # manda o próximo bipe quando este número muda — a passada do anterior
+    # terminou. Fica DEPOIS de tudo, em todo modo. Passada que estourou não
+    # chega aqui: a escuta espera até 20 s e solta.
+    n = st.session_state["_est_fim"] = st.session_state.get("_est_fim", 0) + 1
+    st.markdown(f'<span class="ms-fim-passada" data-n="{n}"></span>', unsafe_allow_html=True)
+
+
+def _pagina_do_modo(usuario_logado=None):
     quem = str(usuario_logado or "").strip()
     st.session_state["est_quem"] = quem      # os callbacks do bipe gravam o nome
     st.markdown("### 📦 Estoque")
@@ -4974,6 +5084,7 @@ def _busca_sem_bipe(prods):
 
 
 if __name__ == "__main__":
+    _ENF_REAL = E.enfileirar_movimentos   # a Saída grava pela fila (25/12): os duplos trocam as duas
     falhas = 0
 
     def ok(nome, cond):
@@ -5148,13 +5259,13 @@ if __name__ == "__main__":
        and MODOS.index(MODO_SKU) == MODOS.index(MODO_PAINEL) - 1 == MODOS.index(MODO_INVENTARIO) + 1
        and not any("Contagem" in m for m in MODOS)
        and MODOS.index(MODO_TROCA) == MODOS.index("⬆ Saída") + 1 == MODOS.index(MODO_BAIXA) - 1
-       and "MODOS[" not in _insp.getsource(pagina).replace("MODOS[0]", ""))
+       and "MODOS[" not in _insp.getsource(_pagina_do_modo).replace("MODOS[0]", ""))
     # O PAINEL À PARTE (dono, 17/11): quadros, tempo parado e lista do Renan
     # saem do Estoque cadastrado e vão para a última aba.
     _src_pr = _insp.getsource(_painel_resumo)
     _src_pc = _insp.getsource(_painel)
     ok("Painel: aba última; quadros, tempo parado e lista do Renan nela e NÃO no Estoque cadastrado",
-       MODOS[-1] == "📈 Painel" and "_painel_resumo(quem)" in _insp.getsource(pagina)
+       MODOS[-1] == "📈 Painel" and "_painel_resumo(quem)" in _insp.getsource(_pagina_do_modo)
        and all(t in _src_pr for t in ("topo_painel_html(pn)", "faixas_html(pn)", "E.lista_de_compra("))
        and not any(t in _src_pc for t in ("topo_painel_html(", "faixas_html(", "E.lista_de_compra(")))
     ok("câmera: entrega o código à MESMA barra do leitor, e não repete a etiqueta parada",
@@ -5338,7 +5449,7 @@ if __name__ == "__main__":
     _av_q, _orig_q = [], (E.carregar, E.gravar_movimentos, _avisar, st.session_state)
     try:
         E.carregar = lambda: (list(_pq), list(_db_q["m"]), [])
-        E.gravar_movimentos = lambda l: _db_q["m"].extend(l)
+        E.gravar_movimentos = lambda l: _db_q["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         globals()["_avisar"] = lambda msg, erro=False: _av_q.append((msg, erro))
         _pf_q = _pf_ed(_pq, f"_lt{_lote_q}")
         st.session_state = {**{_pf_q + k: v for k, v in _iniciais_ed(_pq[0]).items()},
@@ -5347,6 +5458,7 @@ if __name__ == "__main__":
         _ss_q = st.session_state
     finally:
         E.carregar, E.gravar_movimentos = _orig_q[:2]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _orig_q[2]
         st.session_state = _orig_q[3]
     _sq = E.saldos(_db_q["m"])
@@ -5475,7 +5587,7 @@ if __name__ == "__main__":
         _g, _a = [], []
         _o = (E.gravar_movimentos, E.atualizar_produtos, _avisar, st.session_state)
         try:
-            E.gravar_movimentos = lambda l: _g.extend(l)
+            E.gravar_movimentos = lambda l: _g.extend(l); E.enfileirar_movimentos = E.gravar_movimentos
             E.atualizar_produtos = lambda t: None
             globals()["_avisar"] = lambda msg, erro=False: _a.append((msg, erro))
             st.session_state = {f"est_q_{_pat_t[0]['id']}": 20, f"est_q_{_pat_t[1]['id']}": 0,
@@ -5483,6 +5595,7 @@ if __name__ == "__main__":
             _confirmar_entrada(_pat_t, "leo")
         finally:
             E.gravar_movimentos, E.atualizar_produtos = _o[:2]
+            E.enfileirar_movimentos = _ENF_REAL
             globals()["_avisar"] = _o[2]
             st.session_state = _o[3]
         return _g, _a
@@ -5503,7 +5616,7 @@ if __name__ == "__main__":
     ok("alerta do topo: diz quem, a origem, as peças e o que falta (nome real com + ( ) ?)",
        "1 variação(ões) com estoque SEM PREÇO" in _md_t and "Porta 3 Relógios (P) + Jóias?" in _md_t
        and "varejo · 3 peça(s) · falta SKU de varejo e custo de varejo" in _md_t
-       and alerta_sem_preco_md([]) == "" and "_alerta_sem_preco(" not in _insp.getsource(pagina)
+       and alerta_sem_preco_md([]) == "" and "_alerta_sem_preco(" not in _insp.getsource(_pagina_do_modo)
        and "_alerta_sem_preco(pendentes)" in _insp.getsource(_painel))
     _lin_f = [{"produto": v} for v in _pat_t]
     _pend_f = E.sem_preco_no_estoque(_pat_t, E.linhas_de_entrada([(_pat_t[1], 3)], "l", "x", origem=E.VAREJO))
@@ -5516,13 +5629,14 @@ if __name__ == "__main__":
     _o_sq = (E.carregar, E.gravar_movimentos, _avisar, st.session_state)
     try:
         E.carregar = lambda: (list(_sq_p), list(_sq_db["m"]), [])
-        E.gravar_movimentos = lambda l: _sq_db["m"].extend(l)
+        E.gravar_movimentos = lambda l: _sq_db["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         globals()["_avisar"] = lambda msg, erro=False: _sq_av.append((msg, erro))
         st.session_state = {"est_sai_qtd": 5, "est_dest": "🛒 Venda", "est_quem": "leo"}
         _bipe_na_saida("2000000001456")
         _bipe_na_saida("2000000001456")
     finally:
         E.carregar, E.gravar_movimentos = _o_sq[:2]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _o_sq[2]
         st.session_state = _o_sq[3]
     ok("saída: sem a «Quantidade» de cima, cada bipe tira 1 (dois bipes = 2) e o campo não existe mais",
@@ -5541,7 +5655,7 @@ if __name__ == "__main__":
     _o_jv = (E.carregar, E.gravar_movimentos, _avisar, st.session_state)
     try:
         E.carregar = lambda: (list(_jv_p), list(_jv_db["m"]), [])
-        E.gravar_movimentos = lambda l: _jv_db["m"].extend(l)
+        E.gravar_movimentos = lambda l: _jv_db["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         globals()["_avisar"] = lambda msg, erro=False: _jv_av.append((msg, erro))
         st.session_state = {"est_dest": "🛒 Venda", "est_quem": "leo",
                             "est_janela": "x", _ch_jq(_jv_p[0]["id"]): 2, _ch_jq(_jv_p[1]["id"]): 1,
@@ -5555,6 +5669,7 @@ if __name__ == "__main__":
         _jv_volta = E.saldos(_jv_db["m"])
     finally:
         E.carregar, E.gravar_movimentos = _o_jv[:2]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _o_jv[2]
         st.session_state = _o_jv[3]
     ok("janela: vários modelos com quantidade saem num lote só (2+1+1, a vazia fica), a janela fecha, "
@@ -5571,7 +5686,7 @@ if __name__ == "__main__":
     _o_sp = (E.carregar, E.gravar_movimentos, _avisar, st.session_state)
     try:
         E.carregar = lambda: (list(_sq_p), list(_sp_db["m"]), [])
-        E.gravar_movimentos = lambda l: _sp_db["m"].extend(l)
+        E.gravar_movimentos = lambda l: _sp_db["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         globals()["_avisar"] = lambda msg, erro=False: _sp_av.append((msg, erro))
         st.session_state = {"est_dest": "🛒 Venda", "est_quem": "leo"}
         _bipe_na_saida("2000000001456")
@@ -5594,6 +5709,7 @@ if __name__ == "__main__":
         _desfazer(_lt_full["lote"], "leo")
     finally:
         E.carregar, E.gravar_movimentos = _o_sp[:2]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _o_sp[2]
         st.session_state = _o_sp[3]
     _hv, _hv_n = historico_saida(_sp_db["m"], E.VENDA, 5)
@@ -5660,7 +5776,7 @@ if __name__ == "__main__":
         try:
             E.carregar = E.carregar_agora = lambda: (list(_db["p"]), list(_db["m"]), [])
             E.gravar_produtos = lambda l: _db["p"].extend(l)
-            E.gravar_movimentos = lambda l: _db["m"].extend(l)
+            E.gravar_movimentos = lambda l: _db["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
             E.atualizar_produtos = lambda t: None
             globals()["_avisar"] = lambda msg, erro=False: _a.append((msg, erro))
             _pf = _pf_ed(_nv_p, f"_lt{_nv_lote}")
@@ -5674,6 +5790,7 @@ if __name__ == "__main__":
         finally:
             (E.carregar, E.carregar_agora, E.gravar_produtos, E.gravar_movimentos,
              E.atualizar_produtos) = _o[:5]
+            E.enfileirar_movimentos = _ENF_REAL
             globals()["_avisar"] = _o[5]
             st.session_state = _o[6]
         return _db, _a
@@ -5715,7 +5832,7 @@ if __name__ == "__main__":
     try:
         E.trocas = E.trocas_agora = lambda: [dict(x) for x in _db_t["t"]]
         E.carregar = lambda: (list(_tq), list(_db_t["m"]), [])
-        E.gravar_movimentos = lambda l: _db_t["m"].extend(l)
+        E.gravar_movimentos = lambda l: _db_t["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         E.atualizar_trocas = _aplica_t
         globals()["_avisar"] = lambda msg, erro=False: _av_t.append((msg, erro))
         # Como a tela: a rodada (`est_tr_k`) está na sessão desde o início.
@@ -5730,6 +5847,7 @@ if __name__ == "__main__":
         _resolver_parte(_tr_b[0]["id"], "leo")                    # B: nada mais pendente
     finally:
         E.trocas, E.trocas_agora, E.carregar, E.gravar_movimentos, E.atualizar_trocas = _o_t[:5]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _o_t[5]
         st.session_state = _o_t[6]
     _st_t = E.saldos(_db_t["m"])
@@ -5746,7 +5864,7 @@ if __name__ == "__main__":
     _o_tv = (E.carregar, E.gravar_movimentos, E.gravar_trocas, _avisar)
     try:
         E.carregar = lambda: (list(_tq), list(_tv_db["m"]), [])
-        E.gravar_movimentos = lambda l: _tv_db["m"].extend(l)
+        E.gravar_movimentos = lambda l: _tv_db["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         E.gravar_trocas = lambda l: _tv_db["t"].extend(l)
         globals()["_avisar"] = lambda msg, erro=False: _tv_av.append((msg, erro))
         _tv_dig = {_ch_trq(_tq[0]["id"]): 2, _ch_trq(_tq[1]["id"]): 1}
@@ -5754,6 +5872,7 @@ if __name__ == "__main__":
         _tv_nada = _gravar_troca(itens_da_janela(_tq, {_ch_trq(_tq[0]["id"]): None}.get, _ch_trq), "", "leo")
     finally:
         E.carregar, E.gravar_movimentos, E.gravar_trocas = _o_tv[:3]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _o_tv[3]
     _tv_s = E.saldos(_tv_db["m"])
     ok("troca: vários modelos com quantidade vão num envio só (2 Preto + 1 Marrom); nada digitado não grava",
@@ -5860,13 +5979,14 @@ if __name__ == "__main__":
     _orig_x = (E.carregar_agora, E.gravar_movimentos, E.atualizar_produtos, _avisar)
     try:
         E.carregar_agora = lambda: (_db_x["p"], _db_x["m"], _db_x["c"])
-        E.gravar_movimentos = lambda l: _gm.extend(l)
+        E.gravar_movimentos = lambda l: _gm.extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         E.atualizar_produtos = lambda d: _ap.update(d)
         globals()["_avisar"] = lambda msg, erro=False: _av.append((msg, erro))
         _excluir_variacao(_vx[0]["id"], "Preto", "leo")
         _sobra = E.saldos(_db_x["m"] + _gm)
     finally:
         E.carregar_agora, E.gravar_movimentos, E.atualizar_produtos = _orig_x[:3]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _orig_x[3]
     ok("✕ com peça: grava ajuste que ZERA físico e Full, desativa, e diz quantas saíram",
        not any(q for (pid, _l), q in _sobra.items() if pid == _vx[0]["id"])
@@ -5881,7 +6001,7 @@ if __name__ == "__main__":
     _orig_e = (E.carregar_agora, E.gravar_movimentos, E.atualizar_produtos, E.gravar_produtos, _avisar)
     try:
         E.carregar_agora = lambda: (_db_e["p"], _db_e["m"], _db_e["c"])
-        E.gravar_movimentos = lambda l: _gm_e.extend(l)
+        E.gravar_movimentos = lambda l: _gm_e.extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         E.atualizar_produtos = lambda d: _ap_e.update(d)
         E.gravar_produtos = lambda l: _gp_e.extend(l)
         globals()["_avisar"] = lambda msg, erro=False: _av_e.append((msg, erro))
@@ -5905,6 +6025,7 @@ if __name__ == "__main__":
                    and not _av_e[-1][1] and _gp_e[0]["ean"] in _av_e[-1][0])
     finally:
         (E.carregar_agora, E.gravar_movimentos, E.atualizar_produtos, E.gravar_produtos) = _orig_e[:4]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _orig_e[4]
         for _k in ("est_pn_excl_prod", "est_pn_pid", "est_pn_ean", "est_pn_sel", "est_busca"):
             st.session_state.pop(_k, None)
@@ -5930,7 +6051,7 @@ if __name__ == "__main__":
             _gp.extend(l)
             _db_s["p"] += l
         E.gravar_produtos = _grava
-        E.gravar_movimentos = lambda l: _db_s["m"].extend(l)
+        E.gravar_movimentos = lambda l: _db_s["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         globals()["_avisar"] = lambda msg, erro=False: _av2.append((msg, erro))
         for _clique in range(2):
             st.session_state = {"est_nova_var": True, "est_var_n": 2, "est_var_k": 0, "est_origem_entra": "Varejo",
@@ -5942,6 +6063,7 @@ if __name__ == "__main__":
         _salvar_produto(_vxs, "leo", "_pn")
     finally:
         E.carregar_agora, E.gravar_produtos, E.gravar_movimentos, _ = _orig_s[:4]
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _orig_s[3]
         st.session_state = _orig_s[4]
     ok("salvar 2× seguidas: as variações novas entram UMA vez; nome que já existe não grava nada",
@@ -5970,7 +6092,7 @@ if __name__ == "__main__":
         try:
             E.carregar_agora = E.carregar = lambda: (_db_c["p"], _db_c["m"], _db_c["c"])
             E.gravar_produtos = lambda l: _db_c["p"].extend(l)
-            E.gravar_movimentos = lambda l: _db_c["m"].extend(l)
+            E.gravar_movimentos = lambda l: _db_c["m"].extend(l); E.enfileirar_movimentos = E.gravar_movimentos
             globals()["_avisar"] = lambda msg, erro=False: _av_c.append((msg, erro))
             st.session_state = {"est_nova_var": True, "est_var_n": 1, "est_var_k": 0,
                                 _pf_cal + "painel": True, "est_var_origem": _org,
@@ -5978,6 +6100,7 @@ if __name__ == "__main__":
             _salvar_produto(_cal, "leo", "_pn")
         finally:
             (E.carregar_agora, E.carregar, E.gravar_produtos, E.gravar_movimentos) = _orig_c[:4]
+            E.enfileirar_movimentos = _ENF_REAL
             globals()["_avisar"] = _orig_c[4]
             st.session_state = _orig_c[5]
         _res_cal[_org] = (_av_c, [m for m in _db_c["m"] if m not in _mv_cal])
@@ -6366,7 +6489,7 @@ if __name__ == "__main__":
     _orig_inv = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _avisar, st.session_state)
     try:
         E.carregar = E.carregar_agora = lambda: (_pinv + _patac, _minv + _gm, [])
-        E.gravar_movimentos = lambda l: _gm.extend(l)
+        E.gravar_movimentos = lambda l: _gm.extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         E.gravar_contado = lambda c, pid, q, onde, quem, w: _gc.append((c, pid, q, onde, quem))
         globals()["_avisar"] = lambda m, e=False: _avi.append((m, e))
         st.session_state = {"est_quem": "myrella", "est_ct_onde": "Prateleira  B"}
@@ -6377,6 +6500,7 @@ if __name__ == "__main__":
         _iv_at = (st.session_state["est_ct_q"], st.session_state["est_ct_qa"])
     finally:
         (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _, st.session_state) = _orig_inv
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _orig_inv[4]
     _so_iv = E.saldos_por_origem(_minv + _gm)
     ok("inventário: 3 bipes contam 3 no varejo; o atacado nasce com o do sistema (4) e não muda",
@@ -6406,7 +6530,7 @@ if __name__ == "__main__":
     _orig_ng = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _avisar, st.session_state)
     try:
         E.carregar = E.carregar_agora = lambda: (_png, _mng + _gmn, [])
-        E.gravar_movimentos = lambda l: _gmn.extend(l)
+        E.gravar_movimentos = lambda l: _gmn.extend(l); E.enfileirar_movimentos = E.gravar_movimentos
         E.gravar_contado = lambda *a: None
         globals()["_avisar"] = lambda m, e=False: _avn.append((m, e))
         st.session_state = {"est_quem": "myrella", "est_ct_onde": "Prateleira B"}
@@ -6422,6 +6546,7 @@ if __name__ == "__main__":
         _ng_barrou = len(_gmn) == _n_antes and _avn[-1][1] and "não pode ser negativo" in _avn[-1][0]
     finally:
         (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _, st.session_state) = _orig_ng
+        E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _orig_ng[4]
     _src_ng = _insp.getsource(_tela_contar)
     ok("inventário com físico NEGATIVO: o lado não contado nasce -2, os campos aceitam, e ele fica -2",
@@ -6435,5 +6560,105 @@ if __name__ == "__main__":
        "xlsx_do_estoque" not in _insp.getsource(_painel) + _insp.getsource(_baixar_estoque)
        and "on_click=_gerar_excel" in _insp.getsource(_baixar_estoque)
        and "_baixar_estoque()" in _insp.getsource(_painel))
+    # O BIPE NÃO ESPERA A PLANILHA (Triagem, 25/12), PELA CADEIA: a barra
+    # (`_ao_bipar`) → `_bipe_na_saida` → `_baixar` → a fila de verdade → o
+    # gravador → `_cabecalho_gravavel`/append. Só a ABA é um duplo, que
+    # conta as idas à rede e cai no meio, DEPOIS de o Google gravar.
+    import tempfile as _tf_b, time as _tm_b, os as _os_b
+
+    class _AbaRede:
+        def __init__(self, cab):
+            self.vals, self.col_count, self.idas, self.falhar = [list(cab)], len(cab), 0, []
+
+        def row_values(self, i):
+            self.idas += 1
+            return list(self.vals[i - 1])
+
+        def col_values(self, i):
+            self.idas += 1
+            return [r[i - 1] if len(r) >= i else "" for r in self.vals]
+
+        def get_all_values(self):
+            return [list(v) for v in self.vals]
+
+        def append_rows(self, linhas, value_input_option="RAW"):
+            self.idas += 1
+            self.vals += [list(l) for l in linhas]
+            if self.falhar and self.falhar.pop(0):
+                raise TimeoutError("o Google gravou e a resposta não voltou")
+    _pb = E.linhas_de_produto("2000000001456", "P07P1", "Carimbeiras (P) + Tinta?", 3.9, [("", "")], "l", "x",
+                              sku="MS-390")
+    _rm = _AbaRede(E.COL_MOV)
+    _rm.vals += [[str(m.get(c, "")) for c in E.COL_MOV] for m in E.linhas_de_entrada([(_pb[0], 120)], "l", "x")]
+    _rp = _AbaRede(E.COL_PRODUTOS)
+    _rp.vals += [[str(p.get(c, "")) for c in E.COL_PRODUTOS] for p in _pb]
+    _rede_b = {E.ABA_MOV: _rm, E.ABA_PRODUTOS: _rp, E.ABA_CODIGOS: _AbaRede(E.COL_CODIGOS)}
+    _o_b = (E._aba, E.carregar, E.ARQUIVO_FILA, E.ESPERA_FILA_S, E.ESPERAS_REENVIO_FILA, _avisar, st.session_state)
+    _av_b = []
+    try:
+        E._aba = lambda nome, colunas: _rede_b[nome]
+        E.carregar = lambda: E._carregar_somado(E._carregar_lido())
+        E.ARQUIVO_FILA = _os_b.path.join(_tf_b.mkdtemp(), "fila.json")
+        E.ESPERA_FILA_S, E.ESPERAS_REENVIO_FILA = 0.5, (0.2,)
+        E._FILA.clear()
+        E._FILA_ESTADO.update(erro="", carregada=True)
+        globals()["_avisar"] = lambda msg, erro=False: _av_b.append((msg, erro))
+        st.session_state = {"est_dest": "🛒 Venda", "est_quem": "leo", "est_modo": "⬆ Saída"}
+        _rm.falhar = [False, True]          # o 1º envio passa; o 2º cai depois de gravar
+        _idas_bipe = 0                       # idas à rede DENTRO dos bipes
+        for _i in range(10):
+            st.session_state["est_bipe"] = "2000000001456"
+            _idas0 = sum(a.idas for a in _rede_b.values())
+            _ao_bipar()
+            _idas_bipe += sum(a.idas for a in _rede_b.values()) - _idas0
+            if _i == 4:
+                _tm_b.sleep(1.0)            # o gravador manda os 5 primeiros no meio dos bipes
+        _t0 = _tm_b.time()
+        while (E.fila_situacao()["bipes"] or E._FILA_ESTADO["erro"]) and _tm_b.time() - _t0 < 8:
+            _tm_b.sleep(0.02)
+        _ids_b = [r[0] for r in _rm.vals[1:] if r[E.COL_MOV.index("tipo")] == E.VENDA]
+        _saldo_b = E.saldos(E.carregar()[1]).get((_pb[0]["id"], E.FISICO))
+    finally:
+        (E._aba, E.carregar, E.ARQUIVO_FILA, E.ESPERA_FILA_S, E.ESPERAS_REENVIO_FILA) = _o_b[:5]
+        globals()["_avisar"], st.session_state = _o_b[5], _o_b[6]
+        E._FILA.clear()
+        E._ANEXADAS.clear()
+    ok("bipe na Saída pela cadeia: a barra volta SEM ida à rede (o próximo bipe não espera a planilha)",
+       _idas_bipe == 0 and all(not e for _m, e in _av_b) and len(_av_b) == 10
+       and all("Carimbeiras" in m for m, _e in _av_b))
+    ok("10 bipes rápidos, rede caindo DEPOIS de gravar no meio: EXATAMENTE 10 saídas na planilha",
+       len(_ids_b) == 10 and len(set(_ids_b)) == 10 and _saldo_b == 110)
+    ok("aviso da fila: VERMELHO com erro (e diz quantos), «esperando» só depois de 5 s, nada no normal",
+       aviso_da_fila({"bipes": 2, "erro": "", "espera_s": 6}) == ("⏳ 2 bipe(s) esperando a planilha responder…", False)
+       and aviso_da_fila({"bipes": 2, "erro": "", "espera_s": 1}) is None
+       and "run_every" not in _insp.getsource(_situacao_da_fila).split('"""')[-1]
+       and aviso_da_fila({"bipes": 3, "erro": "HTTP 503"})[1]
+       and "3 bipe(s) AINDA NÃO GRAVARAM" in aviso_da_fila({"bipes": 3, "erro": "HTTP 503"})[0]
+       and aviso_da_fila({"bipes": 0, "erro": ""}) is None)
+    # O bipe de cada vez, no navegador (25/12): o efeito se mede no
+    # checar_navegador; aqui, que as três peças estão onde precisam.
+    _src_pg = _insp.getsource(pagina)
+    ok("um bipe de cada vez: a escuta enfileira e espera a marca do FIM da passada, que `pagina` põe por último",
+       "fila.push(buf)" in _ESCUTA and "ms-fim-passada" in _ESCUTA
+       and _src_pg.index("_pagina_do_modo(") < _src_pg.index("ms-fim-passada")
+       and 'key="est_sai_avisos"' in _insp.getsource(_saida))
+    # CAMPO DE CÓDIGO FICA COM O BIPE (25/12): todo campo de texto do Estoque
+    # cujo rótulo fala de código casa com a regra da escuta, e os de
+    # quantidade e nome não — pelo AST, lendo os rótulos que a tela desenha.
+    import ast as _ast_c, re as _re_c
+    _rot_c = []
+    for _n in _ast_c.walk(_ast_c.parse(open(__file__, encoding="utf-8").read())):
+        if (isinstance(_n, _ast_c.Call) and getattr(_n.func, "attr", "") == "text_input" and _n.args
+                and isinstance(_n.args[0], _ast_c.Constant) and isinstance(_n.args[0].value, str)):
+            _rot_c.append(_n.args[0].value)
+    _cod_c = lambda t: bool(_re_c.search(ROTULO_DE_CODIGO, t, _re_c.I))
+    ok("campo de código fica com o bipe: os campos de código do Estoque casam com a regra da escuta",
+       all(r in _rot_c and _cod_c(r) for r in (
+           "Código do fornecedor", "Trocar o código de barras principal por", "Incluir outro código de barras",
+           "Código do fornecedor desse código", "Plataforma / pedido (opcional)", "Buscar SKU"))
+       and all(_cod_c(r) for r in ("SKU (varejo)", "SKU atacado"))
+       and not any(_cod_c(r) for r in ("Nome da variação", "Produto", "Fornecedor", "Observação",
+                                        "Custo da unidade", "Nome do kit", "Onde você vai contar"))
+       and "eCodigo(document.activeElement)" in _ESCUTA and "ROTULO_JS" not in _ESCUTA)
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

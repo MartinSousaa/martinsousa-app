@@ -114,6 +114,8 @@ if aba == "Estoque":
     _E.carregar = lambda: (list(_db["p"]), list(_db["m"]), list(_db["c"]))
     _E.gravar_produtos = lambda l: _db["p"].extend(l) or len(l)
     _E.gravar_movimentos = lambda l: _db["m"].extend(l) or len(l)
+    # A Saída grava pela fila (25/12); aqui a fila é o mesmo duplo, síncrono.
+    _E.enfileirar_movimentos = _E.gravar_movimentos
     _E.gravar_codigo = lambda l: _db["c"].append(l) or 1
     _E.atualizar_produtos = lambda m: [p.update(m.get(p["id"], {{}})) for p in _db["p"]] and 1
     _E.salvar_foto = lambda d, n: ("", None)
@@ -825,6 +827,110 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"estoque: troca com vários modelos e quantidades num envio só "
                   f"({_tdif}, lista={_tlista}, recargas={len(navegou) - 1})")
+            # BIPES RÁPIDOS NÃO SE PERDEM (Triagem, 25/12). Medido no Chromium
+            # com o código de antes: bipe que chegava com a passada do
+            # anterior rodando, ou com a barra mudando de lugar (o aviso
+            # aparecendo em cima), sumia — 6 de 10 gravados. 20 bipes a 4 por
+            # segundo têm de dar 20 saídas, nem 19 nem 21 (12 passavam por sorte
+            # com o defeito de volta, na máquina carregada da mutação). E o tempo do Enter
+            # até a tela pronta para o próximo, medido.
+            # Por ÚLTIMO no Estoque: 13 saídas mudam o saldo que os de cima conferem.
+            pg.get_by_text("Saída", exact=True).click()
+            pg.wait_for_timeout(2500)
+            pg.get_by_role("button", name=_re.compile(r"Venda$")).first.click()
+            pg.wait_for_timeout(2000)
+            _emb = lambda: int(_re.search(r"Embaralhador automático:(-?\d+)", _sal()).group(1))
+            _e0 = _emb()
+            # SEM AVISO NA TELA ao começar (a troca de destino o apagou): o
+            # 1º bipe faz o aviso aparecer em cima da barra — é nessa troca
+            # de lugar que o 2º se perdia.
+            pg.locator(".st-key-est_bipe input").click()
+            for _k in range(20):
+                pg.keyboard.type("5901234123457", delay=4)
+                pg.keyboard.press("Enter")
+                pg.wait_for_timeout(250)
+            pg.wait_for_timeout(6000)
+            _e12 = _emb()
+            _t_b = time.time()
+            pg.keyboard.type("5901234123457", delay=4)
+            pg.keyboard.press("Enter")
+            _ate(pg, f"/Embaralhador automático:{_e12 - 1}[^0-9]/.test(document.body.innerText)", 15000)
+            _ms_b = round((time.time() - _t_b) * 1000)
+            pg.wait_for_timeout(1500)
+            _e1 = _emb()
+            ok = _e0 - _e12 == 20 and _e12 - _e1 == 1 and _ms_b < 1500 and len(navegou) == 1
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"estoque: 20 bipes a 4/s viram 20 saídas, nenhum perdido "
+                  f"({_e0 - _e12} de 20; Enter→saldo novo na tela {_ms_b} ms; recargas={len(navegou) - 1})")
+            # O CURSOR VOLTA SOZINHO (dono, 25/12: «não tá ficando pronto para
+            # bipar o próximo, tenho que clicar na linha de novo»): 10 bipes
+            # sem clique nenhum, com o cartão do bipe aberto e a pergunta do
+            # kit na tela, e depois de cada um o cursor está na barra.
+            _foco_ok, _e_f0 = [], _emb()
+            for _k in range(10):
+                _antes_f = _emb()
+                pg.keyboard.type("5901234123457", delay=4)
+                pg.keyboard.press("Enter")
+                _ate(pg, f"/Embaralhador automático:{_antes_f - 1}[^0-9]/.test(document.body.innerText)", 15000)
+                pg.wait_for_timeout(900)
+                _foco_ok.append(pg.evaluate(
+                    "document.activeElement === document.querySelector('.st-key-est_bipe input')"))
+            _e_f1 = _emb()
+            ok = all(_foco_ok) and _e_f0 - _e_f1 == 10 and len(navegou) == 1
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"estoque: 10 bipes sem clique = 10 saídas, e o cursor na barra "
+                  f"depois de cada um ({_e_f0 - _e_f1} saídas, foco={sum(_foco_ok)}/10, recargas={len(navegou) - 1})")
+            # BIPE E LOGO UM CLIQUE EM OUTRO MODO (Testador, 25/12: em menos de
+            # 0,8 s o bipe se perdia; dono: «clico em Estoque cadastrado, vai,
+            # pensa, volta para a tela de antes»). O bipe grava, e o modo
+            # novo fica — conferido 3 s depois.
+            _e_m0 = _emb()
+            pg.keyboard.type("5901234123457", delay=4)
+            pg.keyboard.press("Enter")
+            pg.wait_for_timeout(100)
+            pg.get_by_text("Estoque cadastrado", exact=True).click()
+            pg.wait_for_timeout(3000)
+            _modo_m = pg.evaluate("""() => { const b = [...document.querySelectorAll('button[kind*="segmented_controlActive"], button[aria-checked="true"], [data-testid*="stBaseButton-segmented_controlActive"]')];
+                                             return b.map(x => x.innerText).join('|'); }""")
+            pg.wait_for_timeout(3000)
+            _modo_m2 = pg.evaluate("""() => { const b = [...document.querySelectorAll('button[kind*="segmented_controlActive"], button[aria-checked="true"], [data-testid*="stBaseButton-segmented_controlActive"]')];
+                                              return b.map(x => x.innerText).join('|'); }""")
+            _e_m1 = _emb()
+            ok = (_e_m0 - _e_m1 == 1 and "Estoque cadastrado" in _modo_m and "Estoque cadastrado" in _modo_m2
+                  and len(navegou) == 1)
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"estoque: bipe e clique em outro modo 0,1 s depois — o bipe grava "
+                  f"e o modo fica ({_e_m0 - _e_m1} saída, modo={_modo_m!r}→{_modo_m2!r}, recargas={len(navegou) - 1})")
+            # CAMPO DE CÓDIGO FICA COM O BIPE (Testador, 25/12): no Inventário,
+            # bipar em «Incluir outro código de barras» mandava o código à
+            # barra, fechava o quadro e CONFIRMAVA a contagem do anterior.
+            pg.get_by_text("Inventário", exact=True).click()
+            pg.wait_for_timeout(2500)
+            for _ in range(2):
+                pg.locator(".st-key-est_bipe input").click()
+                pg.keyboard.type("5901234123457", delay=4)
+                pg.keyboard.press("Enter")
+                pg.wait_for_timeout(2500)
+            _s_ce = _sal()
+            pg.get_by_text("✎ Editar este produto").click()
+            pg.wait_for_timeout(2500)
+            pg.get_by_text("🔢 Códigos de barras", exact=False).first.click()
+            pg.wait_for_timeout(1500)
+            _campo_ce = pg.get_by_label("Incluir outro código de barras").first
+            _campo_ce.click()
+            pg.keyboard.type("7891234567895", delay=4)
+            pg.keyboard.press("Enter")
+            pg.wait_for_timeout(3000)
+            _v_ce = _campo_ce.input_value() if _campo_ce.count() else None
+            _q_ce = pg.locator(".st-key-est_ct_q input").input_value()
+            ok = (_v_ce == "7891234567895" and _campo_ce.is_visible() and _sal() == _s_ce
+                  and _q_ce == "2" and len(navegou) == 1)
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"estoque: bipe no campo «Incluir outro código» fica no campo, o "
+                  f"quadro não fecha e nada é contado (campo={_v_ce}, contando={_q_ce}, "
+                  f"saldo igual={_sal() == _s_ce}, recargas={len(navegou) - 1})")
+            pg.get_by_text("✎ Editar este produto").click()
+            pg.wait_for_timeout(2000)
             # ── ENVIOS DO DIA (dono, 25/12): a sub-aba e o botão de imprimir ─
             # A ordem de separação se imprime DENTRO da folha (window.print):
             # mede-se que o clique imprime e que nada recarrega o Studio.

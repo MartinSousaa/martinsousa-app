@@ -801,6 +801,8 @@ def main():
         # leitura do estoque. Sao de todos, como o cache de `carregar` que
         # elas completam; `_limpar_cache` as esquece.
         "estoque.py:_ANEXADAS": "linhas gravadas desde a leitura em cache do estoque, que e de todos",
+        "estoque.py:_FILA": "a fila da Saida: os bipes de TODA a equipe esperando a planilha; um gravador so, e em ordem",
+        "estoque.py:_FILA_ESTADO": "o erro e o gravador dessa fila, que e uma por processo",
         # A conferencia (15/12) roda em Thread e e UMA por processo: a `vez`
         # diz de que sessao e o resultado (`adotar_conferencia`), e a segunda
         # conferencia e recusada enquanto a primeira roda.
