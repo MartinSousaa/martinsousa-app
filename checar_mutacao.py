@@ -7141,6 +7141,14 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    (
+        'o próximo bipe deixa de esperar a passada do anterior acabar: com a gravação lenta, 15 de 20 somem',
+        "estoque_tela.py",
+        [("      if (marca() === esperando.n && performance.now() - esperando.t < 20000) return;",
+          "      if (false) return;")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
 ]
 
 

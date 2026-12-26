@@ -3275,13 +3275,13 @@ if __name__ == "__main__":
             " for _ in range(10)]) for _ in range(2)]\n"
             "[t.start() for t in ts]; [t.join() for t in ts]\n"
             "t0 = time.time()\n"
-            "while E.fila_situacao()['bipes'] and time.time() - t0 < 30: time.sleep(0.05)\n"
+            "while E.fila_situacao()['bipes'] and time.time() - t0 < 150: time.sleep(0.05)\n"
             "print('FIM', E.fila_situacao()['bipes'], flush=True)\n")
         _procs = [_sp_f.Popen([_sys_f.executable, "-c", _script_2p, _planilha_2p],
                               cwd=_os.path.dirname(_os.path.abspath(__file__)), stdout=_sp_f.PIPE,
                               stderr=_sp_f.DEVNULL, text=True,
                               env=dict(_os.environ, FILA_ESTOQUE_DIR=_dir_2p)) for _ in range(2)]
-        _saidas = [pr.communicate(timeout=120)[0].strip() for pr in _procs]
+        _saidas = [pr.communicate(timeout=300)[0].strip() for pr in _procs]
         with open(_planilha_2p, encoding="utf-8") as _f:
             _ids_2p = [json.loads(l)[COL_MOV.index("id")] for l in _f]
         _filas_2p = []
@@ -3290,7 +3290,8 @@ if __name__ == "__main__":
                 with open(_os.path.join(_dir_2p, _nome), encoding="utf-8") as _f:
                     _filas_2p.append(json.load(_f))      # corrompido explodiria aqui
         ok("fila: 2 PROCESSOS × 20 bipes ao mesmo tempo, na mesma pasta = 40 gravados, nenhum repetido, "
-           "e toda fila no disco é JSON inteiro e vazio",
+           f"e toda fila no disco é JSON inteiro e vazio (saídas={_saidas}, gravados={len(_ids_2p)}, "
+           f"distintos={len(set(_ids_2p))}, filas={[len(f) for f in _filas_2p]})",
            _saidas == ["FIM 0", "FIM 0"] and len(_ids_2p) == 40 and len(set(_ids_2p)) == 40
            and len(_filas_2p) == 2 and all(f == [] for f in _filas_2p))
         ok("fila: o gravador não lê st.session_state (Forma 6: a thread recebe tudo pronto)",

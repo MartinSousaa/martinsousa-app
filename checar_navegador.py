@@ -856,9 +856,16 @@ def main():
             _lento = os.path.join(pasta, "lento")
             open(_lento, "w").close()
             try:
+                # A RAJADA NUMA TAREFA SÓ DA PÁGINA (26/12): o leitor USB entrega
+                # as 13 teclas juntas. O `keyboard.type` espera cada tecla ser
+                # processada e, com a máquina carregada (a mutação), espaçava
+                # as teclas além de 60 ms — a escuta cortava o código, e o
+                # código BOM perdia 2 de 20. Aqui, ninguém espaça nada.
                 for _k in range(20):
-                    pg.keyboard.type("5901234123457", delay=4)
-                    pg.keyboard.press("Enter")
+                    pg.evaluate("""(cod) => { const a = document.activeElement || document.body;
+                        for (const ch of cod) a.dispatchEvent(new KeyboardEvent('keydown', {key: ch, bubbles: true}));
+                        a.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); }""",
+                                "5901234123457")
                     pg.wait_for_timeout(250)
                 _ate(pg, f"/Embaralhador automático:{_e0 - 20}[^0-9]/.test(document.body.innerText)", 45000)
                 pg.wait_for_timeout(3000)
