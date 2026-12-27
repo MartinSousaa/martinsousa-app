@@ -114,9 +114,23 @@ TRABALHOS_EM_PARALELO = max(1, min(4, os.cpu_count() or 1))
 SOZINHOS = ("checar_jornadas.py",)
 
 
-def separar_sozinhos(vs):
-    """(os que rodam em paralelo, os que rodam sozinhos depois). Pura."""
+def separar_sozinhos(vs, mutando=False):
+    """(os que rodam em paralelo, os que rodam sozinhos depois). Pura.
+
+    DENTRO DA MUTAÇÃO NINGUÉM RODA SOZINHO (27/12). Ali o `checar_jornadas`
+    não cobra tempo (`checar_jornadas.sob_mutacao`), então rodar à parte só
+    somava o tempo dele ao do `conferir --rapido` — e a pré-checagem das
+    fatias passou dos 600 s do `_roda` e morreu sem dizer quantas falhas."""
+    if mutando:
+        return list(vs), []
     return [v for v in vs if v not in SOZINHOS], [v for v in vs if v in SOZINHOS]
+
+
+def mutando_agora():
+    """Rodando dentro do `checar_mutacao`? Os mesmos sinais que o
+    `checar_jornadas.sob_mutacao` lê."""
+    return bool(os.environ.get("CHECAR_MUTACAO_EM_CURSO")
+                or os.environ.get("CHECAR_MUTACAO_NIVEL"))
 
 
 def rodar_todos(trabalhos, n=None):
@@ -353,7 +367,8 @@ def main():
         _t_mut.start()
         _t_mut.join()
 
-    _outros, _sozinhos = separar_sozinhos([v for v in _vs if v != "checar_mutacao.py"])
+    _outros, _sozinhos = separar_sozinhos([v for v in _vs if v != "checar_mutacao.py"],
+                                          mutando=mutando_agora())
     mods = modulos_com_autoteste()
     trabalhos = []
     for v in _outros:
@@ -564,6 +579,9 @@ if __name__ == "__main__":
         _par, _soz = separar_sozinhos(["checar_tela.py", "checar_jornadas.py", "checar_ordem.py"])
         ok("quem mede tempo de tela (checar_jornadas) sai da fase paralela e roda sozinho",
            _soz == ["checar_jornadas.py"] and _par == ["checar_tela.py", "checar_ordem.py"])
+        _par, _soz = separar_sozinhos(["checar_tela.py", "checar_jornadas.py"], mutando=True)
+        ok("dentro da mutação ninguém roda sozinho (lá a jornada não cobra tempo)",
+           _soz == [] and _par == ["checar_tela.py", "checar_jornadas.py"])
         ok("reprova quem sai com código != 0", _reprovou(1, ""))
         ok("e quem imprime a palavra de falha saindo com zero", _reprovou(0, "FALHA x"))
         ok("e não reprova o verde", not _reprovou(0, "ok tudo certo"))
