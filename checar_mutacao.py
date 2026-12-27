@@ -7183,6 +7183,13 @@ MUTACOES = [
         '                                args=("est_modo",',
         ["python3", "checar_jornadas.py", "modo_ativo"],
     ),
+    (
+        "Estoque: o bipe no «Incluir outro código de barras» volta a ir para a barra (jornada ean, 26/12)",
+        "estoque_tela.py",
+        "    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }\n",
+        "",
+        ["python3", "checar_jornadas.py", "ean"],
+    ),
 ]
 
 
