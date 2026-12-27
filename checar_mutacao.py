@@ -6053,6 +6053,16 @@ MUTACOES = [
         ["python3", "meu_desempenho.py"],
     ),
     (
+        # 27/12: o teste da tela passou a fixar o instante (meio-dia), em vez
+        # do relogio de verdade que reprovava a meia-noite. O instante fixo
+        # nao pode cegar a guarda: o estouro tem de continuar saindo vermelho.
+        "a tela volta a desenhar o estouro da folga em azul (27/12)",
+        "meu_desempenho.py",
+        '    if _nivel == "error":\n        st.error(_txt)\n',
+        '    if False:\n        st.error(_txt)\n',
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
         "o aviso do Trello volta a tocar sem olhar a folga do dia (17/12)",
         "alertas_trello.py",
         "                  and u in ocio_hoje\n"
