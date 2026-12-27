@@ -7190,6 +7190,13 @@ MUTACOES = [
         "",
         ["python3", "checar_jornadas.py", "ean"],
     ),
+    (
+        "conferir: o checar_jornadas volta a medir tempo na fase paralela (27/12)",
+        "conferir.py",
+        'SOZINHOS = ("checar_jornadas.py",)\n',
+        'SOZINHOS = ()\n',
+        ["python3", "conferir.py", "--autoteste"],
+    ),
 ]
 
 
