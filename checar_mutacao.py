@@ -7197,6 +7197,13 @@ MUTACOES = [
         "    if False:\n        a.append_rows(valores, value_input_option=\"RAW\")\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)\n    with _TRAVA_FILA:",
         ["python3", "checar_jornadas.py", "rajada"],
     ),
+    (
+        "conferir: o checar_jornadas volta a medir tempo na fase paralela (27/12)",
+        "conferir.py",
+        'SOZINHOS = ("checar_jornadas.py",)\n',
+        'SOZINHOS = ()\n',
+        ["python3", "conferir.py", "--autoteste"],
+    ),
 ]
 
 
