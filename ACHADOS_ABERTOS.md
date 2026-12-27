@@ -33,6 +33,10 @@ motivo — mas é uma resposta honesta, e escrita ela para de ser esquecimento.
 
 ## ABERTOS
 
+### Estoque: timeout depois de gravar — o bipe some da tela depois do reenvio (Testador, 26/12)
+ONDE: estoque.py `_enviar_da_fila` (o ramo `conferir`: a linha que já está na planilha sai da fila sem `_registrar_anexadas`) · `checar_jornadas.py fila_timeout`
+POR QUE AINDA NÃO: a correção é do Operacional (fila-timeout), ainda fora. Reproduzido com a fila de verdade: 1 linha só na planilha (não dobra), mas o saldo da tela volta de 23 para 24 até o cache de 2 min vencer. A jornada está em `VERMELHAS_CONHECIDAS`; com uma correção mínima de teste (registrar as já gravadas) ela fica verde.
+
 ### [STAND-BY] Custo da API do Gemini no cartão pessoal do dono (25/10)
 ONDE: Google Cloud › conta de faturamento "My Billing Account" (projetos Default Gemini Project, martinsousa-app, ms-studio-504813) · no código, todo leitor de `GEMINI_API_KEY`
 POR QUE AINDA NÃO: o dono pediu só o registro. Cerca de R$ 980 em setembro e R$ 511 em outubro até agora, em lotes de R$ 120, 100% "Gemini API". Quando for tratar: (1) localizar onde o Gemini é chamado — qual app, qual chave, qual modelo; (2) estimar o custo por operação e apontar desperdício; (3) avaliar migrar para a API do Claude com os US$ 100/mês de créditos do plano Max. Sai daqui quando os três tiverem resposta.

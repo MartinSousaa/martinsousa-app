@@ -7183,6 +7183,13 @@ MUTACOES = [
         '                                args=("est_modo",',
         ["python3", "checar_jornadas.py", "modo_ativo"],
     ),
+    (
+        "Estoque: a fila da Saída deixa de mandar à planilha — a jornada usa a fila de verdade (26/12)",
+        "estoque.py",
+        "    if valores:\n        a.append_rows(valores, value_input_option=\"RAW\")\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)\n    with _TRAVA_FILA:",
+        "    if False:\n        a.append_rows(valores, value_input_option=\"RAW\")\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)\n    with _TRAVA_FILA:",
+        ["python3", "checar_jornadas.py", "rajada"],
+    ),
 ]
 
 
