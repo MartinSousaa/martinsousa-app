@@ -1131,13 +1131,9 @@ TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "en
 # branch que ainda não subiu. Ela aparece, com o motivo, e NÃO reprova — senão
 # o @ de toda conversa ficaria vermelho pelo defeito de outra. Ficou verde:
 # o verificador avisa para sair daqui (a lista só desce).
-VERMELHAS_CONHECIDAS = {
-    "fila_timeout": "achado do Testador, 26/12: a planilha grava e o timeout volta; o reenvio confere "
-                    "pelo id e não manda de novo, mas também não registra a linha — ela sai da fila e "
-                    "some da tela até o cache vencer (o saldo volta de 23 para 24). Correção na "
-                    "fila-timeout do Operacional",
-}   # 26/12: as quatro (ean, rajada, clique_no_meio, modo_ativo) ficaram
-                            # verdes com o lote do bipe do Operacional; agora reprovam de verdade
+VERMELHAS_CONHECIDAS = {}   # 27/12: fila_timeout ficou verde com a fila-timeout do Operacional (PR #385);
+# 26/12: as quatro (ean, rajada, clique_no_meio, modo_ativo) ficaram
+# verdes com o lote do bipe do Operacional; agora reprovam de verdade
 
 
 # (d) do Testador, 25/12: «todo segmented_control de navegação: clicar no modo
