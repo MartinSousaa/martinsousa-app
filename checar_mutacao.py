@@ -7236,6 +7236,13 @@ MUTACOES = [
         'SOZINHOS = ()\n',
         ["python3", "conferir.py", "--autoteste"],
     ),
+    (
+        "conferir: dentro da mutação o checar_jornadas volta a rodar à parte e a pré-checagem estoura 600 s (27/12)",
+        "conferir.py",
+        "    if mutando:\n        return list(vs), []\n",
+        "",
+        ["python3", "conferir.py", "--autoteste"],
+    ),
 ]
 
 
