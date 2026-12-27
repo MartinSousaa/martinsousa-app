@@ -415,7 +415,7 @@ def aviso_de_ociosidade(folga):
         "dentro da folga isso não derruba a sua meta.")
 
 
-def _alertas_do_instante(u, folga=None):
+def _alertas_do_instante(u, folga=None, agora=None):
     """Os dois avisos do agora: ociosidade correndo e duas demandas.
 
     `folga` e o `(usados, restam, estourou)` de `placar_core.situacao_da_folga`
@@ -423,6 +423,10 @@ def _alertas_do_instante(u, folga=None):
     (apuracao que nao respondeu) o aviso sai sem numero, e nunca em vermelho:
     dizer "esta sendo contabilizada" sem saber se a folga acabou e exatamente
     o alarme falso que esta folga existe para calar.
+
+    `agora` so existe para o auto-teste fixar o instante (27/12): com o
+    relogio de verdade, o teste da janela 00:01-23:59 reprovava rodando
+    entre 23:59 e 00:01. A tela nao passa nada e le o relogio, como sempre.
     """
     try:
         listas, cards, membros_map, *_ = _pc._buscar_board()
@@ -443,7 +447,8 @@ def _alertas_do_instante(u, folga=None):
         from datetime import datetime as _dt
         # COM fuso: as janelas de `batidas` vêm com fuso, e `agora_br()` é
         # ingênua — compará-las estoura (e o aviso sumia em silêncio).
-        agora = _dt.now(_pc.FUSO)
+        if agora is None:
+            agora = _dt.now(_pc.FUSO)
         reg = (_bat.mapa() or {}).get(u, {}).get(agora.date())
         jan = _bat.janelas_do_dia(reg, agora.date(), _pc.FUSO, agora=agora,
                                   fim_contrato=_pc.horario_de(u)["fim"])
@@ -1902,7 +1907,12 @@ if __name__ == "__main__":
     from datetime import time as _time_al
     _g_al = (globals()["st"], _pc._buscar_board, _bat_t.mapa,
              _bat_t.janelas_do_dia, _pc.horario_de)
-    _hoje_al = _pc.agora_br().date()
+    # O INSTANTE DO TESTE E FIXO (27/12): meio-dia de um dia util. Com o
+    # relogio de verdade a janela 00:01-23:59 deixava de conter o "agora"
+    # entre 23:59 e 00:01, e as tres assercoes reprovavam sem defeito (@ da
+    # Subida as 00:00:05).
+    _agora_al = datetime(2026, 10, 14, 12, 0, tzinfo=_pc.FUSO)
+    _hoje_al = _agora_al.date()
     try:
         _pc._buscar_board = lambda: ({}, [], {}, None, None, None)
         _bat_t.mapa = lambda *a, **k: {"beatriz51": {_hoje_al: {}}}
@@ -1915,7 +1925,7 @@ if __name__ == "__main__":
                                 (None, "info")):
             _d_al = _StAl()
             globals()["st"] = _d_al
-            _alertas_do_instante("beatriz51", _fg_al)
+            _alertas_do_instante("beatriz51", _fg_al, agora=_agora_al)
             ok(f"a tela desenha o aviso da folga como {_esp_al} (sem cartão rodando)",
                [n for n, _t in _d_al.saiu] == [_esp_al])
     finally:
