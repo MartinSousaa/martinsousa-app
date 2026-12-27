@@ -331,11 +331,17 @@ st.markdown(f"JN_REDE={{_dbm.get('rede', 0.0):.2f}};")
 if _TELA == "estoque":
     _ix_s = int(st.query_params.get("saldo", "100") or 100)
     _pid_s = str(_p0[_ix_s]["id"])
+    # O MARCADOR NÃO PODE PESAR NA PASSADA (27/12: a soma de 5 mil movimentos
+    # duas vezes por passada pôs 0,04 s no tempo da Saída): só as linhas do
+    # produto vão ao `saldos`, e a visão da tela é a mesma soma do
+    # `_carregar_somado`, sem a releitura.
     def _saldo_de(movs):
-        return sum(v for k, v in _E.saldos(movs).items() if k[0] == _pid_s and k[1] == _E.FISICO)
-    _l0 = _db.get("leit", 0)
-    _sal = _saldo_de(_E.carregar()[1])                    # o que a TELA vê
-    _db["leit"] = _l0                                     # o marcador não é leitura da tela
+        so = [x for x in movs if str(x.get("produto_id")) == _pid_s]
+        return sum(v for k, v in _E.saldos(so).items() if k[1] == _E.FISICO)
+    _foto = _db.get("foto")
+    _vista = (_E.com_pendentes(_E.com_anexadas(_E.ABA_MOV, _E.COL_MOV, _foto[1][1], _foto[0]))
+              if _foto else _na_planilha())
+    _sal = _saldo_de(_vista)                              # o que a TELA vê
     _plan_sal = _saldo_de(list(_db["m"]) + list(_db.get("plan") or []))   # o que a PLANILHA tem
     _db.setdefault("saldos_vistos", []).append(_sal)
     _lin = sum(1 for x in (_db.get("plan") or []) if str(x.get("produto_id")) == _pid_s)
