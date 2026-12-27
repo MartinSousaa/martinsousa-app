@@ -1530,6 +1530,16 @@ def _mostrar_resultado(resultado, nome_produto):
 import planilha as _plan
 _plan.aviso_ambiente()
 
+# A VIGIA DA FILA DO ESTOQUE (27/12): adota a fila do bipe de um processo que
+# morreu, sem esperar alguém abrir o Estoque. Uma thread por processo; nas
+# passadas seguintes isto só confere que ela está viva. Aqui, e não no
+# `import estoque`: os testes importam o estoque e não podem adotar fila alheia.
+try:
+    import estoque as _est_vigia
+    _est_vigia.vigiar_fila()
+except Exception:
+    pass   # a vigia é apoio: falhar aqui não pode impedir o Studio de abrir
+
 with st.sidebar:
     _lp = _logo_b64("logo_preto.png")
     _lb = _logo_b64("logo_branco.png")

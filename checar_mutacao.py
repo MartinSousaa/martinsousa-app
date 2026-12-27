@@ -7190,6 +7190,35 @@ MUTACOES = [
         "",
         ["python3", "checar_jornadas.py", "ean"],
     ),
+    (
+        'o reenvio volta a NÃO registrar a linha que a planilha já tinha: depois de um timeout, o bipe some do saldo por 2 min e a pessoa bipa de novo',
+        "estoque.py",
+        [("    if todas:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV,\n                            [[str(l.get(c, \"\")) for c in cab] for l in todas], instante)",
+          "    if valores:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a vigia deixa de adotar: a fila de um Studio que caiu espera alguém abrir o Estoque',
+        "estoque.py",
+        [("                    _FILA_ESTADO[\"adotou_em\"] = 0.0\n                    retomar_fila()\n", "                    pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o servidor do Studio deixa de ligar a vigia da fila do estoque',
+        "app.py",
+        [("    _est_vigia.vigiar_fila()\n", "    pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'procurar fila órfã volta a CRIAR a fila de quem só lê: um trinco por processo de teste, 573 no /dados num dia',
+        "estoque.py",
+        [('                meu = _FILA_ESTADO.get("arquivo") or ""', '                meu = _arquivo_fila()')],
+        None,
+        ["python3", "estoque.py"],
+    ),
 ]
 
 
