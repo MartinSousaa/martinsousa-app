@@ -1003,12 +1003,20 @@ def jornada_extratos(pg, navegou, pasta):
         j.falhas.append(f"o pior nome real «{NOME_REAL.upper()}» não foi gravado com o extrato")
     # Marcar os nomes: a tabela é um canvas — clique na célula, e espaço.
     ed = pg.locator(".st-key-ext_fila_ed")
+    # CADA MARCA ESPERA A SUA PASSADA (27/12: sob a carga do conferir, a
+    # marca seguinte saía antes de a anterior chegar ao servidor, uma se
+    # perdia, e a jornada acusava «1 nome sem finalidade» — o defeito era do
+    # leitor, não do Extratos).
     for k in range(fila):
+        antes_m = j.estado()
         ed.click(position={"x": 37, "y": 35 + 17 + 35 * k})
         pg.keyboard.press(" ")
+        j.esperar(antes_m, ms=8000)
+    antes_m = j.estado()
     pg.locator(".st-key-ext_fila_massa").click()
     pg.keyboard.type("MERCADORIA", delay=20)
     pg.keyboard.press("Enter")
+    j.esperar(antes_m, ms=8000)
     g_antes = j.estado()[1]
     p = j.clique(pg.get_by_role("button", name="💾 Salvar").first, "clique salvar", ms=30000)
     fila2 = pg.evaluate(JS_FILA_EXT)
