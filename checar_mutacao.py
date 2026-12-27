@@ -7191,6 +7191,27 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    (
+        'a vigia deixa de adotar: a fila de um Studio que caiu espera alguém abrir o Estoque',
+        "estoque.py",
+        [("                    _FILA_ESTADO[\"adotou_em\"] = 0.0\n                    retomar_fila()\n", "                    pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o servidor do Studio deixa de ligar a vigia da fila do estoque',
+        "app.py",
+        [("    _est_vigia.vigiar_fila()\n", "    pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'procurar fila órfã volta a CRIAR a fila de quem só lê: um trinco por processo de teste, 573 no /dados num dia',
+        "estoque.py",
+        [('                meu = _FILA_ESTADO.get("arquivo") or ""', '                meu = _arquivo_fila()')],
+        None,
+        ["python3", "estoque.py"],
+    ),
 ]
 
 

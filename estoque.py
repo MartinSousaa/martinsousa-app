@@ -1670,7 +1670,7 @@ ARQUIVO_FILA = ""                        # vazio = ao lado do rascunho (testes t
 _TRAVA_FILA = _threading.RLock()
 _FILA = []                               # [{"linhas": [dict], "tentativas": n}], em ordem
 _FILA_ESTADO = {"erro": "", "erro_em": 0.0, "carregada": False, "gravador": None, "arquivo": "",
-                "trinco": None, "adotou_em": 0.0}
+                "trinco": None, "adotou_em": 0.0, "vigia": None, "vigia_para": None}
 _ACORDA_FILA = _threading.Event()
 
 
@@ -1747,7 +1747,7 @@ def adotar_orfas(pasta, meu_arquivo):
     import fcntl as _fcntl
     import glob as _glob
     fora = []
-    meu_trinco = _os.path.splitext(meu_arquivo)[0] + ".lock"
+    meu_trinco = (_os.path.splitext(meu_arquivo)[0] + ".lock") if meu_arquivo else ""
     for trinco in sorted(_glob.glob(_os.path.join(pasta, PREFIXO_FILA + "*.lock"))):
         if trinco == meu_trinco:
             continue
@@ -1776,9 +1776,11 @@ def adotar_orfas(pasta, meu_arquivo):
 
 
 def pasta_da_fila():
-    """Onde a fila está gravando (para a tela de saúde)."""
+    """Onde a fila está gravando (para a tela de saúde). Não cria a fila."""
     try:
-        return _os.path.dirname(_arquivo_fila())
+        if ARQUIVO_FILA or _FILA_ESTADO.get("arquivo"):
+            return _os.path.dirname(_arquivo_fila())
+        return _pasta_base_da_fila()
     except Exception as e:
         return f"(não consegui escolher: {type(e).__name__})"
 
@@ -1820,8 +1822,11 @@ def retomar_fila():
         else:
             _FILA_ESTADO["adotou_em"] = agora
             try:
-                meu = _arquivo_fila()
-                achadas = adotar_orfas(_os.path.dirname(meu), meu)
+                # Procurar órfã NÃO cria a minha fila (27/12): só quem enfileira
+                # tem arquivo e trinco. Antes, todo processo que lia o estoque
+                # deixava um trinco — 573 no /dados de testes num dia.
+                meu = _FILA_ESTADO.get("arquivo") or ""
+                achadas = adotar_orfas(_os.path.dirname(meu) if meu else _pasta_base_da_fila(), meu)
             except Exception as e:
                 _FILA_ESTADO.update(erro=f"não consegui ler as filas guardadas no disco: {e}",
                                     erro_em=_time.time())
@@ -1986,6 +1991,38 @@ def _gravador():
             falhas = 0
             with _TRAVA_FILA:
                 _FILA_ESTADO.update(erro="", erro_em=0.0)
+
+
+VIGIA_A_CADA_S = 180
+
+
+def vigiar_fila(a_cada=None):
+    """A VIGIA (Triagem, 27/12): a fila de um processo que morreu só era adotada
+    quando alguém ABRIA o Estoque (`retomar_fila` mora em `carregar`). Sem
+    ninguém no Estoque, o bipe de um Studio que caiu esperava. Esta thread
+    adota as órfãs sozinha, logo ao nascer e de VIGIA_A_CADA_S em
+    VIGIA_A_CADA_S. Uma por processo; chamá-la de novo não abre outra. Quem a
+    liga é o `app.py` (o servidor do Studio), e não o `import`: os testes
+    importam este módulo e não podem adotar fila alheia."""
+    with _TRAVA_FILA:
+        v = _FILA_ESTADO.get("vigia")
+        if v is not None and v.is_alive():
+            return v
+        para = _threading.Event()
+
+        def _vigia():
+            while True:
+                try:
+                    _FILA_ESTADO["adotou_em"] = 0.0
+                    retomar_fila()
+                except Exception:
+                    pass             # a vigia nunca derruba ninguém; o erro fica em fila_situacao
+                if para.wait(a_cada or VIGIA_A_CADA_S):
+                    return
+        v = _threading.Thread(target=_vigia, daemon=True, name="fila-estoque-vigia")
+        _FILA_ESTADO.update(vigia=v, vigia_para=para)
+        v.start()
+        return v
 
 
 def _garantir_gravador():
@@ -3246,6 +3283,69 @@ if __name__ == "__main__":
                 _FILA_ESTADO["trinco"].close()
             _FILA_ESTADO.update(arquivo=_estado_antes["arquivo"], trinco=None, adotou_em=0.0)
             globals()["ARQUIVO_FILA"] = _orig_f[3]
+        # A VIGIA (Triagem, 27/12): kill -9 num processo com 3 bipes na fila;
+        # NINGUÉM abre o Estoque (nada chama carregar) — a vigia adota e manda.
+        _dir_v = _tf_f.mkdtemp(prefix="fila_vigia_")
+        _filho_v = _sp_f.Popen([_sys_f.executable, "-c", (
+            "import estoque as E, time\n"
+            "def _caiu(*a):\n    raise ConnectionError('sem rede')\n"
+            "E._aba = _caiu\nE.ESPERA_FILA_S = 0.05\nE.ESPERAS_REENVIO_FILA = (0.2,)\n"
+            "p = E.linhas_de_produto('7890000000048', 'F', 'Caneca (P) + tampa?', 1, [('', '')], 't', 'x')[0]\n"
+            "for _ in range(3): E.enfileirar_movimentos(E.linhas_de_saida([(p, 1)], E.VENDA, 'vigia', 'x'))\n"
+            "print('PRONTO', flush=True)\ntime.sleep(120)\n")],
+            cwd=_os.path.dirname(_os.path.abspath(__file__)), stdout=_sp_f.PIPE, stderr=_sp_f.DEVNULL,
+            env=dict(_os.environ, FILA_ESTOQUE_DIR=_dir_v), text=True)
+        _pronto_v = _filho_v.stdout.readline().strip() == "PRONTO"
+        _filho_v.send_signal(_sig_f.SIGKILL)
+        _filho_v.wait(10)
+        _env_v, _est_v = _os.environ.get("FILA_ESTOQUE_DIR"), dict(_FILA_ESTADO)
+        _n_v0 = len(_ids_na_aba())
+        try:
+            _os.environ["FILA_ESTOQUE_DIR"] = _dir_v
+            globals()["ARQUIVO_FILA"] = ""
+            _FILA.clear()
+            _FILA_ESTADO.update(arquivo="", trinco=None, adotou_em=0.0, vigia=None, vigia_para=None)
+            _leu = []
+            _carregar_antes_v = globals()["carregar"]
+            globals()["carregar"] = lambda: _leu.append(1) or _carregar_antes_v()
+            vigiar_fila(a_cada=0.2)
+            _v2 = vigiar_fila(a_cada=0.2)
+            _esperar(lambda: sum(1 for r in _af.vals[1:][_n_v0:] if r[COL_MOV.index("quem")] == "vigia") >= 3
+                     and not fila_situacao()["bipes"], limite=15)
+            _time.sleep(0.6)               # mais duas voltas da vigia: nada pode repetir
+            _vig = [r[COL_MOV.index("id")] for r in _af.vals[1:][_n_v0:] if r[COL_MOV.index("quem")] == "vigia"]
+            _uma_vigia = _v2 is _FILA_ESTADO["vigia"]
+        finally:
+            if _FILA_ESTADO.get("vigia_para"):
+                _FILA_ESTADO["vigia_para"].set()
+                _FILA_ESTADO["vigia"].join(5)
+            globals()["carregar"] = _carregar_antes_v
+            if _env_v is None:
+                _os.environ.pop("FILA_ESTOQUE_DIR", None)
+            else:
+                _os.environ["FILA_ESTOQUE_DIR"] = _env_v
+            if _FILA_ESTADO.get("trinco"):
+                _FILA_ESTADO["trinco"].close()
+            _FILA_ESTADO.update(arquivo=_est_v["arquivo"], trinco=None, adotou_em=0.0, vigia=None, vigia_para=None)
+            globals()["ARQUIVO_FILA"] = _orig_f[3]
+        ok(f"fila: a VIGIA adota a fila de um processo morto (kill -9, 3 bipes) sem ninguém abrir o "
+           f"Estoque — 3 gravados, nenhum repetido ({len(_vig)} gravados, carregar chamado {len(_leu)}×)",
+           _pronto_v and len(_vig) == 3 and len(set(_vig)) == 3 and not _leu and _uma_vigia)
+        import ast as _ast_v
+        _chamadas_app = [n for n in _ast_v.walk(_ast_v.parse(open(_os.path.join(
+            _os.path.dirname(_os.path.abspath(__file__)), "app.py"), encoding="utf-8").read()))
+            if isinstance(n, _ast_v.Call) and getattr(n.func, "attr", "") == "vigiar_fila"]
+        ok("fila: o servidor do Studio (app.py) liga a vigia", len(_chamadas_app) == 1)
+        # QUEM SÓ LÊ NÃO DEIXA ARQUIVO (27/12): um processo que abre o estoque e
+        # procura órfãs, sem bipar, não cria fila nem trinco na pasta.
+        _dir_l = _tf_f.mkdtemp(prefix="fila_leitor_")
+        _r_l = _sp_f.run([_sys_f.executable, "-c",
+                          "import estoque as E\nE._FILA_ESTADO['adotou_em'] = 0.0\nE.retomar_fila()\n"
+                          "print(E.pasta_da_fila())\n"],
+                         cwd=_os.path.dirname(_os.path.abspath(__file__)), capture_output=True, text=True,
+                         env=dict(_os.environ, FILA_ESTOQUE_DIR=_dir_l), timeout=120)
+        ok(f"fila: o processo que só lê não cria fila nem trinco ({_os.listdir(_dir_l)})",
+           _r_l.returncode == 0 and _r_l.stdout.strip() == _dir_l and _os.listdir(_dir_l) == [])
         ok("fila: dois processos na mesma pasta — a fila do VIVO não é tocada",
            _pronto and _vivo_intacto)
         ok("fila: o processo morreu — a fila dele é adotada, vai UMA vez, e sai do disco",
