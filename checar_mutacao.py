@@ -6053,6 +6053,16 @@ MUTACOES = [
         ["python3", "meu_desempenho.py"],
     ),
     (
+        # 27/12: o teste da tela passou a fixar o instante (meio-dia), em vez
+        # do relogio de verdade que reprovava a meia-noite. O instante fixo
+        # nao pode cegar a guarda: o estouro tem de continuar saindo vermelho.
+        "a tela volta a desenhar o estouro da folga em azul (27/12)",
+        "meu_desempenho.py",
+        '    if _nivel == "error":\n        st.error(_txt)\n',
+        '    if False:\n        st.error(_txt)\n',
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
         "o aviso do Trello volta a tocar sem olhar a folga do dia (17/12)",
         "alertas_trello.py",
         "                  and u in ocio_hoje\n"
@@ -7189,6 +7199,49 @@ MUTACOES = [
         "    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }\n",
         "",
         ["python3", "checar_jornadas.py", "ean"],
+    ),
+    (
+        'o reenvio volta a NÃO registrar a linha que a planilha já tinha: depois de um timeout, o bipe some do saldo por 2 min e a pessoa bipa de novo',
+        "estoque.py",
+        [("    if todas:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV,\n                            [[str(l.get(c, \"\")) for c in cab] for l in todas], instante)",
+          "    if valores:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a vigia deixa de adotar: a fila de um Studio que caiu espera alguém abrir o Estoque',
+        "estoque.py",
+        [("                    _FILA_ESTADO[\"adotou_em\"] = 0.0\n                    retomar_fila()\n", "                    pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o servidor do Studio deixa de ligar a vigia da fila do estoque',
+        "app.py",
+        [("    _est_vigia.vigiar_fila()\n", "    pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'procurar fila órfã volta a CRIAR a fila de quem só lê: um trinco por processo de teste, 573 no /dados num dia',
+        "estoque.py",
+        [('                meu = _FILA_ESTADO.get("arquivo") or ""', '                meu = _arquivo_fila()')],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        "conferir: o checar_jornadas volta a medir tempo na fase paralela (27/12)",
+        "conferir.py",
+        'SOZINHOS = ("checar_jornadas.py",)\n',
+        'SOZINHOS = ()\n',
+        ["python3", "conferir.py", "--autoteste"],
+    ),
+    (
+        "conferir: dentro da mutação o checar_jornadas volta a rodar à parte e a pré-checagem estoura 600 s (27/12)",
+        "conferir.py",
+        "    if mutando:\n        return list(vs), []\n",
+        "",
+        ["python3", "conferir.py", "--autoteste"],
     ),
 ]
 
