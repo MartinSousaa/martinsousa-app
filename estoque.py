@@ -1927,6 +1927,7 @@ def _enviar_da_fila(lote):
         linhas.append(l)
     a = _aba(ABA_MOV, COL_MOV)
     cab = _cabecalho_gravavel(a, COL_MOV)
+    todas = list(linhas)
     if conferir:
         ja = {str(x).strip() for x in a.col_values(cab.index("id") + 1)}
         linhas = [l for l in linhas if str(l.get("id", "")).strip() not in ja]
@@ -1934,7 +1935,15 @@ def _enviar_da_fila(lote):
     instante = _time.time()
     if valores:
         a.append_rows(valores, value_input_option="RAW")
-        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)
+    # TODAS vão para _ANEXADAS, inclusive as que a planilha JÁ tinha (Testador,
+    # 26/12): depois de um timeout em que o Google gravou, o reenvio não as
+    # manda de novo (certo) — mas, sem o registro, a fila as apagava e a
+    # leitura em cache (feita ANTES da gravação) não as tinha: o bipe sumia do
+    # saldo por até 2 min, e a pessoa bipava de novo. Não dobra: a soma
+    # confere pelo id (`com_anexadas`).
+    if todas:
+        _registrar_anexadas(ABA_MOV, cab, COL_MOV,
+                            [[str(l.get(c, "")) for c in cab] for l in todas], instante)
     with _TRAVA_FILA:
         for e in lote:
             if e in _FILA:
@@ -3150,6 +3159,20 @@ if __name__ == "__main__":
         ok("fila: falha ANTES de gravar (duas vezes) + reenvio = 20",
            _esperar(lambda: not fila_situacao()["bipes"]) and len(_ids_na_aba()) == 20
            and len(set(_ids_na_aba())) == 20 and saldos(carregar()[1])[(_pf["id"], FISICO)] == -20)
+        # TIMEOUT EM QUE O GOOGLE GRAVOU, VISTO PELA TELA (Testador, 26/12): a
+        # leitura em cache é de ANTES do bipe (TTL de 2 min). Depois do reenvio,
+        # o bipe tem de continuar no saldo — uma vez só — em toda passada.
+        _lido_antes = _carregar_lido()
+        _s0 = saldos(_carregar_somado(_lido_antes)[1]).get((_pf["id"], FISICO), 0)
+        _af.falhar = ["depois"]
+        _bt = linhas_de_saida([(_pf, 1)], VENDA, "leo", "x")
+        enfileirar_movimentos(_bt)
+        _esperar(lambda: not fila_situacao()["bipes"] and not fila_situacao()["erro"])
+        _passadas = [_carregar_somado(_lido_antes)[1] for _ in range(3)]
+        ok("fila: timeout em que o Google gravou — o bipe fica no saldo, UMA vez, em toda passada até o TTL",
+           all(saldos(m).get((_pf["id"], FISICO), 0) == _s0 - 1 for m in _passadas)
+           and all(sum(1 for x in m if x["id"] == _bt[0]["id"]) == 1 for m in _passadas)
+           and _ids_na_aba().count(_bt[0]["id"]) == 1)
         # REINÍCIO NO MEIO DO ENVIO: o disco tem uma entrada que JÁ foi (tentativa 1)
         # e uma que não foi. O processo novo manda só a que falta.
         _ja = _normalizar_mov(linhas_de_saida([(_pf, 1)], VENDA, "leo", "x"))
@@ -3160,17 +3183,17 @@ if __name__ == "__main__":
         _FILA.clear()
         _FILA_ESTADO["carregada"] = False
         carregar()                       # o Estoque abriu no processo novo
-        ok("fila: reinício — volta do disco e manda SÓ o que faltava (22, sem repetir)",
-           _esperar(lambda: not fila_situacao()["bipes"]) and len(_ids_na_aba()) == 22
-           and len(set(_ids_na_aba())) == 22)
+        ok("fila: reinício — volta do disco e manda SÓ o que faltava (23, sem repetir)",
+           _esperar(lambda: not fila_situacao()["bipes"]) and len(_ids_na_aba()) == 23
+           and len(set(_ids_na_aba())) == 23)
         with open(ARQUIVO_FILA, encoding="utf-8") as _f:
             ok("fila: vazia, o disco também fica vazio", json.load(_f) == [])
         # DISCO QUE NÃO GRAVA: cai no caminho de antes, síncrono — nunca uma
         # saída que só existe na memória.
         globals()["ARQUIVO_FILA"] = _os.path.join(_dir_f, "nao", "existe", "fila.json")
         enfileirar_movimentos(linhas_de_saida([(_pf, 1)], VENDA, "leo", "x"))
-        ok("fila: disco sem escrita grava direto na planilha (23), e a fila fica vazia",
-           len(_ids_na_aba()) == 23 and not fila_situacao()["bipes"])
+        ok("fila: disco sem escrita grava direto na planilha (24), e a fila fica vazia",
+           len(_ids_na_aba()) == 24 and not fila_situacao()["bipes"])
         _tem = lambda *ok_: (lambda p: p in ok_)
         ok("fila: a pasta é RASCUNHO_DIR → /dados → /tmp, cada uma só se grava",
            escolher_pasta_da_fila("/vol/x", _tem("/vol/x", "/dados")) == "/vol/x"
