@@ -7184,6 +7184,13 @@ MUTACOES = [
         ["python3", "checar_jornadas.py", "modo_ativo"],
     ),
     (
+        "Estoque: o bipe no «Incluir outro código de barras» volta a ir para a barra (jornada ean, 26/12)",
+        "estoque_tela.py",
+        "    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }\n",
+        "",
+        ["python3", "checar_jornadas.py", "ean"],
+    ),
+    (
         "Estoque: a fila da Saída deixa de mandar à planilha — a jornada usa a fila de verdade (26/12)",
         "estoque.py",
         "    if valores:\n        a.append_rows(valores, value_input_option=\"RAW\")\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)\n    with _TRAVA_FILA:",
