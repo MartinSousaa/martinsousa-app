@@ -94,7 +94,8 @@ def chamadas_de_limpeza_global(raiz="."):
     return fora
 
 
-def _autoteste():
+# ── Conferência ──────────────────────────────────────────────────────────────
+if __name__ == "__main__":
     import os
     import warnings
     warnings.filterwarnings("ignore")
@@ -102,7 +103,7 @@ def _autoteste():
     falhas = 0
 
     def ok(nome, cond, det=""):
-        nonlocal falhas
+        global falhas
         print(("ok    " if cond else "FALHA ") + nome + (f" — {det}" if det and not cond else ""))
         falhas += not cond
 
@@ -155,8 +156,5 @@ def _autoteste():
     ok("os dicionários *_cache do domínio são esvaziados", not _pc._board_cache and not _pc._acoes_cache)
 
     print(f"\nfalhas: {falhas}")
-    return falhas
+    sys.exit(1 if falhas else 0)
 
-
-if __name__ == "__main__":
-    sys.exit(1 if _autoteste() else 0)
