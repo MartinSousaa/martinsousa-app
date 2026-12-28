@@ -7271,6 +7271,22 @@ MUTACOES = [
         None,
         ["python3", "estoque_tela.py"],
     ),
+    (
+        'o _abrir deixa de somar o tempo da página: a linha PASSADA não separa a página do que é comum a todas as abas',
+        "app.py",
+        [("            st.session_state[cronometro.CHAVE_PAGINA] = (\n"
+          "                st.session_state.get(cronometro.CHAVE_PAGINA, 0.0) + _t_abrir.perf_counter() - _t1 + _dt)",
+          "            pass")],
+        None,
+        ["python3", "cronometro.py"],
+    ),
+    (
+        'a passada do Studio deixa de escrever a linha PASSADA no log: o mapa da lentidão some',
+        "app.py",
+        [("        print(cronometro.linha_da_passada(", "        (cronometro.linha_da_passada(")],
+        None,
+        ["python3", "cronometro.py"],
+    ),
 ]
 
 

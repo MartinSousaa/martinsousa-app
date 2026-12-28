@@ -262,10 +262,11 @@ def receita_txt(k, por_id):
 import time as _tm_crono
 
 CHAVE_CRONO_BIPE = "_est_crono_bipe"
-CHAVE_PASSADA_ESTOQUE = "_est_passada_estoque"
 
 
 def _crono_inicio():
+    import cronometro as _cr
+    st.session_state[_cr.CHAVE_GATILHO] = "bipe"
     st.session_state[CHAVE_CRONO_BIPE] = {"t0": _tm_crono.perf_counter(), "etapas": {},
                                          "modo": str(st.session_state.get("est_modo") or "")}
 
@@ -308,18 +309,12 @@ def linha_do_bipe(cr, t_fim):
 
 
 def fechar_cronometro(t0_passada=None):
-    """No FIM do app.py: imprime a linha do bipe desta passada, ou a da
-    passada do Estoque sem bipe. Nunca levanta."""
+    """No FIM do app.py: imprime a linha do bipe desta passada (o detalhe; a
+    passada de qualquer tela tem a linha PASSADA, do app.py). Nunca levanta."""
     try:
-        ss = st.session_state
-        agora = _tm_crono.perf_counter()
-        cr = ss.pop(CHAVE_CRONO_BIPE, None)
-        no_estoque = ss.pop(CHAVE_PASSADA_ESTOQUE, False)
+        cr = st.session_state.pop(CHAVE_CRONO_BIPE, None)
         if isinstance(cr, dict) and cr.get("visto"):
-            print(linha_do_bipe(cr, agora), flush=True)
-        elif no_estoque and t0_passada:
-            print(f"PASSADA_ESTOQUE total={int(round((agora - t0_passada) * 1000))}ms "
-                  f"modo={_modo_no_log(ss.get('est_modo'))}", flush=True)
+            print(linha_do_bipe(cr, _tm_crono.perf_counter()), flush=True)
     except Exception:
         pass
 
@@ -622,6 +617,8 @@ def entrada_sem_preco(itens, origem):
 
 def _confirmar_entrada(variacoes, quem):
     ss = st.session_state
+    import cronometro as _cr
+    ss[_cr.CHAVE_GATILHO] = "entrada_manual"       # a linha PASSADA do log (28/12)
     try:
         itens = [(v, int(ss.get(f"est_q_{v['id']}", 0) or 0)) for v in variacoes]
         renomes = renomeacoes(variacoes, {v["id"]: ss.get(f"est_n_{v['id']}") for v in variacoes})
@@ -5048,7 +5045,6 @@ def _crono_na_pagina():
             st.session_state.pop(CHAVE_CRONO_BIPE, None)
         else:
             _cr["visto"] = True
-    st.session_state[CHAVE_PASSADA_ESTOQUE] = True
 
 
 def pagina(usuario_logado=None):
@@ -6791,7 +6787,9 @@ if __name__ == "__main__":
             fechar_cronometro(_t0_c)
             fechar_cronometro(_t0_c)              # a 2ª passada não repete a linha
         _l1 = _saida_c.getvalue().strip().split("\n")
-        # passada do Estoque sem bipe
+        import cronometro as _cr_t
+        _gat_bipe = st.session_state.get(_cr_t.CHAVE_GATILHO)
+        # passada do Estoque sem bipe: nenhuma linha BIPE_TEMPO (a PASSADA é do app.py)
         _saida_c2 = _io_c.StringIO()
         _crono_na_pagina()
         with _ctx_c.redirect_stdout(_saida_c2):
@@ -6813,8 +6811,21 @@ if __name__ == "__main__":
        and all(_re_cr.fullmatch(r"\d+ms", _campos_c[k]) for k in ("total", "render"))
        and _campos_c.get("modo") == "⬆_Saída" and "leo" not in _l1[0] and "Carimbeiras" not in _l1[0]
        and int(_campos_c["total"][:-2]) >= int(_campos_c["render"][:-2]))
-    ok(f"cronômetro: passada do Estoque sem bipe = PASSADA_ESTOQUE ({_saida_c2.getvalue().strip()})",
-       _re_cr.fullmatch(r"PASSADA_ESTOQUE total=2[0-9]{2}ms modo=⬆_Saída", _saida_c2.getvalue().strip()) is not None)
+    ok(f"cronômetro: passada do Estoque sem bipe não escreve BIPE_TEMPO ({_saida_c2.getvalue().strip()!r}); "
+       f"o bipe marca o gatilho «bipe» ({_gat_bipe!r})",
+       _saida_c2.getvalue().strip() == "" and _gat_bipe == "bipe")
+    _o_ce = (globals()["_avisar"], st.session_state)
+    try:
+        globals()["_avisar"] = lambda *a, **k: None
+        st.session_state = {}
+        _confirmar_entrada([], "leo")
+        _gat_ent = st.session_state.get(_cr_t.CHAVE_GATILHO)
+    except Exception as _e_ce:
+        _gat_ent = f"erro: {_e_ce}"
+    finally:
+        globals()["_avisar"], st.session_state = _o_ce
+    ok(f"cronômetro: a entrada manual marca o gatilho «entrada_manual» ({_gat_ent!r})",
+       _gat_ent == "entrada_manual")
     ok("cronômetro: bipe de passada interrompida não vira linha de log",
        "BIPE_TEMPO" not in _saida_c3.getvalue())
     ok("cronômetro: a página marca o bipe como DESTA passada antes de desenhar",
