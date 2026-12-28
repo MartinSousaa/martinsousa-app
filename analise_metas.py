@@ -1659,7 +1659,10 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
             _rp.limpar_cache_ponto()
         except Exception:
             pass
-        st.cache_data.clear()
+        # Só o assunto Metas/Ponto (caches.py, 28/12): o global apagava o
+        # cache do Studio inteiro, de toda a equipe.
+        import caches as _caches_am
+        _caches_am.limpar_metas()
         st.rerun()
     _c_leg.caption("Ponto vindo do relógio físico (RHiD) · tempo vindo das etiquetas do Trello")
 

@@ -2111,8 +2111,10 @@ def _secao_ajuste_ociosidade(usuario_logado=None):
             # do mes, pontualidade, periodo da Analise de Metas). Sem limpar,
             # o acordo esta gravado e o painel continua mostrando o medido —
             # que e exatamente o "nao foi" que se ve na tela.
+            # Só o assunto Metas/Ponto (caches.py, 28/12), e não o Studio inteiro.
             try:
-                st.cache_data.clear()
+                import caches as _caches_oaj
+                _caches_oaj.limpar_metas()
             except Exception:
                 pass
             _agora = (_oaj.carregar() or {}).get(_oaj.mes_texto(_ano, _mes)) or {}
@@ -2134,7 +2136,8 @@ def _secao_ajuste_ociosidade(usuario_logado=None):
         _ok, _msg = _oaj.remover(_ano, _mes)
         if _ok:
             try:
-                st.cache_data.clear()
+                import caches as _caches_oaj_r
+                _caches_oaj_r.limpar_metas()
             except Exception:
                 pass
             st.success(_msg)
