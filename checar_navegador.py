@@ -243,6 +243,18 @@ if str(st.query_params.get("nav", "")) == "1":
 '''
 
 
+def _bipar(pg, codigo):
+    """O LEITOR USB: as teclas do código e o Enter numa tarefa só da página
+    (28/12). O `keyboard.type` espera cada tecla ser processada; com a máquina
+    carregada (as 4 cópias da mutação) ele espaçava as teclas além de 60 ms,
+    a escuta do bipe cortava o código, e dois testes do Estoque caíam sem
+    defeito nenhum no Studio — reproduzido travando a página 90 ms a cada 100.
+    O leitor de verdade entrega a rajada inteira; aqui também."""
+    pg.evaluate("""(cod) => { const a = document.activeElement || document.body;
+        for (const ch of cod) a.dispatchEvent(new KeyboardEvent('keydown', {key: ch, bubbles: true}));
+        a.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); }""", codigo)
+
+
 def _ate(pg, js, ms):
     """A condicao JA vale? Se nao, espera por ela ate `ms`. Booleano.
 
@@ -385,8 +397,7 @@ def main():
             # vermelho.
             _js_foco = "document.activeElement === document.querySelector('.st-key-est_bipe input')"
             _barra_foco = _ate(pg, _js_foco, 12000)
-            pg.keyboard.type("7891234567895", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "7891234567895")
             pg.wait_for_timeout(2500)
             _ficha = _ate(pg, "document.body.innerText.includes('CONFIRMAR ENTRADA')", 12000)
             ok = _barra_foco and _ficha
@@ -400,8 +411,7 @@ def main():
             pg.wait_for_timeout(1500)
             _q.nth(0).click()
             pg.wait_for_timeout(300)
-            pg.keyboard.type("4006381333931", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "4006381333931")
             pg.wait_for_timeout(3000)
             _txt = pg.inner_text("body")
             ok = "Cadastrar como produto novo?" in _txt and "4006381333931" in _txt
@@ -410,8 +420,7 @@ def main():
                   f"(pergunta={'Cadastrar como produto novo?' in _txt})")
             pg.get_by_role("button", name="NÃO, BIPEI ERRADO").click()
             pg.wait_for_timeout(2000)
-            pg.keyboard.type("7891234567895", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "7891234567895")
             pg.wait_for_timeout(2500)
             _q.nth(0).fill("6")
             _q.nth(1).fill("2")
@@ -438,22 +447,19 @@ def main():
             pg.get_by_text("Saída", exact=True).click()
             pg.wait_for_timeout(2500)
             for _c in ("5901234123457", "5901234123457", "7891234567895"):
-                pg.keyboard.type(_c, delay=8)
-                pg.keyboard.press("Enter")
+                _bipar(pg, _c)
                 pg.wait_for_timeout(2500)
             _jan = pg.get_by_role("button", name="SAIU ESTE").count()
             pg.get_by_role("button", name="SAIU ESTE").nth(1).click()
             pg.wait_for_timeout(2500)
-            pg.keyboard.type("2000000000015", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "2000000000015")
             pg.wait_for_timeout(2500)
             # VÁRIOS MODELOS DE UMA VEZ (dono, 26/11): na janela, 2 de um e 1
             # do outro, «DAR SAÍDA» — sai tudo num lote só, sem recarregar; e
             # o «✖ excluir» do bipe devolve os dois.
             _vant = _sal()
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("7891234567895", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "7891234567895")
             pg.wait_for_timeout(2500)
             pg.locator("[class*=st-key-est_jq_] input").nth(0).fill("2")
             pg.keyboard.press("Tab")
@@ -479,15 +485,13 @@ def main():
             pg.wait_for_timeout(2000)
             # UM FULL POR CONTA (11/11): sem escolher qual, o bipe não sai.
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("5901234123457", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "5901234123457")
             pg.wait_for_timeout(2500)
             _sem_full = "Escolha PARA QUAL Full" in pg.inner_text("body")
             pg.get_by_text("Full ML1", exact=True).click()
             pg.wait_for_timeout(2000)
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("5901234123457", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "5901234123457")
             pg.wait_for_timeout(2500)
             _sai = _sal()
             ok = (_jan == 2 and _sai == "Braço para cima:-1,Sentada:-2,Embaralhador automático:-3/1"
@@ -526,15 +530,13 @@ def main():
             # do jeito que a equipe escreve.
             pg.get_by_text("Quebra · Descarte · Devolução", exact=True).click()
             pg.wait_for_timeout(2500)
-            pg.keyboard.type("5901234123457", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "5901234123457")
             pg.wait_for_timeout(2500)
             pg.get_by_role("button", name="CONFIRMAR").click()
             pg.wait_for_timeout(3000)
             pg.get_by_text("Devolução", exact=True).click()
             pg.wait_for_timeout(2000)
-            pg.keyboard.type("7891234567895", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "7891234567895")
             pg.wait_for_timeout(2500)
             pg.get_by_text("✖ RUIM · descarte").click()
             pg.get_by_label("Observação").fill("Porta 2 Relógio + Jóias (caixa) ?")
@@ -554,8 +556,7 @@ def main():
             pg.get_by_text("Kits", exact=True).click()
             pg.wait_for_timeout(2500)
             for _c in ("5901234123457", "5901234123457", "7891234567895"):
-                pg.keyboard.type(_c, delay=8)
-                pg.keyboard.press("Enter")
+                _bipar(pg, _c)
                 pg.wait_for_timeout(2500)
             pg.get_by_role("button", name="Sentada").click()
             pg.wait_for_timeout(2000)
@@ -572,8 +573,7 @@ def main():
             pg.locator(".st-key-est_dest").get_by_text("Venda", exact=True).click()
             pg.wait_for_timeout(1500)
             if _kcod:
-                pg.keyboard.type(_kcod.group(1), delay=8)
-                pg.keyboard.press("Enter")
+                _bipar(pg, _kcod.group(1))
                 pg.wait_for_timeout(2500)
             _kv = _sal()
             ok = (_lista and _kcod is not None
@@ -615,8 +615,7 @@ def main():
             pg.wait_for_timeout(2500)
             for _ in range(3):
                 pg.locator(".st-key-est_bipe input").click()
-                pg.keyboard.type("5901234123457", delay=8)
-                pg.keyboard.press("Enter")
+                _bipar(pg, "5901234123457")
                 pg.wait_for_timeout(2500)
             _qct = pg.locator(".st-key-est_ct_q input").input_value()
             pg.get_by_role("button", name="CONFIRMAR E PRÓXIMO").click()
@@ -631,8 +630,7 @@ def main():
             # a Contagem dizia "não está cadastrado" e não oferecia cadastrar.
             # Agora o botão abre o cadastro e, salvo, volta para o Inventário.
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("7908045147038", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "7908045147038")
             pg.wait_for_timeout(2500)
             pg.get_by_role("button", name="➕ Cadastrar este código").click()
             pg.wait_for_timeout(2500)
@@ -660,8 +658,7 @@ def main():
             pg.locator(".st-key-est_dest").get_by_text("Venda", exact=True).click()
             pg.wait_for_timeout(1500)
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("5901234123457", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "5901234123457")
             pg.wait_for_timeout(2500)
             _un = _sal()
             _perg = "Era um kit?" in pg.inner_text("body")
@@ -669,11 +666,9 @@ def main():
             pg.wait_for_timeout(2500)
             _ek = _sal()
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("5901234123457", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "5901234123457")
             pg.wait_for_timeout(2500)
-            pg.keyboard.type("2000000000015", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "2000000000015")
             pg.wait_for_timeout(2500)
             _fica = _sal()
             _sumiu = "Era um kit?" not in pg.inner_text("body")
@@ -691,8 +686,7 @@ def main():
             pg.get_by_text("Entrada", exact=True).click()
             pg.wait_for_timeout(2500)
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("7891000100103", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "7891000100103")
             pg.wait_for_timeout(2500)
             pg.get_by_role("button", name="SIM, CADASTRAR").click()
             pg.wait_for_timeout(2500)
@@ -803,8 +797,7 @@ def main():
             _um = "1 de" in _lista and pg.locator("mark").count() >= 1 and pg.locator("svg").count() >= 1
             _antes_e = _sal()
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("5901234123457", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "5901234123457")
             pg.wait_for_timeout(2500)
             _depois_e = _sal()
             _n0 = int(_re.search(r"Embaralhador automático:(-?\d+)", _antes_e).group(1))
@@ -819,8 +812,7 @@ def main():
             pg.wait_for_timeout(2500)
             _ta = _sal()
             pg.locator(".st-key-est_bipe input").click()
-            pg.keyboard.type("7891234567895", delay=8)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "7891234567895")
             pg.wait_for_timeout(2500)
             pg.locator("[class*=st-key-est_tr_q_] input").nth(0).fill("2")
             pg.locator("[class*=st-key-est_tr_q_] input").nth(1).fill("1")
@@ -862,10 +854,7 @@ def main():
                 # as teclas além de 60 ms — a escuta cortava o código, e o
                 # código BOM perdia 2 de 20. Aqui, ninguém espaça nada.
                 for _k in range(20):
-                    pg.evaluate("""(cod) => { const a = document.activeElement || document.body;
-                        for (const ch of cod) a.dispatchEvent(new KeyboardEvent('keydown', {key: ch, bubbles: true}));
-                        a.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); }""",
-                                "5901234123457")
+                    _bipar(pg, "5901234123457")
                     pg.wait_for_timeout(250)
                 _ate(pg, f"/Embaralhador automático:{_e0 - 20}[^0-9]/.test(document.body.innerText)", 45000)
                 pg.wait_for_timeout(3000)
@@ -873,8 +862,7 @@ def main():
                 os.remove(_lento)
             _e12 = _emb()
             _t_b = time.time()
-            pg.keyboard.type("5901234123457", delay=4)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "5901234123457")
             _ate(pg, f"/Embaralhador automático:{_e12 - 1}[^0-9]/.test(document.body.innerText)", 15000)
             _ms_b = round((time.time() - _t_b) * 1000)
             pg.wait_for_timeout(1500)
@@ -890,8 +878,7 @@ def main():
             _foco_ok, _e_f0 = [], _emb()
             for _k in range(10):
                 _antes_f = _emb()
-                pg.keyboard.type("5901234123457", delay=4)
-                pg.keyboard.press("Enter")
+                _bipar(pg, "5901234123457")
                 _ate(pg, f"/Embaralhador automático:{_antes_f - 1}[^0-9]/.test(document.body.innerText)", 15000)
                 pg.wait_for_timeout(900)
                 _foco_ok.append(pg.evaluate(
@@ -906,8 +893,7 @@ def main():
             # pensa, volta para a tela de antes»). O bipe grava, e o modo
             # novo fica — conferido 3 s depois.
             _e_m0 = _emb()
-            pg.keyboard.type("5901234123457", delay=4)
-            pg.keyboard.press("Enter")
+            _bipar(pg, "5901234123457")
             pg.wait_for_timeout(100)
             pg.get_by_text("Estoque cadastrado", exact=True).click()
             pg.wait_for_timeout(3000)
@@ -929,8 +915,7 @@ def main():
             pg.wait_for_timeout(2500)
             for _ in range(2):
                 pg.locator(".st-key-est_bipe input").click()
-                pg.keyboard.type("5901234123457", delay=4)
-                pg.keyboard.press("Enter")
+                _bipar(pg, "5901234123457")
                 pg.wait_for_timeout(2500)
             _s_ce = _sal()
             pg.get_by_text("✎ Editar este produto").click()
