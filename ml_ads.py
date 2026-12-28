@@ -252,7 +252,7 @@ def guardados_de(linhas, ano):
 @st.cache_data(ttl=600, show_spinner=False)
 def guardados(ano):
     """Os meses já guardados. Cache de 10 min: a tela redesenha a cada clique."""
-    return guardados_de(_aba().get_all_records(), ano)
+    return guardados_de(__import__("sheets").para_ler(_aba).get_all_records(), ano)
 
 
 def a_guardar(lidas, ano, mes_atual, ja):

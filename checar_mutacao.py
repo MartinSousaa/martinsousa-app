@@ -7223,6 +7223,20 @@ MUTACOES = [
         ["python3", "checar_jornadas.py", "fila_timeout"],
     ),
     (
+        'para_ler deixa de guardar a aba: toda leitura vencida volta a pagar o worksheet() (28/12)',
+        "sheets.py",
+        [("    if e is not None and t - e[0] < TTL_ABA_LEITURA_S:\n        return e[1]\n", "")],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
+        'o leitor dos saldos volta a abrir a aba a cada leitura em vez de para_ler (28/12)',
+        "saldos.py",
+        [('return _normalizar(__import__("sheets").para_ler(_aba).get_all_records())', "return _normalizar(_aba().get_all_records())")],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
         'a vigia deixa de adotar: a fila de um Studio que caiu espera alguém abrir o Estoque',
         "estoque.py",
         [("                    _FILA_ESTADO[\"adotou_em\"] = 0.0\n                    retomar_fila()\n", "                    pass\n")],

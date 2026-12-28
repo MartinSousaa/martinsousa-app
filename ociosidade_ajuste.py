@@ -108,7 +108,7 @@ def carregar():
     padrão certo. O contrário perdoaria um mês por causa de um erro de rede.
     """
     try:
-        aba = _aba()
+        aba = __import__("sheets").para_ler(_aba)
         registros = aba.get_all_records()
     except Exception:
         return {}
