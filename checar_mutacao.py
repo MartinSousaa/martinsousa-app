@@ -7257,6 +7257,56 @@ MUTACOES = [
         "",
         ["python3", "conferir.py", "--autoteste"],
     ),
+    # ── 28/12: A PÁGINA DEMANDAS ────────────────────────────────────────
+    (
+        'a página Demandas volta a ir ao GitHub a cada tecla (sem o cache de 5 min) (28/12)',
+        'demandas_tela.py',
+        '        dados, motivo, lido_em = _ler_com_cache()\n',
+        '        dados, motivo = D.ler()\n        lido_em = None\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'o cache da página Demandas perde o ttl e a Fila congela (28/12)',
+        'demandas_tela.py',
+        '@st.cache_data(ttl=CACHE_S, show_spinner=False)\n',
+        '@st.cache_data(show_spinner=False)\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'o motivo de falha da Fila volta a ecoar o que o GitHub respondeu (token junto) (28/12)',
+        'demandas.py',
+        '        return None, f"O GitHub recusou a chave do retrato ({st})."\n',
+        '        return None, f"O GitHub recusou a chave do retrato ({st}): {corpo!r}"\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'o texto da Fila volta a entrar cru no HTML da página Demandas (28/12)',
+        'demandas.py',
+        '_e = html.escape\n',
+        '_e = str\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        '«Ver todos» some e o «Parado com você» esconde os outros 16 (28/12)',
+        'demandas.py',
+        '    if resto:\n        h += (f\'<details class="dem-ver-todos">',
+        '    if False:\n        h += (f\'<details class="dem-ver-todos">',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'a linha das Demandas volta a nascer aberta, e a seta ▸ passa a fechar (28/12)',
+        'demandas.py',
+        '            \'<details class="dem-linha" style="border-bottom:1px solid rgba(128,128,128,.2);padding:6px 0">\'\n',
+        '            \'<details open class="dem-linha" style="border-bottom:1px solid rgba(128,128,128,.2);padding:6px 0">\'\n',
+        ['python3', 'checar_navegador.py'],
+    ),
+    (
+        'o «Parado com você» volta a contar só a Tabela, e as «A classificar» somem (28/12)',
+        'demandas.py',
+        '    parado = [l for l in linhas if trava_no_dono(l)]\n',
+        '    parado = [l for l in linhas if trava_no_dono(l) and l["tabela"] in TABELAS_CARTAO]\n',
+        ['python3', 'demandas.py'],
+    ),
 ]
 
 

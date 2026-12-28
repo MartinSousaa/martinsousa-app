@@ -34,7 +34,7 @@ import sys
 sys.path.insert(0, {raiz!r})
 import streamlit as st
 import clique
-aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque", "Envios"], horizontal=True, key="home_aba")
+aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque", "Envios", "Demandas"], horizontal=True, key="home_aba")
 if aba == "Painel":
     # O PAINEL TEM CLIQUE PRÓPRIO, como a Home de verdade (28/10). Sem isto o
     # verificador não via o defeito: a escuta nascia na caixinha do Painel,
@@ -187,6 +187,23 @@ if aba == "Envios":
             _EV._LEITURA.update({{"rodando": False, "inicio": _ag, "fim": _ag, "resultado": _res}})
     st.session_state["envios_passadas"] = st.session_state.get("envios_passadas", 0) + 1
     _EVT.pagina("Léo")
+
+if aba == "Demandas":
+    # DEMANDAS (dono, 28/12): a página de verdade, com as linhas REAIS da
+    # Fila (a amostra do Analista) mais 18 tarefas «Esperando você» — 21,
+    # como a aba «Com você» de 28/12 —, pela cadeia `ler` → `pagina`. Só a
+    # rede é trocada. A seta ▸ e o «Ver todos» têm de abrir SEM passada nova.
+    import copy as _cpD, json as _jsD, auth as _auD, demandas as _DM, demandas_tela as _DMT
+    _auD.eh_dono = lambda u: True
+    _dD = _cpD.deepcopy(_DM.AMOSTRA_REAL)
+    _dD["linhas"] += [dict(_DM.AMOSTRA_REAL["linhas"][3], demanda=f"Tarefa {{i}} 🙂 + ({{i}})")
+                      for i in range(18)]
+    _cD = _jsD.dumps(_dD, ensure_ascii=False).encode("utf-8")
+    _DMT._ler_com_cache = lambda: _DM.ler(env={{"RETRATO_GITHUB_TOKEN": "x"}},
+                                          req=lambda u, c: (200, _cD)) + (None,)
+    st.session_state["dem_passadas"] = st.session_state.get("dem_passadas", 0) + 1
+    st.markdown(f"DEM_PASSADAS={{st.session_state['dem_passadas']}}")
+    _DMT.pagina("Léo")
 
 # ── A URL GUARDA ONDE A PESSOA ESTA (dono, 15/12) ────────────────────────
 #
@@ -1013,6 +1030,44 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"envios: Atualizar e o filtro Flex não recarregam a página "
                   f"nem dão aviso amarelo (recargas={len(navegou) - 1})")
+            # ── DEMANDAS: A SETA ▸ E O «VER TODOS» ABREM, E NÃO NAVEGAM (28/12)
+            #
+            # São <details>: quem abre é o navegador, sem passada do
+            # Streamlit. Mede-se o EFEITO (o conteúdo aparece) e o custo
+            # (nenhuma passada nova, nenhuma recarga) — não a presença.
+            pg.get_by_text("Demandas", exact=True).first.click()
+            _ate(pg, "document.body.innerText.includes('DEM_PASSADAS=')", 15000)
+            pg.wait_for_timeout(1500)
+            _dp = lambda: _re.search(r"DEM_PASSADAS=(\d+)", pg.inner_text("body")).group(1)
+            _dp0 = _dp()
+            _lin = pg.locator("details.dem-linha").first
+            _prev_antes = _lin.get_by_text("Previsão de conclusão:").is_visible()
+            _lin.locator("summary").click()
+            pg.wait_for_timeout(1200)
+            _prev = _lin.get_by_text("Previsão de conclusão:").is_visible()
+            _falta = _lin.get_by_text("Seu ok no layout").is_visible()
+            _seta = _lin.locator(".dem-seta").evaluate("e => getComputedStyle(e).transform")
+            pg.get_by_text("Ver todos (21)").click()
+            pg.wait_for_timeout(1200)
+            _todos = pg.get_by_text("Tarefa 17 🙂 + (17)").is_visible()
+            _dp1 = _dp()
+            ok = (not _prev_antes and _prev and _falta and _seta not in ("none", "")
+                  and _todos and _dp1 == _dp0 and len(navegou) == 1)
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"demandas: a seta abre a previsão e «O que falta», "
+                  f"«Ver todos» abre os 21, sem passada nova e sem recarga (fechada antes={not _prev_antes}, "
+                  f"abriu={_prev}, falta={_falta}, seta={_seta}, todos={_todos}, passadas {_dp0}→{_dp1}, "
+                  f"recargas={len(navegou) - 1})")
+            pg.locator(".st-key-dem_f_area").click()
+            pg.wait_for_timeout(500)
+            pg.get_by_role("option", name="Operacional (Gestão) 3").click()
+            pg.wait_for_timeout(2500)
+            _ln = pg.locator("details.dem-linha").count()
+            _b = pg.inner_text("body")
+            ok = _ln == 1 and "Saída↔Entrada" in _b and len(navegou) == 1 and "Session State" not in _b
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"demandas: o filtro por área com «( )» no nome deixa 1 "
+                  f"linha, sem recarga nem aviso amarelo (linhas={_ln}, recargas={len(navegou) - 1})")
             # ── A RECARGA VOLTA PARA A MESMA TELA (dono, 15/12) ──────────
             #
             # O caminho do print dele: estava em Gestão > Operacional >
