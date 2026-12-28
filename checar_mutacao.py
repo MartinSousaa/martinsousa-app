@@ -7223,6 +7223,27 @@ MUTACOES = [
         ["python3", "checar_jornadas.py", "fila_timeout"],
     ),
     (
+        'a triagem volta a apagar o cache do Studio inteiro (st.cache_data.clear) em vez de só o dela (28/12)',
+        "triagem.py",
+        [("                carregar_triagens.clear()\n", "                st.cache_data.clear()\n")],
+        None,
+        ["python3", "caches.py"],
+    ),
+    (
+        'limpar_metas esquece o dre: o acordo de ociosidade grava e o DRE segue com o número velho (28/12)',
+        "caches.py",
+        [('    ("dre", "trabalho_do_periodo"),\n', "")],
+        None,
+        ["python3", "caches.py"],
+    ),
+    (
+        'limpar_metas deixa de esvaziar os dicionários de cache do placar_core (28/12)',
+        "caches.py",
+        [('                elif k.endswith("_cache") and isinstance(v, dict):\n                    v.clear()\n                    n += 1\n', "")],
+        None,
+        ["python3", "caches.py"],
+    ),
+    (
         'a vigia deixa de adotar: a fila de um Studio que caiu espera alguém abrir o Estoque',
         "estoque.py",
         [("                    _FILA_ESTADO[\"adotou_em\"] = 0.0\n                    retomar_fila()\n", "                    pass\n")],
