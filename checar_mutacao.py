@@ -7067,8 +7067,8 @@ MUTACOES = [
     (
         'o bipe da Saída volta a gravar SÍNCRONO: a barra espera as três idas à rede antes do próximo bipe',
         "estoque_tela.py",
-        [("    if not linhas:\n        return None\n    E.enfileirar_movimentos(linhas)",
-          "    if not linhas:\n        return None\n    E.gravar_movimentos(linhas)")],
+        [("    with _etapa(\"enfileirar\"):\n        E.enfileirar_movimentos(linhas)",
+          "    with _etapa(\"enfileirar\"):\n        E.gravar_movimentos(linhas)")],
         None,
         ["python3", "estoque_tela.py"],
     ),
@@ -7256,6 +7256,52 @@ MUTACOES = [
         "    if mutando:\n        return list(vs), []\n",
         "",
         ["python3", "conferir.py", "--autoteste"],
+    ),
+    (
+        'o fim do app.py deixa de fechar o cronômetro do bipe: o log de produção fica sem BIPE_TEMPO',
+        "app.py",
+        [("        _et_crono.fechar_cronometro(st.session_state.get(cronometro.CHAVE_T0))\n", "        pass\n")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'a página deixa de marcar o bipe como desta passada: a linha BIPE_TEMPO nunca sai',
+        "estoque_tela.py",
+        [("def pagina(usuario_logado=None):\n    _crono_na_pagina()\n", "def pagina(usuario_logado=None):\n")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'o _abrir deixa de somar o tempo da página: a linha PASSADA não separa a página do que é comum a todas as abas',
+        "app.py",
+        [("            st.session_state[cronometro.CHAVE_PAGINA] = (\n"
+          "                st.session_state.get(cronometro.CHAVE_PAGINA, 0.0) + _t_abrir.perf_counter() - _t1 + _dt)",
+          "            pass")],
+        None,
+        ["python3", "cronometro.py"],
+    ),
+    (
+        'a passada do Studio deixa de escrever a linha PASSADA no log: o mapa da lentidão some',
+        "app.py",
+        [("        print(cronometro.linha_da_passada(", "        (cronometro.linha_da_passada(")],
+        None,
+        ["python3", "cronometro.py"],
+    ),
+    # ── Devoluções: a tabela do mês e o pyarrow (log de produção, 28/12) ──
+    (
+        'a leitura da aba do Studio volta crua: NF e pedido numéricos chegam como int e a tabela do mês cai',
+        "devolucoes.py",
+        [('    return [normalizar({c: r.get(c, "") for c in COLUNAS}) for r in registros',
+          '    return [{c: r.get(c, "") for c in COLUNAS} for r in registros')],
+        None,
+        ["python3", "devolucoes_tela.py"],
+    ),
+    (
+        'a tabela do mês volta a pôr o valor cru na coluna de texto: int ao lado de texto e ArrowTypeError',
+        "devolucoes_tela.py",
+        [('                r[TITULOS[c]] = "" if v is None else str(v)', '                r[TITULOS[c]] = v')],
+        None,
+        ["python3", "devolucoes_tela.py"],
     ),
 ]
 

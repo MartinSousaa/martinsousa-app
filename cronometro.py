@@ -59,6 +59,38 @@ def zerar():
     st.session_state[CHAVE_T0] = time.perf_counter()
 
 
+CHAVE_PAGINA = "_crono_pagina_s"     # o tempo da página (o `_abrir` do app.py soma aqui)
+CHAVE_GATILHO = "_crono_gatilho"     # quem pediu a passada, quando um callback sabe dizer
+CHAVE_TELA_ANTES = "_crono_tela_antes"
+
+
+def _uma_palavra(t):
+    return "_".join(str(t or "-").split()) or "-"
+
+
+def linha_da_passada(total_s, pagina_s, gatilho, tela):
+    """A linha do log de TODA passada, de TODA tela (Triagem, 28/12: «mapeie
+    todas as abas em que a mesma coisa acontece»). Pura. `comum` = o que o
+    app.py faz em volta da página (menu, sidebar, chat, rascunho) — se ele
+    pesa em todas, a causa é comum e se corrige uma vez. Sem dado pessoal:
+    a tela vem sem o token da URL (`medidor_tela.tela`)."""
+    ms = lambda s: int(round(max(float(s or 0.0), 0.0) * 1000))
+    return (f"PASSADA total={ms(total_s)}ms pagina={ms(pagina_s)}ms "
+            f"comum={ms(max(float(total_s or 0) - float(pagina_s or 0), 0.0))}ms "
+            f"gatilho={_uma_palavra(gatilho)} tela={_uma_palavra(tela)}")
+
+
+def gatilho_da_passada(ss, tela_agora):
+    """`bipe`/`entrada_manual`/… (o callback marcou), `troca_tela` (a tela
+    ou o modo mudou desde a passada anterior) ou `outro`. Consome a marca."""
+    g = ss.pop(CHAVE_GATILHO, None)
+    antes = ss.get(CHAVE_TELA_ANTES)
+    ss[CHAVE_TELA_ANTES] = tela_agora
+    if g:
+        return g
+    return "troca_tela" if antes is not None and antes != tela_agora else "outro"
+
+
 def divisao(total_tela, fontes):
     """(fontes, resto) em segundos. Pura.
 
@@ -176,5 +208,30 @@ if __name__ == "__main__":
        divisao(10, 12) == (10, 0))
     ok("divisao: sem relógio da tela, o resto é zero e as fontes aparecem",
        divisao(0, 3) == (3, 0))
+    # A LINHA DE TODA PASSADA (28/12)
+    ok("linha_da_passada: total, página, comum, gatilho e tela numa linha chave=valor",
+       linha_da_passada(1.2346, 0.4, "troca_tela", "Gestão > Operacional > 📦 Estoque > ⬆ Saída")
+       == "PASSADA total=1235ms pagina=400ms comum=835ms gatilho=troca_tela "
+          "tela=Gestão_>_Operacional_>_📦_Estoque_>_⬆_Saída")
+    _ss_g = {}
+    _g1 = gatilho_da_passada(_ss_g, "A")
+    _g2 = gatilho_da_passada(_ss_g, "A")
+    _g3 = gatilho_da_passada(_ss_g, "B")
+    _ss_g[CHAVE_GATILHO] = "bipe"
+    _g4 = gatilho_da_passada(_ss_g, "B")
+    _g5 = gatilho_da_passada(_ss_g, "B")
+    ok("gatilho_da_passada: 1ª passada e mesma tela = outro; tela/modo mudou = troca_tela; "
+       "a marca do callback vale UMA passada",
+       (_g1, _g2, _g3, _g4, _g5) == ("outro", "outro", "troca_tela", "bipe", "outro"))
+    import ast as _ast_p, os as _os_p
+    _app = open(_os_p.path.join(_os_p.path.dirname(_os_p.path.abspath(__file__)), "app.py"),
+                encoding="utf-8").read()
+    _arv = _ast_p.parse(_app)
+    _chama = lambda nome: [n for n in _ast_p.walk(_arv) if isinstance(n, _ast_p.Call)
+                           and getattr(n.func, "attr", "") == nome]
+    _abrir = next(n for n in _ast_p.walk(_arv) if isinstance(n, _ast_p.FunctionDef) and n.name == "_abrir")
+    ok("app.py: imprime a linha PASSADA de toda passada, e o _abrir soma o tempo da página",
+       len(_chama("linha_da_passada")) == 1 and len(_chama("gatilho_da_passada")) == 1
+       and "CHAVE_PAGINA" in _ast_p.unparse(_abrir))
     print("\nfalhas:", falhas)
     raise SystemExit(1 if falhas else 0)
