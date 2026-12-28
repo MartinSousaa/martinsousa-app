@@ -233,17 +233,100 @@ TITULOS = {"data_solic": "Data solic.", "pedido": "Pedido", "envios": "Envios",
            "nf_devolucao": "NF dev.", "status": "Status"}
 
 
+NUMEROS_TABELA = ("quantidade", "valor", "frete")
+
+
+def linhas_da_tabela(_dv, doMes):
+    """As linhas do `st.dataframe` do mês. Pura.
+
+    CADA COLUNA COM UM TIPO SÓ (28/12): o pyarrow recusa coluna que mistura
+    número e texto («ArrowTypeError: Expected bytes, got a 'int' object —
+    column NF dev.», log de produção). Número é número (Qtd, Valor, Frete, as
+    colunas com formato de R$); o resto é texto, venha a linha de onde vier.
+    """
+    DATAS = ("data_solic", "conferencia")
+    fora = []
+    for l in doMes:
+        r = {}
+        for c in CAMPOS_TABELA:
+            v = l.get(c, "")
+            if c in DATAS:
+                r[TITULOS[c]] = _dv.data_br(v)
+            elif c in NUMEROS_TABELA:
+                r[TITULOS[c]] = _dv.num(v)
+            else:
+                r[TITULOS[c]] = "" if v is None else str(v)
+        fora.append(r)
+    return fora
+
+
 def _tabela(_dv, linhas, mes):
     """As devoluções do mês, só para ler: quem edita é a planilha."""
     doMes = _dv.do_mes(linhas, mes)
     st.markdown(f"##### As devoluções de {_rotulo_mes(mes)}")
-    DATAS = ("data_solic", "conferencia")
     st.dataframe(
-        [{TITULOS[c]: (_dv.data_br(l.get(c)) if c in DATAS else l.get(c, ""))
-          for c in CAMPOS_TABELA} for l in doMes],
+        linhas_da_tabela(_dv, doMes),
         hide_index=True, use_container_width=True,
         column_config={
             "Valor": st.column_config.NumberColumn(format="R$ %.2f"),
             "Frete": st.column_config.NumberColumn(format="R$ %.2f")})
 
 
+if __name__ == "__main__":
+    # A TABELA DO MÊS NÃO CAI COM NÚMERO NA COLUNA DE TEXTO (28/12), pela
+    # cadeia: a aba do Studio crua (get_all_records devolve int) → carregar →
+    # do_mes → linhas_da_tabela → o MESMO pyarrow que o st.dataframe usa.
+    import sys
+    import pandas as _pd
+    import pyarrow as _pa
+    import devolucoes as _dv
+    falhas = 0
+
+    def ok(nome, cond):
+        global falhas
+        falhas += not cond
+        print(("ok    " if cond else "FALHA ") + nome)
+
+    class _AbaCrua:
+        def get_all_records(self):
+            return [
+                {**{c: "" for c in _dv.COLUNAS}, "id": "d1", "data_solic": "2026-12-10", "pedido": 2000012345678,
+                 "nf_devolucao": 4521, "sku": 3500, "produto": "Porta 2 Relógio + Jóias", "quantidade": 1,
+                 "valor": 59.9, "frete": "", "status": 7, "envios": 12},
+                {**{c: "" for c in _dv.COLUNAS}, "id": "d2", "data_solic": "2026-12-11", "pedido": "MLB-99",
+                 "nf_devolucao": "NF 0012", "sku": "MS-3500", "produto": "Caneca (P) + tampa?",
+                 "quantidade": "2", "valor": "12,50", "frete": "8,90", "status": "Aberta"}]
+    _o = (_dv._aba, _dv.do_controle_ms)
+    try:
+        _dv._aba = lambda: _AbaCrua()
+        _dv.do_controle_ms = lambda limite=None: ([], ["Não consegui ler «X»: fora do ar"])
+        _dv.carregar_tudo.clear()
+        _linhas = _dv.carregar_tudo()[0]
+    finally:
+        _dv._aba, _dv.do_controle_ms = _o
+        _dv.carregar_tudo.clear()
+    _tab = linhas_da_tabela(_dv, _dv.do_mes(_linhas, "2026-12"))
+    try:
+        _pa.Table.from_pandas(_pd.DataFrame(_tab))
+        _arrow, _erro = True, ""
+    except Exception as e:
+        _arrow, _erro = False, f"{type(e).__name__}: {e}"
+    ok(f"tabela do mês: NF, pedido e SKU numéricos ao lado de texto não derrubam o pyarrow {_erro}",
+       _arrow and len(_tab) == 2)
+    ok("tabela do mês: texto é texto, número é número (NF 4521 → '4521'; Valor 12,50 → 12.5)",
+       _tab[0]["NF dev."] == "4521" and _tab[0]["Pedido"] == "2000012345678" and _tab[1]["Valor"] == 12.5
+       and _tab[1]["Qtd"] == 2.0 and _tab[1]["Produto"] == "Caneca (P) + tampa?")
+    # CADA DEFESA SOZINHA (regra 4): a leitura normaliza, e a tabela aguenta
+    # até a linha CRUA — tirar uma delas tem de aparecer aqui.
+    ok("leitura do Studio: NF, pedido, SKU, envios e status chegam como TEXTO",
+       all(isinstance(l[c], str) for l in _linhas
+           for c in ("nf_devolucao", "pedido", "sku", "envios", "status")))
+    _crua = [dict(r) for r in _AbaCrua().get_all_records()]
+    try:
+        _pa.Table.from_pandas(_pd.DataFrame(linhas_da_tabela(_dv, _crua)))
+        _arrow_cru = True
+    except Exception:
+        _arrow_cru = False
+    ok("tabela do mês: até a linha CRUA (int ao lado de texto) passa no pyarrow", _arrow_cru)
+    print("\nfalhas:", falhas)
+    sys.exit(1 if falhas else 0)
