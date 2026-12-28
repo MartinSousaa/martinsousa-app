@@ -7225,9 +7225,23 @@ MUTACOES = [
     (
         'para_ler deixa de guardar a aba: toda leitura vencida volta a pagar o worksheet() (28/12)',
         "sheets.py",
-        [("    if e is not None and t - e[0] < TTL_ABA_LEITURA_S:\n        return e[1]\n", "")],
+        [("            and t - e[0] < TTL_ABA_LEITURA_S):\n        return e[1]\n", "            and False):\n        return e[1]\n")],
         None,
         ["python3", "sheets.py"],
+    ),
+    (
+        'a aba guardada de um cenario (outra planilha) volta a vazar para o seguinte (28/12)',
+        "sheets.py",
+        [("e[2] is abrir and e[3] is planilha", "e[2] is abrir")],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
+        'para_ler volta a chamar planilha() e o auto-teste chega a planilha de verdade (28/12)',
+        "sheets.py",
+        [("    chave = f\"{getattr(abrir, '__module__', '')}", "    planilha()\n    chave = f\"{getattr(abrir, '__module__', '')}")],
+        None,
+        ["python3", "checar_autoteste.py"],
     ),
     (
         'o leitor dos saldos volta a abrir a aba a cada leitura em vez de para_ler (28/12)',

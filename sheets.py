@@ -211,21 +211,19 @@ def para_ler(abrir, agora=None):
     """A aba que `abrir()` devolve, guardada por processo para LEITURA."""
     import time
     t = (agora or time.monotonic)()
-    # O PRÓPRIO objeto da função entra na chave: trocar o `_aba` do módulo (o
-    # que os auto-testes fazem, de uma aba falsa para outra) é outra aba.
-    # E a PLANILHA aberta também: em produção é sempre o mesmo objeto
-    # (`cache_resource`); os verificadores trocam `planilha` por um duplo a
-    # cada cenário, e a aba de um cenário não pode vazar para o seguinte.
-    try:
-        _pl = id(planilha())
-    except Exception:
-        _pl = None
-    chave = (f"{getattr(abrir, '__module__', '')}.{getattr(abrir, '__qualname__', '')}", id(abrir), _pl)
+    # A entrada só vale para o MESMO `abrir` e a MESMA função `planilha`
+    # (comparados por `is`, e guardados na entrada, para o id não ser
+    # reaproveitado): trocar o `_aba` do módulo (o que os auto-testes fazem)
+    # ou o `planilha` (o que os cenários do `checar_tela` fazem) é outra aba.
+    # `planilha` NÃO é chamada aqui: chamar levaria o auto-teste à planilha
+    # de verdade (`checar_autoteste`, 28/12).
+    chave = f"{getattr(abrir, '__module__', '')}.{getattr(abrir, '__qualname__', '')}"
     e = _ABAS_LEITURA.get(chave)
-    if e is not None and t - e[0] < TTL_ABA_LEITURA_S:
+    if (e is not None and e[2] is abrir and e[3] is planilha
+            and t - e[0] < TTL_ABA_LEITURA_S):
         return e[1]
     aba = abrir()
-    _ABAS_LEITURA[chave] = (t, aba)
+    _ABAS_LEITURA[chave] = (t, aba, abrir, planilha)
     return aba
 
 
@@ -406,6 +404,8 @@ if __name__ == "__main__":
         para_ler(_falha_t)
     except RuntimeError:
         pass
+    ok("para_ler: abertura que falhou não é guardada",
+       not [k for k in _ABAS_LEITURA if k.endswith("_falha_t")])
     _orig_pl_t = planilha
     _abertas.clear()
     _ABAS_LEITURA.clear()
@@ -419,8 +419,6 @@ if __name__ == "__main__":
         globals()["planilha"] = _orig_pl_t
         _ABAS_LEITURA.clear()
     ok("para_ler: outra planilha (o duplo de outro cenário) é outra aba", len(_abertas) == 2)
-    ok("para_ler: abertura que falhou não é guardada",
-       not [k for k in _ABAS_LEITURA if k[0].endswith("_falha_t")])
 
     # A CADEIA REAL (Forma 7): o `carregar` de verdade do saldos, com o cache
     # dele limpo entre as duas leituras — o `_aba` do módulo só roda uma vez.
