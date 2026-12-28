@@ -238,7 +238,7 @@ def _aba():
 def carregar():
     """{(grade, item, 'AAAA-MM'): valor}. Vazio quando a aba falha."""
     try:
-        registros = _aba().get_all_records(value_render_option="UNFORMATTED_VALUE")
+        registros = __import__("sheets").para_ler(_aba).get_all_records(value_render_option="UNFORMATTED_VALUE")
     except Exception:
         return {}
     fora = {}

@@ -430,7 +430,7 @@ def _aba():
 def carregar_feitos():
     """(chaves marcadas, erro). Falha não apaga a tela: volta vazio e diz."""
     try:
-        regs = _aba().get_all_records()
+        regs = __import__("sheets").para_ler(_aba).get_all_records()
     except Exception as e:
         return frozenset(), type(e).__name__
     return frozenset(str(r.get("chave") or "").strip() for r in regs

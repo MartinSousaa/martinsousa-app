@@ -140,7 +140,7 @@ def mes_chave(v):
 def carregar():
     """{"AAAA-MM": {"meta", "informado", "observacao"}}. {} em qualquer falha."""
     try:
-        registros = _aba().get_all_records()
+        registros = __import__("sheets").para_ler(_aba).get_all_records()
     except Exception:
         return {}
     fora = {}
@@ -166,7 +166,7 @@ def linhas_cruas():
     por clique, em cima de uma tela que o dono usa digitando.
     """
     try:
-        return list(_aba().get_all_records())
+        return list(__import__("sheets").para_ler(_aba).get_all_records())
     except Exception:
         return []
 

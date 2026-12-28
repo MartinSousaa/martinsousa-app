@@ -772,6 +772,9 @@ def main():
         # Caches e memorias de consulta: a resposta e a mesma para todo mundo.
         "auth.py:_ULTIMOS_USUARIOS_OK": "lista de usuarios da planilha, igual para todos",
         "batidas.py:_CACHE": "cache da RHiD com chave propria",
+        # A aba aberta para LER (28/12): o objeto da aba e da planilha da
+        # empresa, o mesmo para todos; ninguem grava por ele.
+        "sheets.py:_ABAS_LEITURA": "objeto da aba so para leitura, o mesmo para todos (a planilha e uma so)",
         # A aba `lancamentos` e da empresa: a 13a coluna nasce uma vez por
         # processo, para todos (21/12).
         "lancamentos.py:_COLUNAS_OK": "a aba ja tem a 13a coluna (justificativa); igual para todos",
