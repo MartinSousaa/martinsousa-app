@@ -2421,6 +2421,17 @@ try:
 except Exception:
     pass
 
+# O cronômetro do bipe do Estoque (Triagem, 28/12): a linha BIPE_TEMPO /
+# PASSADA_ESTOQUE no log, com a passada INTEIRA (o chat incluído). Só se o
+# Estoque já foi carregado nesta vida do processo: as outras telas não pagam
+# o import.
+try:
+    _et_crono = _sys_app.modules.get("estoque_tela")
+    if _et_crono is not None:
+        _et_crono.fechar_cronometro(st.session_state.get(cronometro.CHAVE_T0))
+except Exception:
+    pass
+
 
 # ── Grava o trabalho no fim de cada passada ──────────────────────────────────
 #

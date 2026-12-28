@@ -252,6 +252,78 @@ def receita_txt(k, por_id):
 
 # ── estado ───────────────────────────────────────────────────────────────────
 
+# ── O CRONÔMETRO DO BIPE (Triagem, 28/12) ───────────────────────────────────
+# Dono: «estou dando baixa e ainda está extremamente lento». A bancada dizia
+# 0,2-0,3 s; em produção ninguém tinha medido. Cada bipe escreve UMA linha no
+# stdout (o log do Railway), do início do callback ao FIM da passada — a
+# página inteira, com o menu e o chat, porque quem fecha é o fim do `app.py`
+# (`fechar_cronometro`). Sem dado pessoal: tempos e o modo. Só registra; não
+# muda nada do que o bipe faz.
+import time as _tm_crono
+
+CHAVE_CRONO_BIPE = "_est_crono_bipe"
+CHAVE_PASSADA_ESTOQUE = "_est_passada_estoque"
+
+
+def _crono_inicio():
+    st.session_state[CHAVE_CRONO_BIPE] = {"t0": _tm_crono.perf_counter(), "etapas": {},
+                                         "modo": str(st.session_state.get("est_modo") or "")}
+
+
+class _etapa:
+    """`with _etapa("carregar"):` — soma o tempo no bipe em curso (se houver)."""
+
+    def __init__(self, nome):
+        self.nome = nome
+
+    def __enter__(self):
+        self.t = _tm_crono.perf_counter()
+        return self
+
+    def __exit__(self, *_e):
+        cr = st.session_state.get(CHAVE_CRONO_BIPE)
+        if isinstance(cr, dict) and "t_cb" not in cr:
+            cr["etapas"][self.nome] = cr["etapas"].get(self.nome, 0.0) + _tm_crono.perf_counter() - self.t
+        return False
+
+
+ETAPAS_DO_BIPE = ("carregar", "itens", "enfileirar", "saldos", "aviso")
+
+
+def _modo_no_log(modo):
+    """O modo numa palavra só: o log é `chave=valor` separado por espaço, e
+    «⬆ Saída» partiria a linha em dois campos. Pura."""
+    return "_".join(str(modo or "-").split()) or "-"
+
+
+def linha_do_bipe(cr, t_fim):
+    """A linha do log de um bipe. Pura. render = do fim do callback ao fim da
+    passada (o redesenho da página inteira)."""
+    ms = lambda s: int(round(max(s, 0.0) * 1000))
+    t_cb = cr.get("t_cb", t_fim)
+    partes = [f"total={ms(t_fim - cr['t0'])}ms"]
+    partes += [f"{e}={ms(cr['etapas'].get(e, 0.0))}ms" for e in ETAPAS_DO_BIPE]
+    partes += [f"render={ms(t_fim - t_cb)}ms", f"modo={_modo_no_log(cr.get('modo'))}"]
+    return "BIPE_TEMPO " + " ".join(partes)
+
+
+def fechar_cronometro(t0_passada=None):
+    """No FIM do app.py: imprime a linha do bipe desta passada, ou a da
+    passada do Estoque sem bipe. Nunca levanta."""
+    try:
+        ss = st.session_state
+        agora = _tm_crono.perf_counter()
+        cr = ss.pop(CHAVE_CRONO_BIPE, None)
+        no_estoque = ss.pop(CHAVE_PASSADA_ESTOQUE, False)
+        if isinstance(cr, dict) and cr.get("visto"):
+            print(linha_do_bipe(cr, agora), flush=True)
+        elif no_estoque and t0_passada:
+            print(f"PASSADA_ESTOQUE total={int(round((agora - t0_passada) * 1000))}ms "
+                  f"modo={_modo_no_log(ss.get('est_modo'))}", flush=True)
+    except Exception:
+        pass
+
+
 def _ao_bipar():
     """O leitor terminou o bipe (Enter). Guarda o código e limpa a barra.
 
@@ -271,8 +343,19 @@ def _ao_bipar():
     cod = E.limpar_codigo(bruto)
     if not cod:
         return
+    _crono_inicio()
     try:
-        lido = E.carregar()
+        _ao_bipar_cod(ss, bruto, cod)
+    finally:
+        cr = ss.get(CHAVE_CRONO_BIPE)
+        if isinstance(cr, dict):
+            cr["t_cb"] = _tm_crono.perf_counter()
+
+
+def _ao_bipar_cod(ss, bruto, cod):
+    try:
+        with _etapa("carregar"):
+            lido = E.carregar()
         prods, _m, codigos = lido
     except Exception:
         lido, prods, codigos = None, None, []
@@ -2309,16 +2392,19 @@ def _baixar(itens, destino, quem, rotulo, full=None, movs=None):
     linhas = E.linhas_de_saida(itens, destino, quem, _quando(), obs=rotulo, full=full or "", movs=movs)
     if not linhas:
         return None
-    E.enfileirar_movimentos(linhas)
+    with _etapa("enfileirar"):
+        E.enfileirar_movimentos(linhas)
     lote = linhas[0]["lote"]
     st.session_state.setdefault("est_sessao", []).append(lote)
-    saldo = E.saldos(movs + linhas)
+    with _etapa("saldos"):
+        saldo = E.saldos(movs + linhas)
     zerados = [E.nome_completo(p) for p, _q in itens if saldo.get((p["id"], E.FISICO), 0) <= 0]
     para = f" → {E.NOME_LOCAL.get(full, 'Full')}" if destino == E.ENVIO_FULL else ""
     msg = f"✓ Saiu{para}: {rotulo}"
     if zerados:
         msg += " · ⚠️ estoque físico ZEROU: " + ", ".join(zerados)
-    _avisar(msg, False)
+    with _etapa("aviso"):
+        _avisar(msg, False)
     return lote
 
 
@@ -2394,7 +2480,8 @@ def _bipe_na_saida(cod, lido=None):
     ss.pop("est_kit_pergunta", None)
     try:
         prods, movs, codigos = lido or E.carregar()
-        itens, variacoes = E.itens_do_bipe(prods, codigos, cod)
+        with _etapa("itens"):
+            itens, variacoes = E.itens_do_bipe(prods, codigos, cod)
         if variacoes:
             ss["est_janela"] = cod           # vários modelos: a tela pergunta qual
             return
@@ -4952,7 +5039,20 @@ def filtrar_pendentes(linhas, pendentes, ligado):
     return [l for l in linhas if str(l["produto"]["id"]) in ids]
 
 
+def _crono_na_pagina():
+    """O cronômetro (28/12): bipe aberto e ainda não visto é DESTA passada;
+    já visto é de uma passada interrompida, e sai sem virar linha de log."""
+    _cr = st.session_state.get(CHAVE_CRONO_BIPE)
+    if isinstance(_cr, dict):
+        if _cr.get("visto"):
+            st.session_state.pop(CHAVE_CRONO_BIPE, None)
+        else:
+            _cr["visto"] = True
+    st.session_state[CHAVE_PASSADA_ESTOQUE] = True
+
+
 def pagina(usuario_logado=None):
+    _crono_na_pagina()
     _pagina_do_modo(usuario_logado)
     # A MARCA DO FIM DA PASSADA (25/12): a escuta do bipe (`_ESCUTA`) só
     # manda o próximo bipe quando este número muda — a passada do anterior
@@ -6673,5 +6773,54 @@ if __name__ == "__main__":
        and not any(_cod_c(r) for r in ("Nome da variação", "Produto", "Fornecedor", "Observação",
                                         "Custo da unidade", "Nome do kit", "Onde você vai contar"))
        and "eCodigo(document.activeElement)" in _ESCUTA and "ROTULO_JS" not in _ESCUTA)
+    # O CRONÔMETRO DO BIPE (Triagem, 28/12), pela cadeia: a barra → o callback
+    # de verdade → a página → o fim do app.py. Só a planilha é trocada.
+    import io as _io_c, contextlib as _ctx_c, re as _re_cr
+    _pc = E.linhas_de_produto("2000000001456", "P07P1", "Carimbeiras (P) + Tinta?", 3.9, [("", "")], "l", "x")
+    _o_c = (E.carregar, E.enfileirar_movimentos, st.session_state)
+    _saida_c = _io_c.StringIO()
+    try:
+        E.carregar = lambda: (list(_pc), E.linhas_de_entrada([(_pc[0], 5)], "l", "x"), [])
+        E.enfileirar_movimentos = lambda l: len(l)
+        st.session_state = {"est_dest": "🛒 Venda", "est_quem": "leo", "est_modo": "⬆ Saída",
+                            "est_bipe": "2000000001456"}
+        _t0_c = _tm_crono.perf_counter()
+        _ao_bipar()
+        _crono_na_pagina()
+        with _ctx_c.redirect_stdout(_saida_c):
+            fechar_cronometro(_t0_c)
+            fechar_cronometro(_t0_c)              # a 2ª passada não repete a linha
+        _l1 = _saida_c.getvalue().strip().split("\n")
+        # passada do Estoque sem bipe
+        _saida_c2 = _io_c.StringIO()
+        _crono_na_pagina()
+        with _ctx_c.redirect_stdout(_saida_c2):
+            fechar_cronometro(_tm_crono.perf_counter() - 0.25)
+        # passada interrompida: o bipe que ficou aberto e já visto não vira linha
+        st.session_state["est_bipe"] = "2000000001456"
+        _ao_bipar()
+        _crono_na_pagina()                    # a passada do bipe começou…
+        _crono_na_pagina()                    # …e morreu: a próxima o descarta
+        _saida_c3 = _io_c.StringIO()
+        with _ctx_c.redirect_stdout(_saida_c3):
+            fechar_cronometro(None)
+    finally:
+        E.carregar, E.enfileirar_movimentos, st.session_state = _o_c
+    _campos_c = dict(x.split("=", 1) for x in _l1[0].split()[1:]) if _l1 and _l1[0] else {}
+    ok(f"cronômetro: um bipe = UMA linha BIPE_TEMPO com o total e as etapas, sem dado pessoal ({_l1})",
+       len(_l1) == 1 and _l1[0].startswith("BIPE_TEMPO ")
+       and all(k in _campos_c for k in ("total", "carregar", "itens", "enfileirar", "saldos", "aviso", "render"))
+       and all(_re_cr.fullmatch(r"\d+ms", _campos_c[k]) for k in ("total", "render"))
+       and _campos_c.get("modo") == "⬆_Saída" and "leo" not in _l1[0] and "Carimbeiras" not in _l1[0]
+       and int(_campos_c["total"][:-2]) >= int(_campos_c["render"][:-2]))
+    ok(f"cronômetro: passada do Estoque sem bipe = PASSADA_ESTOQUE ({_saida_c2.getvalue().strip()})",
+       _re_cr.fullmatch(r"PASSADA_ESTOQUE total=2[0-9]{2}ms modo=⬆_Saída", _saida_c2.getvalue().strip()) is not None)
+    ok("cronômetro: bipe de passada interrompida não vira linha de log",
+       "BIPE_TEMPO" not in _saida_c3.getvalue())
+    ok("cronômetro: a página marca o bipe como DESTA passada antes de desenhar",
+       _insp.getsource(pagina).index("_crono_na_pagina()") < _insp.getsource(pagina).index("_pagina_do_modo("))
+    ok("cronômetro: o fim do app.py fecha a conta (a página inteira, com o chat)",
+       "_et_crono.fechar_cronometro(" in open(_os_iso.path.join(_os_iso.path.dirname(_os_iso.path.abspath(__file__)),
+                                                                 "app.py"), encoding="utf-8").read())
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

@@ -7257,6 +7257,20 @@ MUTACOES = [
         "",
         ["python3", "conferir.py", "--autoteste"],
     ),
+    (
+        'o fim do app.py deixa de fechar o cronômetro do bipe: o log de produção fica sem BIPE_TEMPO',
+        "app.py",
+        [("        _et_crono.fechar_cronometro(st.session_state.get(cronometro.CHAVE_T0))\n", "        pass\n")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'a página deixa de marcar o bipe como desta passada: a linha BIPE_TEMPO nunca sai',
+        "estoque_tela.py",
+        [("def pagina(usuario_logado=None):\n    _crono_na_pagina()\n", "def pagina(usuario_logado=None):\n")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
 ]
 
 
