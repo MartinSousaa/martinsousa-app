@@ -7287,6 +7287,22 @@ MUTACOES = [
         None,
         ["python3", "cronometro.py"],
     ),
+    # ── Devoluções: a tabela do mês e o pyarrow (log de produção, 28/12) ──
+    (
+        'a leitura da aba do Studio volta crua: NF e pedido numéricos chegam como int e a tabela do mês cai',
+        "devolucoes.py",
+        [('    return [normalizar({c: r.get(c, "") for c in COLUNAS}) for r in registros',
+          '    return [{c: r.get(c, "") for c in COLUNAS} for r in registros')],
+        None,
+        ["python3", "devolucoes_tela.py"],
+    ),
+    (
+        'a tabela do mês volta a pôr o valor cru na coluna de texto: int ao lado de texto e ArrowTypeError',
+        "devolucoes_tela.py",
+        [('                r[TITULOS[c]] = "" if v is None else str(v)', '                r[TITULOS[c]] = v')],
+        None,
+        ["python3", "devolucoes_tela.py"],
+    ),
 ]
 
 
