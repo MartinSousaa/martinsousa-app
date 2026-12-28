@@ -497,7 +497,8 @@ AMOSTRA_REAL = {"versao": 1, "gerado_em": "2026-12-28T12:20:00-03:00", "linhas":
 ]}
 
 
-def _autoteste():
+if __name__ == "__main__":
+    import sys
     import copy
     falhas = []
 
@@ -585,6 +586,8 @@ def _autoteste():
     cl2 = classificar(normalizar(extra), hoje)
     ok("subiu nos últimos 7 dias: entra a de ontem e não a de 10 dias atrás",
        nomes(cl2["subiu"]) == ["Subiu ontem "], nomes(cl2["subiu"]))
+    ok("a janela do rodapé é a do layout aprovado: 7 dias, e o prazo vermelho a 3",
+       DIAS_SUBIU == 7 and DIAS_ALERTA == 3 and MOSTRAR_PARADO == 5)
     ok("parado fora daqui: «Parado externo», e ela sai do «Em desenvolvimento»",
        nomes(cl2["fora"]) == ["Itaú: extrat"]
        and "Itaú: extrat" not in nomes(cl2["desenvolvimento"]))
@@ -676,9 +679,4 @@ def _autoteste():
            for t in _ast.walk(_pag)))
 
     print(f"\nfalhas: {len(falhas)}")
-    return 1 if falhas else 0
-
-
-if __name__ == "__main__":
-    import sys
-    sys.exit(_autoteste())
+    sys.exit(1 if falhas else 0)
