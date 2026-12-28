@@ -7067,8 +7067,8 @@ MUTACOES = [
     (
         'o bipe da Saída volta a gravar SÍNCRONO: a barra espera as três idas à rede antes do próximo bipe',
         "estoque_tela.py",
-        [("    if not linhas:\n        return None\n    E.enfileirar_movimentos(linhas)",
-          "    if not linhas:\n        return None\n    E.gravar_movimentos(linhas)")],
+        [("    with _etapa(\"enfileirar\"):\n        E.enfileirar_movimentos(linhas)",
+          "    with _etapa(\"enfileirar\"):\n        E.gravar_movimentos(linhas)")],
         None,
         ["python3", "estoque_tela.py"],
     ),
