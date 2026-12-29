@@ -188,6 +188,91 @@ def planilha():
     return gc.open(esperado)
 
 
+# ── A aba SÓ PARA LER (28/12) ───────────────────────────────────────────────
+#
+# `planilha().worksheet(nome)` NÃO é de graça: é um `fetch_sheet_metadata`, uma
+# ida ao Google, antes de cada `get_all_records`. Nos leitores com cache isso
+# dobrava o custo de toda leitura vencida.
+#
+# POR QUE SÓ PARA LER, e não para todo mundo: o objeto da aba carrega
+# `row_count`/`col_count` do instante em que foi aberto. Quem LÊ não usa isso
+# (a leitura é pelo TÍTULO da aba). Quem ESCREVE usa — `indice_anuncios.gravar_aba`
+# limpa as linhas até `row_count`, e a rotina das 3h15 (OUTRO processo)
+# redimensiona a mesma aba: com o objeto guardado, sobrariam linhas velhas.
+# Por isso quem grava continua abrindo a aba na hora.
+#
+# `abrir` é o `_aba` do próprio módulo (que CRIA a aba quando ela não existe);
+# falhou, nada é guardado e o erro sobe como antes.
+TTL_ABA_LEITURA_S = 1800
+_ABAS_LEITURA = {}
+
+
+def para_ler(abrir, agora=None):
+    """A aba que `abrir()` devolve, guardada por processo para LEITURA."""
+    import time
+    t = (agora or time.monotonic)()
+    # A entrada só vale para o MESMO `abrir` e a MESMA função `planilha`
+    # (comparados por `is`, e guardados na entrada, para o id não ser
+    # reaproveitado): trocar o `_aba` do módulo (o que os auto-testes fazem)
+    # ou o `planilha` (o que os cenários do `checar_tela` fazem) é outra aba.
+    # `planilha` NÃO é chamada aqui: chamar levaria o auto-teste à planilha
+    # de verdade (`checar_autoteste`, 28/12).
+    chave = f"{getattr(abrir, '__module__', '')}.{getattr(abrir, '__qualname__', '')}"
+    e = _ABAS_LEITURA.get(chave)
+    if (e is not None and e[2] is abrir and e[3] is planilha
+            and t - e[0] < TTL_ABA_LEITURA_S):
+        return e[1]
+    aba = abrir()
+    _ABAS_LEITURA[chave] = (t, aba, abrir, planilha)
+    return aba
+
+
+def abas_sem_para_ler(raiz="."):
+    """[arquivo:linha] de leitor com `cache_data` que chama `_aba().get_all_*`
+    quando o `_aba` do módulo é SIMPLES: sem `cache_resource` e sem nada além
+    de abrir a aba (ou criá-la, no ramo de aba inexistente). Por AST."""
+    import ast
+    import os
+    ef = {"row_values", "update", "add_cols", "update_cell", "append_row",
+          "append_rows", "garantir_colunas", "resize", "batch_update",
+          "col_values", "insert_row"}
+    fora = []
+    for nome in sorted(os.listdir(raiz)):
+        if not nome.endswith(".py") or nome.startswith("checar_") or nome in ("estoque.py",):
+            continue
+        try:
+            arv = ast.parse(open(os.path.join(raiz, nome), encoding="utf-8").read())
+        except Exception:
+            continue
+        simples = set()
+        for n in arv.body:
+            if isinstance(n, ast.FunctionDef) and n.name.startswith("_aba") and not n.args.args:
+                if any("cache_resource" in ast.unparse(d) for d in n.decorator_list):
+                    continue
+                corpo = ast.parse(ast.unparse(n))
+                for t in ast.walk(corpo):
+                    if isinstance(t, ast.Try):
+                        t.handlers = []
+                chamadas = {c.func.attr for c in ast.walk(corpo)
+                            if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)}
+                chamadas |= {c.func.id for c in ast.walk(corpo)
+                             if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+                if "worksheet" in chamadas and not (chamadas & ef):
+                    simples.add(n.name)
+        for n in ast.walk(arv):
+            if not (isinstance(n, ast.FunctionDef)
+                    and any("cache_data" in ast.unparse(d) for d in n.decorator_list)):
+                continue
+            for c in ast.walk(n):
+                if (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                        and c.func.attr in ("get_all_records", "get_all_values")
+                        and isinstance(c.func.value, ast.Call)
+                        and isinstance(c.func.value.func, ast.Name)
+                        and c.func.value.func.id in simples):
+                    fora.append(f"{nome}:{c.lineno}")
+    return fora
+
+
 # ── Conferência ──────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import sys
@@ -297,6 +382,71 @@ if __name__ == "__main__":
        issubclass(_cliente_http(), _gs.HTTPClient)
        and "_cliente_http()" in open(__file__, encoding="utf-8").read()
        .split("def cliente():")[1].split("return gc")[0])
+
+    # ── A aba SÓ PARA LER (28/12) ──────────────────────────────────────────
+    _abertas = []
+
+    def _abrir_t():
+        _abertas.append(1)
+        return "ABA"
+    _relogio = [100.0]
+    _ABAS_LEITURA.clear()
+    para_ler(_abrir_t, agora=lambda: _relogio[0])
+    para_ler(_abrir_t, agora=lambda: _relogio[0])
+    ok("para_ler: duas leituras, UMA abertura da aba", len(_abertas) == 1)
+    _relogio[0] += TTL_ABA_LEITURA_S + 1
+    para_ler(_abrir_t, agora=lambda: _relogio[0])
+    ok("para_ler: vencido o prazo, abre de novo", len(_abertas) == 2)
+
+    def _falha_t():
+        raise RuntimeError("aba fora")
+    try:
+        para_ler(_falha_t)
+    except RuntimeError:
+        pass
+    ok("para_ler: abertura que falhou não é guardada",
+       not [k for k in _ABAS_LEITURA if k.endswith("_falha_t")])
+    _orig_pl_t = planilha
+    _abertas.clear()
+    _ABAS_LEITURA.clear()
+    try:
+        _pl_a, _pl_b = object(), object()
+        globals()["planilha"] = lambda: _pl_a
+        para_ler(_abrir_t)
+        globals()["planilha"] = lambda: _pl_b
+        para_ler(_abrir_t)
+    finally:
+        globals()["planilha"] = _orig_pl_t
+        _ABAS_LEITURA.clear()
+    ok("para_ler: outra planilha (o duplo de outro cenário) é outra aba", len(_abertas) == 2)
+
+    # A CADEIA REAL (Forma 7): o `carregar` de verdade do saldos, com o cache
+    # dele limpo entre as duas leituras — o `_aba` do módulo só roda uma vez.
+    import saldos as _sal_t
+
+    class _AbaT:
+        def get_all_records(self, *a, **k):
+            return []
+    _orig_aba_t, _ab_cont = _sal_t._aba, []
+    _sal_t._aba = lambda: (_ab_cont.append(1), _AbaT())[1]
+    try:
+        _ABAS_LEITURA.clear()
+        _sal_t.carregar.clear()
+        _sal_t.carregar()
+        _sal_t.carregar.clear()
+        _sal_t.carregar()
+    finally:
+        _sal_t._aba = _orig_aba_t
+        _ABAS_LEITURA.clear()
+    ok("saldos.carregar (cadeia real): duas leituras vencidas, UMA ida ao worksheet",
+       len(_ab_cont) == 1)
+
+    # O MECANISMO EM TODO O STUDIO: leitor com `cache_data` que abre a aba por
+    # um `_aba()` simples (sem cache_resource, sem nada além de abrir/criar)
+    # tem de passar por `para_ler`. Os `_aba` que ARRUMAM o cabeçalho a cada
+    # chamada ficam de fora de propósito (a arrumação acontece na leitura).
+    _faltam = abas_sem_para_ler(_raiz_s)
+    ok(f"todo leitor com cache de aba simples passa por para_ler: {_faltam}", not _faltam)
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

@@ -281,7 +281,7 @@ def _aba():
 @st.cache_data(ttl=120)
 def carregar():
     try:
-        registros = _aba().get_all_records()
+        registros = __import__("sheets").para_ler(_aba).get_all_records()
     except Exception:
         return []
     return [{c: r.get(c, "") for c in COLUNAS}

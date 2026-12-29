@@ -481,7 +481,7 @@ def _limpar_caches():
 def carregar():
     """[{...}] da aba. Lista vazia em qualquer falha."""
     try:
-        registros = _aba().get_all_records()
+        registros = __import__("sheets").para_ler(_aba).get_all_records()
     except Exception:
         return []
     fora = []
