@@ -380,7 +380,7 @@ def bytes_da_analise():
     return dados, ""
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@__import__("pre_leitura").copia(3600)
 def nomes_da_analise():
     """({código: título}, erro) da planilha da Análise de Anúncios. Baixada
     no máximo uma vez por hora, e só quando falta nome."""

@@ -819,6 +819,10 @@ def main():
         # guardar uma copia por pessoa multiplicaria a memoria sem mudar o dado.
         "pre_carga.py:_ESTADO": "copia das abas do Excel vinda do servico da TV, igual para todos",
         "pre_carga.py:_SENHA": "senha derivada do token do Trello da empresa, igual para todos",
+        # A pré-leitura (29/12): as cópias das abas da empresa, as mesmas para
+        # todos, e a thread que as renova — uma por processo.
+        "pre_leitura.py:_ESTADO": "a thread de renovacao das copias e o dia do ultimo aquecimento, iguais para todos",
+        "pre_leitura.py:_REGISTRO": "as leituras com copia (uma por funcao decorada), iguais para todos",
         "bling_api.py:_CACHE": "token do Bling, da conta e nao da pessoa",
         "bling_api.py:_CANAIS_CACHE": "canais de venda da conta",
         "bling_api.py:_MES_CACHE": "faturamento do mes, com chave de mes",

@@ -171,7 +171,7 @@ def registrar_atividade(usuario, tipo, produto, resumo,
         return False
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def carregar_atividades():
     aba = _aba()
     import time as _t_crono

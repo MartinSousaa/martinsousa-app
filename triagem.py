@@ -378,7 +378,7 @@ def apagar_triagem(id_triagem):
         return False, f"Não consegui apagar a triagem: {e}"
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def carregar_triagens():
     try:
         aba = _aba()

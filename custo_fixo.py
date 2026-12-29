@@ -165,7 +165,7 @@ def _num(v, padrao=0.0):
         return padrao
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@__import__("pre_leitura").copia(600)
 def carregar(aba_nome):
     """DataFrame da grade. Vazio quando a aba não existe ou falha."""
     try:

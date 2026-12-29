@@ -157,7 +157,7 @@ def gravar(lista, quem, aba=None, agora=None):
     return True, ""
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@__import__("pre_leitura").copia(3600)
 def lista_de_exclusoes():
     """(lista, erro, enviado_em, enviado_por) — da aba do Studio."""
     try:

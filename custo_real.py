@@ -234,7 +234,7 @@ def _aba():
         return aba
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@__import__("pre_leitura").copia(300)
 def carregar():
     """{(grade, item, 'AAAA-MM'): valor}. Vazio quando a aba falha."""
     try:

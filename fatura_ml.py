@@ -831,7 +831,7 @@ def _aba():
         return nova
 
 
-@st.cache_data(ttl=120)
+@__import__("pre_leitura").copia(120)
 def carregar():
     """[{...}] dos casos gravados. Lista vazia em qualquer falha."""
     try:

@@ -50,7 +50,7 @@ def _aba():
         return aba
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def carregar() -> dict:
     """{nome_da_coluna: {"prioridade": int, "tempo_min": int, "espera_h": int|None}}.
 
@@ -139,7 +139,7 @@ def _aba_ocultas():
         return aba
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def ocultas() -> set:
     """Colunas que o gestor mandou sumir da tela de configuração.
 
@@ -211,3 +211,41 @@ def remover(nome_coluna):
     if celula:
         aba.delete_rows(celula.row)
     carregar.clear()
+
+
+if __name__ == "__main__":
+    import sys
+    _falhas = 0
+
+    def _ok(nome, cond):
+        global _falhas
+        _falhas += not cond
+        print(("ok    " if cond else "FALHA ") + nome)
+
+    # A CÓPIA RENOVADA (29/12, `pre_leitura`): `ocultas` lê a planilha UMA
+    # vez, e o `.clear()` de `ocultar` faz a próxima ler de novo. Só a aba é
+    # trocada.
+    _lidas = []
+
+    class _AbaOcultas:
+        linhas = [{"coluna": "Porta 2 Relógio + Jóias"}]
+
+        def get_all_records(self):
+            _lidas.append(1)
+            return [dict(l) for l in self.linhas]
+    _real = _aba_ocultas
+    _aba_ocultas = lambda: _AbaOcultas()          # noqa: E731 — duplo do I/O
+    try:
+        ocultas.clear()
+        ocultas(); ocultas()
+        _ok("ocultas: duas leituras, UMA ida à planilha", len(_lidas) == 1)
+        _ok("ocultas: o nome real com símbolo volta inteiro",
+            ocultas() == {"Porta 2 Relógio + Jóias"})
+        _AbaOcultas.linhas = []
+        ocultas.clear()
+        _ok("ocultas: depois do .clear(), a gravação aparece", ocultas() == set())
+    finally:
+        _aba_ocultas = _real
+        ocultas.clear()
+    print(f"\nfalhas: {_falhas}")
+    sys.exit(1 if _falhas else 0)

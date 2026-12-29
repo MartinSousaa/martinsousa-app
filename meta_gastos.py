@@ -136,7 +136,7 @@ def mes_chave(v):
     return t
 
 
-@st.cache_data(ttl=300)
+@__import__("pre_leitura").copia(300)
 def carregar():
     """{"AAAA-MM": {"meta", "informado", "observacao"}}. {} em qualquer falha."""
     try:
@@ -157,7 +157,7 @@ def carregar():
     return fora
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@__import__("pre_leitura").copia(120)
 def linhas_cruas():
     """As linhas da aba como o Google as devolve. [] em qualquer falha.
 

@@ -213,7 +213,7 @@ def _data(texto):
     return None
 
 
-@st.cache_data(ttl=300)
+@__import__("pre_leitura").copia(300)
 def carregar():
     """[{'data': date, 'inicio': time, 'fim': time, 'motivo': str}].
 
