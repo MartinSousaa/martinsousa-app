@@ -67,7 +67,7 @@ VOLTA_S = 15          # de quanto em quanto a thread olha o que venceu
 # Renovação que falhou (429 da cota, Google fora, volta vazia) não tenta de
 # novo na volta seguinte: espera 30 s, 60 s, 120 s… até o intervalo da
 # leitura. Tentar a cada 15 s com a cota estourada só a manteria estourada.
-ESPERA_FALHA_S = 30
+ESPERA_APOS_ERRO_S = 30
 # Entre duas leituras de fundo. A cota de leitura do Google é POR MINUTO e por
 # usuário (a conta de serviço é UM usuário para o Studio inteiro): o
 # aquecimento lê ~42 abas de uma vez, e sem pausa estouraria a cota — e quem
@@ -230,7 +230,7 @@ class Copia:
         e["falhou_em"] = agora
         e["falhas"] = e.get("falhas", 0) + 1
         e["tentar_em"] = agora + min(self.intervalo,
-                                     ESPERA_FALHA_S * 2 ** (e["falhas"] - 1))
+                                     ESPERA_APOS_ERRO_S * 2 ** (e["falhas"] - 1))
 
     def aquecer(self):
         """Lê de novo a versão SEM parâmetro (ou pela primeira vez) e a deixa
@@ -546,10 +546,10 @@ if __name__ == "__main__":
     _ler_t.renovar_vencidas(); _relogio[0] += VOLTA_S; _ler_t.renovar_vencidas()
     ok("429 na renovação: a volta seguinte NÃO tenta de novo (espera)", len(_quebras) == 1,
        str(len(_quebras)))
-    _relogio[0] += ESPERA_FALHA_S * 2 + 1
+    _relogio[0] += ESPERA_APOS_ERRO_S * 2 + 1
     _ler_t.renovar_vencidas()
     ok("passada a espera, tenta de novo", len(_quebras) == 2)
-    _relogio[0] += ESPERA_FALHA_S * 2 - 1       # a 2ª espera é o dobro (60 s): ainda não
+    _relogio[0] += ESPERA_APOS_ERRO_S * 2 - 1       # a 2ª espera é o dobro (60 s): ainda não
     _ler_t.renovar_vencidas()
     _ainda_nao = len(_quebras) == 2
     _relogio[0] += 2
