@@ -7293,6 +7293,13 @@ MUTACOES = [
         ["python3", "estoque.py"],
     ),
     (
+        "checar_jornadas: o tempo do bipe volta a contar a digitação do leitor, e a Entrada derruba o lote por 0,13 s que não são do Studio (29/12)",
+        "checar_jornadas.py",
+        [("    total = t_fim - t_enter\n", "    total = t_fim - t0\n")],
+        None,
+        ["python3", "checar_jornadas.py", "seletor"],
+    ),
+    (
         "conferir: o checar_jornadas volta a medir tempo na fase paralela (27/12)",
         "conferir.py",
         'SOZINHOS = ("checar_jornadas.py",)\n',
