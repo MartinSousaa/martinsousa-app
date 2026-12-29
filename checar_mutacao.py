@@ -7295,6 +7295,21 @@ MUTACOES = [
         ["python3", "pre_leitura.py"],
     ),
     (
+        'o aquecimento do deploy volta a segurar o clique de outra aba atrás dele (29/12)',
+        "pre_leitura.py",
+        [("            trava = self._travas.setdefault(ch, threading.Lock())\n        with trava:\n",
+          "            trava = self._travas.setdefault(ch, threading.Lock())\n        with _TRAVA:\n")],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
+        'a renovação que falhou (429) volta a tentar a cada volta, sem esperar (29/12)',
+        "pre_leitura.py",
+        [('            if agora < e.get("tentar_em", 0.0):\n                continue', '            if False:\n                continue')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
         'um leitor da planilha volta ao st.cache_data sem a cópia (29/12)',
         "saldos.py",
         [('@__import__("pre_leitura").copia(300)\ndef carregar(', "@st.cache_data(ttl=300)\ndef carregar(")],

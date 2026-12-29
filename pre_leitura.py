@@ -64,6 +64,10 @@ QUENTE_S = 4 * 3600
 DESCARTE_S = 12 * 3600
 VAZIOS_PARA_ACEITAR = 3
 VOLTA_S = 15          # de quanto em quanto a thread olha o que venceu
+# Renovação que falhou (429 da cota, Google fora, volta vazia) não tenta de
+# novo na volta seguinte: espera 30 s, 60 s, 120 s… até o intervalo da
+# leitura. Tentar a cada 15 s com a cota estourada só a manteria estourada.
+ESPERA_FALHA_S = 30
 # Entre duas leituras de fundo. A cota de leitura do Google é POR MINUTO e por
 # usuário (a conta de serviço é UM usuário para o Studio inteiro): o
 # aquecimento lê ~42 abas de uma vez, e sem pausa estouraria a cota — e quem
@@ -167,7 +171,7 @@ class Copia:
                 e["vazios"] = e.get("vazios", 0) + 1
                 if e["vazios"] < VAZIOS_PARA_ACEITAR:
                     e["erro"] = "a renovação voltou vazia; ficou a cópia anterior"
-                    e["falhou_em"] = agora
+                    self._adiar(e, agora)
                     return
             novo = {"blob": blob, "lido_em": agora, "args": (a, k),
                     "usado_em": e["usado_em"] if (fundo and e) else agora,
@@ -201,6 +205,8 @@ class Copia:
             # acha a cópia nova, em vez de esperar a rede.
             if not e["sujo"] and agora - e["lido_em"] < self.intervalo:
                 continue
+            if agora < e.get("tentar_em", 0.0):
+                continue                  # falhou há pouco: espera a vez dela
             self._renovar(ch, e)
             n += 1
             if pausa:
@@ -215,9 +221,16 @@ class Copia:
         except Exception as ex:
             with _TRAVA:
                 e["erro"] = f"{type(ex).__name__}: {str(ex)[:120]}"
-                e["falhou_em"] = _agora()
+                self._adiar(e, _agora())
             return
         self._guardar(ch, a, k, v, geracao, fundo=True)
+
+    def _adiar(self, e, agora):
+        """A cópia anterior fica; a próxima tentativa espera, e a espera dobra."""
+        e["falhou_em"] = agora
+        e["falhas"] = e.get("falhas", 0) + 1
+        e["tentar_em"] = agora + min(self.intervalo,
+                                     ESPERA_FALHA_S * 2 ** (e["falhas"] - 1))
 
     def aquecer(self):
         """Lê de novo a versão SEM parâmetro (ou pela primeira vez) e a deixa
@@ -522,6 +535,28 @@ if __name__ == "__main__":
     _ler_t.fn = _fn_orig
     ok("renovação com erro: o clique segue com a cópia", _ler_t() == [7])
     ok("e a tela diz o erro", "Google fora" in aviso_da_tela(), aviso_da_tela())
+    _quebras = []
+
+    def _quebra_conta():
+        _quebras.append(1)
+        raise ConnectionError("APIError 429 quota")
+    _relogio[0] += 301                    # passa a espera da falha anterior
+    _ler_t._entradas[next(iter(_ler_t._entradas))]["falhas"] = 0
+    _ler_t.fn = _quebra_conta
+    _ler_t.renovar_vencidas(); _relogio[0] += VOLTA_S; _ler_t.renovar_vencidas()
+    ok("429 na renovação: a volta seguinte NÃO tenta de novo (espera)", len(_quebras) == 1,
+       str(len(_quebras)))
+    _relogio[0] += ESPERA_FALHA_S * 2 + 1
+    _ler_t.renovar_vencidas()
+    ok("passada a espera, tenta de novo", len(_quebras) == 2)
+    _relogio[0] += ESPERA_FALHA_S * 2 - 1       # a 2ª espera é o dobro (60 s): ainda não
+    _ler_t.renovar_vencidas()
+    _ainda_nao = len(_quebras) == 2
+    _relogio[0] += 2
+    _ler_t.renovar_vencidas()
+    ok("e a espera dobra a cada falha seguida", _ainda_nao and len(_quebras) == 3, str(len(_quebras)))
+    ok("com o 429 repetido, a cópia anterior continua", _ler_t() == [7])
+    _ler_t.fn = _fn_orig
     # 9. dois cliques na mesma leitura que ainda não tem cópia: UMA ida à fonte
     import threading as _th
     _lentas = []
@@ -534,6 +569,22 @@ if __name__ == "__main__":
     _ts = [_th.Thread(target=_lenta_t) for _ in range(2)]
     [t.start() for t in _ts]; [t.join() for t in _ts]
     ok("dois cliques ao mesmo tempo: uma ida à fonte", len(_lentas) == 1, str(len(_lentas)))
+    # 9b. o aquecimento do deploy lendo uma aba lenta (A) não segura o
+    #     clique numa aba que ainda não tem cópia (B): B lê direto, na hora.
+    @copia(300)
+    def _aba_a_t():
+        time.sleep(2.0)            # folga larga: a conferência roda com a máquina cheia
+        return [1]
+
+    @copia(300)
+    def _aba_b_t():
+        return [2]
+    _aq = _th.Thread(target=_aba_a_t.aquecer)
+    _aq.start(); time.sleep(0.1)
+    _t0 = time.perf_counter(); _aba_b_t(); _dt_b = time.perf_counter() - _t0
+    _aq.join()
+    ok("aquecendo outra aba, o clique na aba sem cópia lê direto (não espera a fila)",
+       _dt_b < 1.0, f"{_dt_b:.2f}s")
     # 10. desligada (checar_tela): passa direto
     DESLIGADA["v"] = True
     _antes = len(_leituras)
