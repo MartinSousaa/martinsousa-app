@@ -1156,7 +1156,8 @@ def _editar_ou_apagar(dados, usuario_logado):
                 st.success(
                     f"{quantas} triagem(ns) ganharam identificador. "
                     "Busque o produto de novo — agora ele abre para edição.")
-                st.cache_data.clear()
+                # Só a leitura das triagens (caches.py, 28/12), e não o Studio inteiro.
+                carregar_triagens.clear()
             else:
                 st.info("Nenhuma triagem estava sem identificador. "
                         "Recarregue a tela e busque de novo.")

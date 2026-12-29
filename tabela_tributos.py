@@ -131,7 +131,7 @@ def _aba():
 def carregar():
     """(df, erro). O erro separa "não cadastrada" de "não consegui ler"."""
     try:
-        registros = _aba().get_all_records(value_render_option="UNFORMATTED_VALUE")
+        registros = __import__("sheets").para_ler(_aba).get_all_records(value_render_option="UNFORMATTED_VALUE")
     except Exception as e:
         return pd.DataFrame(columns=COLUNAS), f"{type(e).__name__}"
     df = pd.DataFrame(registros)

@@ -415,9 +415,11 @@ COLUNAS_TABELA = ("ML ⚡Flex", "ML demais", "Shopee ⚡Flex", "Shopee demais", 
 
 
 def filtrar(envios, plataformas=None, modalidade=None):
-    """modalidade: None (todas), FLEX ou DEMAIS (o «?canal» só aparece em Todas)."""
+    """plataformas: None (todas) ou a lista escolhida — LISTA VAZIA É NENHUMA
+    (Testador, 25/12: tirar todas do filtro mostrava todas). modalidade: None
+    (todas), FLEX ou DEMAIS (o «?canal» só aparece em Todas)."""
     return [e for e in envios or []
-            if (not plataformas or e["plataforma"] in plataformas)
+            if (plataformas is None or e["plataforma"] in plataformas)
             and (modalidade is None or e["modalidade"] == modalidade)]
 
 
@@ -858,6 +860,8 @@ if __name__ == "__main__":
     ok("filtrar: só Flex não traz o canal não reconhecido; plataforma filtra",
        {e["plataforma"] for e in filtrar(EVS, None, FLEX)} == {"ML"}
        and {e["plataforma"] for e in filtrar(EVS, ["Shopee"])} == {"Shopee"})
+    ok("filtrar: nenhuma plataforma escolhida é NENHUMA, não todas", filtrar(EVS, []) == []
+       and len(filtrar(EVS, None)) == len(EVS))
     H = ordem_html(EVS, CAD, "Léo", AG)
     ok("ordem: uma folha por plataforma, com cabeçalho, pedidos e unidades",
        H.count("class='folha'") == 3 and "ORDEM DE SEPARAÇÃO — ML" in H

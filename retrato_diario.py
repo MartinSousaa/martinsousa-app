@@ -35,7 +35,7 @@ import json
 import os
 from datetime import datetime, timedelta
 
-VERSAO = 1
+VERSAO = 2     # 2: o bloco «medidor_tela» (25/12)
 VAR_TOKEN = "RETRATO_GITHUB_TOKEN"
 VAR_REPO = "RETRATO_GITHUB_REPO"
 REPO_PADRAO = "MartinSousaa/ms-studio-retrato"
@@ -215,6 +215,32 @@ def secao_gastos(linha, por_finalidade):
             "por_finalidade": {str(k): _r(v) for k, v in (por_finalidade or {}).items()}}
 
 
+def secao_medidor(linhas, agora, membros, login_para_user, dias=7):
+    """As 5 piores telas da semana pelo medidor (`medidor_tela.piores`), com
+    «mudou sem clique» primeiro (Triagem, 25/12). Quem passou por ela sai pelo
+    APELIDO da equipe; login de fora da equipe vira «gestão» — login nenhum
+    vai ao repositório. Pura sobre as linhas."""
+    import medidor_tela as _med
+    from collections import Counter
+    corte = (agora - timedelta(days=dias)).strftime("%Y-%m-%d")
+    regs = [dict(zip(_med.COLUNAS, l)) if isinstance(l, (list, tuple)) else dict(l)
+            for l in (linhas or [])]
+    regs = [r for r in regs if str(r.get("quando", ""))[:10] >= corte]
+
+    def apelido(login):
+        u = login_para_user(login) if str(login or "").strip() else ""
+        return (membros or {}).get(u) or "gestão"
+    fora = []
+    for tela, tipo, vezes, pior, mediana in _med.piores(regs, agora, dias=dias):
+        grupo = [r for r in regs if str(r.get("tela", "")) == tela and str(r.get("tipo", "")) == tipo]
+        exemplos = Counter(str(r.get("detalhe") or "") for r in grupo if str(r.get("detalhe") or "").strip())
+        fora.append({"tela": tela, "o_que_aconteceu": tipo, "vezes": vezes,
+                     "pior_s": _r(pior), "mediana_s": _r(mediana),
+                     "pessoas": sorted({apelido(r.get("usuario")) for r in grupo}),
+                     "exemplos": [d for d, _n in exemplos.most_common(3)]})
+    return {"dias": dias, "piores": fora}
+
+
 # ── A montagem (lê as fontes) ───────────────────────────────────────────────
 def _parte(avisos, nome, fn):
     try:
@@ -308,6 +334,21 @@ def _ler_gastos(meses):
             for a, m in meses}
 
 
+def _ler_medidor(agora, avisos):
+    """A aba do medidor, SÓ LEITURA: aba que ainda não existe é aviso, nunca
+    é criada daqui (o cron não escreve na planilha por causa do retrato)."""
+    import gspread
+    import medidor_tela as _med
+    import placar_core as _pc
+    import sheets as _sh
+    try:
+        linhas = _sh.planilha().worksheet(_med.ABA).get_all_values()[1:]
+    except gspread.exceptions.WorksheetNotFound:
+        avisos.append(f"medidor: a aba {_med.ABA} ainda não existe (nada registrado)")
+        linhas = []
+    return secao_medidor(linhas, agora, dict(_pc.MEMBROS_ATIVOS), _pc.username_do_login)
+
+
 def montar(agora, leitores=None):
     """O retrato inteiro. `leitores` troca as fontes (a conferência)."""
     hoje = agora.date()
@@ -315,12 +356,13 @@ def montar(agora, leitores=None):
     avisos = []
     L = {"vendas": lambda: _ler_vendas(hoje, meses, avisos), "custo": lambda: _ler_custo(avisos),
          "estoque": lambda: _ler_estoque(hoje), "anuncios": _ler_anuncios,
-         "placar": lambda: _ler_placar(meses), "gastos": lambda: _ler_gastos(meses)}
+         "placar": lambda: _ler_placar(meses), "gastos": lambda: _ler_gastos(meses),
+         "medidor_tela": lambda: _ler_medidor(agora, avisos)}
     L.update(leitores or {})
     r = {"versao": VERSAO, "gerado_em": agora.isoformat(timespec="minutes"),
          "referente_a": (hoje - timedelta(days=1)).isoformat(),
          "meses": [_mes_txt(a, m) for a, m in meses]}
-    for nome in ("vendas", "custo", "estoque", "anuncios", "placar", "gastos"):
+    for nome in ("vendas", "custo", "estoque", "anuncios", "placar", "gastos", "medidor_tela"):
         r[nome] = _parte(avisos, nome, L[nome])
     r["avisos"] = avisos
     return r
@@ -517,7 +559,8 @@ if __name__ == "__main__":
     _g_tab = _e_c._tabela_de_sku_sem_cache
     _e_c._tabela_de_sku_sem_cache = lambda: ({}, "A pasta do Drive não foi encontrada")
     try:
-        _rc = montar(ag, {k: (lambda: {}) for k in ("vendas", "estoque", "anuncios", "placar", "gastos")})
+        _rc = montar(ag, {k: (lambda: {}) for k in ("vendas", "estoque", "anuncios", "placar", "gastos",
+                                                     "medidor_tela")})
     finally:
         _e_c._tabela_de_sku_sem_cache = _g_tab
     ok("custo: o erro da PREÇO DE CUSTO sobe aos avisos do topo (não fica calado na seção)",
@@ -559,7 +602,7 @@ if __name__ == "__main__":
     fontes = {"vendas": lambda: {"meses": {}}, "custo": lambda: {"por_sku": {}},
               "estoque": lambda: {"totais": {}}, "anuncios": lambda: {"por_conta": {}},
               "placar": lambda: (_ for _ in ()).throw(RuntimeError("o Trello não respondeu")),
-              "gastos": lambda: {}}
+              "gastos": lambda: {}, "medidor_tela": lambda: {"piores": []}}
     env = {VAR_TOKEN: "tok-secreto-123"}
     ok("rotina: fora da janela não chama nada",
        rodar(ag.replace(hour=10), log, env=env, req=gh(False), leitores=fontes) is None and not chamadas)
@@ -599,6 +642,57 @@ if __name__ == "__main__":
     ok("rotina: GitHub fora do ar não levanta", rodar(ag, log, env=env, req=_caiu, leitores=fontes) == "erro")
     ok("janela: 4h a 6h59", na_janela(ag.replace(hour=4)) and na_janela(ag.replace(hour=6, minute=59))
        and not na_janela(ag.replace(hour=7)) and not na_janela(ag.replace(hour=3)))
+    # O MEDIDOR (Triagem, 25/12), com as linhas que o PRÓPRIO medidor monta
+    # (`registros_da_passada`, a cadeia real — Forma 7), o pior nome real na
+    # tela e um login da equipe e um de fora dela.
+    import medidor_tela as _med
+    import placar_core as _pc_m
+    _agm = ag.replace(tzinfo=None)
+    _ln = []
+    _onde = "gestao > Operacional > 📦 Estoque > Porta 2 Relógio + Jóias"
+    for _k in range(3):
+        _ln += _med.registros_da_passada({"est_modo": "📊 Estoque cadastrado"}, {"est_modo": "⬆ Saída"},
+                                         0.3, "Myrella", _onde, _agm - timedelta(days=1))
+    _ln += _med.registros_da_passada({}, {}, 2.5, "leo", "Extratos", _agm - timedelta(days=2))
+    _ln += _med.registros_da_passada({}, {}, 9.0, "Myrella", "Antiga", _agm - timedelta(days=20))
+    _sm = secao_medidor(_ln, _agm, {"myrelladesouza": "Myrella"}, _pc_m.username_do_login)
+    _pi = _sm["piores"]
+    ok("medidor: «mudou sem clique» primeiro, com quantas vezes, o de → para e o apelido",
+       _pi and _pi[0]["o_que_aconteceu"] == _med.MUDOU and _pi[0]["vezes"] == 3
+       and _pi[0]["pessoas"] == ["Myrella"]
+       and _pi[0]["exemplos"] == ["est_modo: 📊 Estoque cadastrado → ⬆ Saída"], str(_pi[:1]))
+    ok("medidor: login de fora da equipe sai como «gestão», e login nenhum vai ao arquivo",
+       any(p["tela"] == "Extratos" and p["pessoas"] == ["gestão"] for p in _pi)
+       and "leo" not in json.dumps(_sm) and not chaves_proibidas(_sm), str(_pi))
+    ok("medidor: só os últimos 7 dias", all(p["tela"] != "Antiga" for p in _pi))
+    _rm = montar(ag, {**{k: (lambda: {}) for k in ("vendas", "custo", "estoque", "anuncios", "placar",
+                                                    "gastos")},
+                      "medidor_tela": lambda: (_ for _ in ()).throw(RuntimeError("planilha fora"))})
+    # O LEITOR DE VERDADE, com a planilha trocada: aba que não existe vira
+    # aviso, e o cron NUNCA cria aba por causa do retrato.
+    import gspread as _gs
+    import sheets as _sh_m
+
+    class _PlSemAba:
+        criou = []
+
+        def worksheet(self, nome):
+            raise _gs.exceptions.WorksheetNotFound(nome)
+
+        def add_worksheet(self, **k):
+            _PlSemAba.criou.append(k)
+    _g_pl = _sh_m.planilha
+    _sh_m.planilha = lambda *a, **k: _PlSemAba()
+    try:
+        _avm = []
+        _lm = _ler_medidor(ag, _avm)
+    finally:
+        _sh_m.planilha = _g_pl
+    ok("medidor: sem a aba, avisa e NÃO cria aba nenhuma",
+       _lm == {"dias": 7, "piores": []} and not _PlSemAba.criou
+       and any("ainda não existe" in a for a in _avm), str((_lm, _avm, _PlSemAba.criou)))
+    ok("medidor: falha na leitura vira aviso do topo, e o resto do retrato segue",
+       _rm["medidor_tela"] is None and any(a.startswith("medidor_tela:") for a in _rm["avisos"]))
     ok("constantes: a variável do token e a pasta são as que o passo a passo do dono cita",
        VAR_TOKEN == "RETRATO_GITHUB_TOKEN" and PASTA == "retrato" and HORA_INICIO == 4
        and HORA_FIM == 6 and DIAS_PLACAR > 31 and TIMEOUT > 0 and API.startswith("https://"))

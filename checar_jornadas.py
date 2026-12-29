@@ -87,7 +87,48 @@ if _TELA == "estoque":
             m += _E.linhas_de_entrada([(p[k % len(p)], 1 + rnd.randint(0, 5))], "t", "02/12/2026 10:00")
         return p, m, [ean(i) for i in range({n_prod})]
 
+    @st.cache_resource
+    def _plan():
+        """A aba de movimentos FALSA, uma por processo (o gravador da fila é
+        uma thread do processo). Não lê st.session_state: recebe o `db`."""
+        class _Aba:
+            col_count = len(_E.COL_MOV)
+            def __init__(s):
+                s.db, s.falhar_uma, s.chamadas = None, False, 0
+            def worksheet(s, nome):
+                if nome != _E.ABA_MOV:
+                    raise RuntimeError(f"jornada: a aba «{{nome}}» não tem duplo — só a de movimentos")
+                return s
+            def add_worksheet(s, **k):
+                raise RuntimeError("jornada: a fila tentou criar aba")
+            def row_values(s, i):
+                return list(_E.COL_MOV)
+            def add_cols(s, n):
+                pass
+            def update(s, **k):
+                pass
+            def col_values(s, i):
+                c = _E.COL_MOV[i - 1]
+                return [c] + [str(x.get(c, "")) for x in list(s.db["m"]) + list(s.db.get("plan") or [])]
+            def append_rows(s, valores, **k):
+                s.chamadas += 1
+                _t.sleep(_num("latf", "JN_LAT_FILA", 1.0))
+                novas = _E.linhas_para_dicts([list(_E.COL_MOV)] + valores, _E.COL_MOV)
+                s.db.setdefault("plan", []).extend(novas)
+                s.db["plan_envios"] = s.db.get("plan_envios", 0) + 1
+                _dono = s.falhar_uma
+                if _dono and {{str(x.get("id")) for x in novas}} & set(_dono.get("ids_fila") or ()):
+                    s.falhar_uma = False
+                    raise TimeoutError("jornada: a planilha gravou e a resposta não voltou")
+        return _Aba()
+
     _p0, _m0, _eans = _base()
+    if "jn_db" not in st.session_state:
+        # UMA PLANILHA POR SESSÃO, e o registro do processo junto: o
+        # `_ANEXADAS` é de processo (em produção há uma planilha só); aqui,
+        # o que a jornada anterior gravou não pode aparecer na seguinte.
+        with _E._TRAVA_ANEXO:
+            _E._ANEXADAS.clear()
     _db = st.session_state.setdefault("jn_db", {{"p": [dict(x) for x in _p0], "m": list(_m0), "c": [],
                                                 "ct": [], "cg": [], "grav": 0}})
     # A LENTIDÃO DA PRODUÇÃO É PADRÃO (Triagem, 25/12: «simular a latência no
@@ -105,16 +146,63 @@ if _TELA == "estoque":
         _rede(_LAT_G)
         _db["grav"] += 1
         _db.setdefault("gn", []).append(nome)
+    # A FILA DE VERDADE (Testador, 26/12): a Saída grava pelo `enfileirar`
+    # REAL — thread, arquivo em disco (FILA_ESTOQUE_DIR, por processo),
+    # reenvio. Só a planilha é falsa: `_PLAN` é a aba de movimentos, lenta
+    # (JN_LAT_FILA, 1,0 s por gravação) e, com `?falha=timeout`, grava e
+    # lança o timeout uma vez (o Google escreveu e a resposta não voltou).
+    # O que a planilha TEM é `_db["m"]` (as gravações síncronas) + `_db["plan"]`
+    # (o que a fila mandou).
+    _PLAN = _plan()
+    _PLAN.db = _db
+    if st.query_params.get("falha") == "timeout" and not _db.get("falha_armada"):
+        # A falha é DESTA sessão: só a gravação de um id que ela pôs na fila
+        # a consome — sobra de fila de outra jornada não a gasta por acaso.
+        _db["falha_armada"] = True
+        _PLAN.falhar_uma = _db
+    import sheets as _sh_jn
+    _sh_jn.planilha = lambda *a, **k: _PLAN
+
+    def _na_planilha():
+        return list(_db["m"]) + list(_db.get("plan") or [])
     def _carregar():
+        """A leitura como em produção: uma FOTO da planilha (o cache de 2 min,
+        `estoque.py:1592`) somada pelo `_carregar_somado` de verdade — o que
+        este processo gravou e o que ainda está na fila. Duplo que lesse a
+        planilha viva a cada passada esconderia o defeito da fila (Forma 7)."""
         _db["leit"] = _db.get("leit", 0) + 1
-        return (_db["p"], _db["m"], _db["c"])
+        if "foto" not in _db:
+            _db["foto"] = (_t.time(), (_db["p"], _na_planilha(), _db["c"]))
+        return _E._carregar_somado(_db["foto"])
+    _carregar.clear = lambda: _db.pop("foto", None)
     def _carregar_agora():
         _rede(_LAT_L)
+        _db.pop("foto", None)
         return _carregar()
     _E.carregar_agora = _carregar_agora
     _E.carregar = _carregar
     _E.gravar_produtos = lambda l: _db["p"].extend(l) or _grav("gravar_produtos")
-    _E.gravar_movimentos = lambda l: _db["m"].extend(l) or _grav("gravar_movimentos")
+    def _gravar_mov(l):
+        # como o `_anexar` real: a linha entra na planilha E no registro do
+        # processo, para a foto em cache a enxergar (`com_anexadas`)
+        _norm = _E._normalizar_mov(l)
+        _db["m"].extend(_norm)
+        _E._registrar_anexadas(_E.ABA_MOV, list(_E.COL_MOV), _E.COL_MOV,
+                               [[str(x.get(c, "")) for c in _E.COL_MOV] for x in _norm], _t.time())
+        _grav("gravar_movimentos")
+    _E.gravar_movimentos = _gravar_mov
+    # A FILA DA SAÍDA: o `enfileirar` é o DE VERDADE (volta na hora; a ida à
+    # rede é a thread dele, contra o `_PLAN`). O espião só conta o pedido da
+    # tela — a jornada mede «6 bipes, 6 baixas pedidas», e o que a planilha
+    # recebeu ela lê em JN_PLAN/JN_LINHAS.
+    if not hasattr(_E, "_ENF_JN"):
+        _E._ENF_JN = _E.enfileirar_movimentos
+    def _enfileirar(l):
+        _db.setdefault("ids_fila", set()).update(str(x.get("id")) for x in l)
+        _db["grav"] += 1
+        _db.setdefault("gn", []).append("enfileirar_movimentos")
+        return _E._ENF_JN(l)
+    _E.enfileirar_movimentos = _enfileirar
     _E.gravar_codigo = lambda l: _db["c"].append(l) or _grav("gravar_codigo")
     _E.atualizar_produtos = lambda mp: [x.update(mp.get(x["id"], {{}})) for x in _db["p"]] and _grav("atualizar_produtos")
     _E.atualizar_codigos = lambda mp: _grav("atualizar_codigos")
@@ -243,8 +331,22 @@ st.markdown(f"JN_REDE={{_dbm.get('rede', 0.0):.2f}};")
 if _TELA == "estoque":
     _ix_s = int(st.query_params.get("saldo", "100") or 100)
     _pid_s = str(_p0[_ix_s]["id"])
-    _sal = sum(v for k, v in _E.saldos(_db["m"]).items() if k[0] == _pid_s and k[1] == _E.FISICO)
-    st.markdown(f"JN_SALDO={{_sal}};")
+    # O MARCADOR NÃO PODE PESAR NA PASSADA (27/12: a soma de 5 mil movimentos
+    # duas vezes por passada pôs 0,04 s no tempo da Saída): só as linhas do
+    # produto vão ao `saldos`, e a visão da tela é a mesma soma do
+    # `_carregar_somado`, sem a releitura.
+    def _saldo_de(movs):
+        so = [x for x in movs if str(x.get("produto_id")) == _pid_s]
+        return sum(v for k, v in _E.saldos(so).items() if k[1] == _E.FISICO)
+    _foto = _db.get("foto")
+    _vista = (_E.com_pendentes(_E.com_anexadas(_E.ABA_MOV, _E.COL_MOV, _foto[1][1], _foto[0]))
+              if _foto else _na_planilha())
+    _sal = _saldo_de(_vista)                              # o que a TELA vê
+    _plan_sal = _saldo_de(list(_db["m"]) + list(_db.get("plan") or []))   # o que a PLANILHA tem
+    _db.setdefault("saldos_vistos", []).append(_sal)
+    _lin = sum(1 for x in (_db.get("plan") or []) if str(x.get("produto_id")) == _pid_s)
+    st.markdown(f"JN_SALDO={{_sal}}; JN_PLAN={{_plan_sal}}; JN_LINHAS={{_lin}}; "
+                f"JN_FILA={{len(_E._FILA)}}; JN_VISTOS={{','.join(map(str, _db['saldos_vistos'][-40:]))}};")
 '''
 
 # O que o navegador lê. Uma linha cada, para o relatório citar.
@@ -515,6 +617,7 @@ def jornada_saida(pg, navegou, eans):
         if _sem_espaco(p["modo"]) != _sem_espaco("⬆ Saída"):
             j.falhas.append(f"bipe {i + 1}: o modo virou «{p['modo']}»")
     j.med, j.pior = j.tempos("bipe")
+    conferir_planilha(j, _saldo(pg), "saída")
     return j.fechar()
 
 
@@ -547,7 +650,79 @@ def jornada_rajada(pg, navegou, eans, n=6, intervalo_ms=600):
         j.falhas.append(f"o saldo foi de {s0} a {s1} ({s1 - s0:+d}); {n} bipes de saída pedem {-n:+d}")
     if not pg.evaluate(JS_FOCO_BARRA):
         j.falhas.append(f"depois da rajada o cursor ficou em «{pg.evaluate(JS_FOCO)}», não na barra")
+    m = conferir_planilha(j, s1, "rajada")
+    if m["linhas"] != n:
+        j.falhas.append(f"a planilha recebeu {m['linhas']} linha(s) do produto; {n} bipes pedem {n}")
     return j.fechar()
+
+
+def jornada_fila_timeout(pg, navegou, eans):
+    """Achado do Testador (26/12): a planilha GRAVA e o timeout volta. A fila
+    reenvia — e tem de conferir pelo `id`, sem dobrar. Um bipe: o saldo cai 1
+    em TODAS as passadas (nem volta, nem cai 2) e a planilha fica com 1 linha."""
+    j = Jornada(pg, "Saída: a planilha grava e o timeout volta (fila de verdade)", navegou)
+    _ir_modo(j, "⬆ Saída")
+    pg.wait_for_timeout(800)
+    s0 = _saldo(pg)
+    j.bipe(eans[100], "bipe com timeout depois de gravar")
+    m = esperar_fila(j, ms=20000)
+    vistos = _marcas(pg)["vistos"]
+    depois_do_bipe = vistos[vistos.index(s0 - 1):] if (s0 - 1) in vistos else vistos[-6:]
+    j.passos.append({"passo": "depois", "saldo0": s0, **{k: m[k] for k in ("plan", "linhas", "fila")},
+                     "vistos": depois_do_bipe})
+    errados = sorted({v for v in depois_do_bipe if v != s0 - 1})
+    if errados:
+        j.falhas.append(f"o saldo passou por {errados} — com 1 bipe ele é {s0 - 1} em todas as passadas")
+    if m["fila"]:
+        j.falhas.append(f"a fila não esvaziou depois do timeout ({m['fila']} parado(s))")
+    if m["linhas"] != 1:
+        j.falhas.append(f"a planilha ficou com {m['linhas']} linha(s) do bipe — esperava 1")
+    if m["plan"] != s0 - 1:
+        j.falhas.append(f"a planilha ficou com saldo {m['plan']}; esperava {s0 - 1}")
+    return j.fechar()
+
+
+def _marcas(pg):
+    """{"saldo", "plan", "linhas", "fila", "vistos"} da última passada."""
+    return pg.evaluate("(() => { const t = document.body.innerText;"
+                       " const g = (r) => { const m = t.match(r); return m ? m[1] : null; };"
+                       " return {saldo: +g(/JN_SALDO=(-?\\d+);/), plan: +g(/JN_PLAN=(-?\\d+);/),"
+                       " linhas: +g(/JN_LINHAS=(\\d+);/), fila: +g(/JN_FILA=(\\d+);/),"
+                       " vistos: (g(/JN_VISTOS=([-\\d,]*);/) || '').split(',').filter(x => x !== '').map(Number)}; })()")
+
+
+def _cutucar(j):
+    """Uma passada sem efeito (o modo já aceso repõe a si mesmo): os
+    marcadores só mudam quando a página se redesenha."""
+    antes = j.estado()
+    j.pg.locator(".st-key-est_modo [data-testid$='segmented_controlActive']").first.click()
+    j.esperar(antes, ms=8000)
+
+
+def esperar_fila(j, ms=15000):
+    """Cutuca até a FILA DE VERDADE esvaziar (o gravador manda em ~0,8 s +
+    a gravação). Devolve as marcas; `fila` > 0 = não esvaziou."""
+    fim = time.perf_counter() + ms / 1000
+    m = _marcas(j.pg)
+    while time.perf_counter() < fim:
+        j.pg.wait_for_timeout(500)
+        _cutucar(j)
+        m = _marcas(j.pg)
+        if not m["fila"]:
+            break
+    return m
+
+
+def conferir_planilha(j, saldo_tela, rotulo):
+    """O que a TELA mostrou tem de ser o que a PLANILHA recebeu, depois que a
+    fila de verdade esvazia — bipe que só existe na fila não é baixa."""
+    m = esperar_fila(j)
+    j.passos.append({"passo": f"planilha ({rotulo})", **{k: m[k] for k in ("saldo", "plan", "linhas", "fila")}})
+    if m["fila"]:
+        j.falhas.append(f"{rotulo}: a fila não esvaziou ({m['fila']} envio(s) parados)")
+    elif m["plan"] != saldo_tela:
+        j.falhas.append(f"{rotulo}: a tela mostrou saldo {saldo_tela} e a planilha ficou com {m['plan']}")
+    return m
 
 
 def _saldo(pg):
@@ -702,6 +877,9 @@ def jornada_ean(pg, navegou, eans):
     _ir_modo(j, "📱 Inventário")
     pg.wait_for_timeout(800)
     # (a) do Testador: conta o produto A DUAS vezes antes de abrir o editor.
+    # A página abre com `saldo=80` (URL_DA_JORNADA): o JN_SALDO é o de A.
+    saldo_a0 = _saldo(pg)
+    g_a0 = j.estado()[1]
     j.bipe(eans[80], "bipe do produto (1)", grav_esperada=0)
     j.bipe(eans[80], "bipe do produto (2)", grav_esperada=0)
     j.clique(pg.get_by_text("✎ Editar este produto"), "abrir o editor")
@@ -729,10 +907,26 @@ def jornada_ean(pg, navegou, eans):
         j.falhas.append(f"o código não ficou no campo do EAN (campo={valor!r}, barra={barra!r})")
     if not aberto:
         j.falhas.append("o quadro dos códigos de barras fechou")
+    saldo_a1 = _saldo(pg)
+    j.passos[-1].update({"saldo_a": [saldo_a0, saldo_a1], "gravacoes_desde_o_inicio": depois[1] - g_a0})
+    if saldo_a0 is not None and saldo_a1 != saldo_a0:
+        j.falhas.append(f"o saldo de A mudou ({saldo_a0} → {saldo_a1}): o bipe de B confirmou a contagem de A")
+    if depois[1] - g_a0:
+        j.falhas.append(f"{depois[1] - g_a0} contagem(ns) gravada(s) — o Testador exige 0")
     if depois[1] != antes[1]:
         j.falhas.append(f"o bipe no campo do EAN gravou {depois[1] - antes[1]} vez(es) "
                         f"({', '.join(j.ultimas_gravacoes(depois[1] - antes[1]))}) — contou como inventário")
     return j.fechar()
+
+
+def _cobrar_clique(j, passo, seg):
+    """Clique que NUNCA respondeu (seg None) é falha de conteúdo — o sinal não
+    chegou —, e não lentidão: sob a mutação, só a lentidão deixa de ser
+    cobrada (26/12: a mutação de Anúncios só reprovava pelo «None s (limite»)."""
+    if seg is None:
+        j.falhas.append(f"{passo}: o clique não respondeu (o sinal da tela não chegou)")
+    elif seg > LIMITE_CLIQUE_S:
+        j.falhas.append(f"{passo}: {seg} s (limite {LIMITE_CLIQUE_S} s)")
 
 
 LIMITE_CLIQUE_S = 1.0     # clique comum (buscar, marcar): o limite do medidor em produção
@@ -759,8 +953,7 @@ def jornada_anuncios(pg, navegou):
     if p2["s"] is not None and not pg.evaluate(JS_MARCADOS):
         j.falhas.append("«Marcar só os ativos» não mostrou quantos marcou")
     for q in (p, p2):
-        if q["s"] is None or q["s"] > LIMITE_CLIQUE_S:
-            j.falhas.append(f"{q['passo']}: {q['s']} s (limite {LIMITE_CLIQUE_S} s)")
+        _cobrar_clique(j, q["passo"], q["s"])
     sub = pg.evaluate(JS_SUB_ANU)
     if sub != "Desativação":
         j.falhas.append(f"a sub-aba virou «{sub}»")
@@ -798,8 +991,7 @@ def jornada_extratos(pg, navegou, pasta):
     j.passos.append({"passo": "arrastar o extrato", "s": s_up, "rede": round(rede, 2),
                      "gravacoes": depois[1] - antes[1],
                      "fila": fila})
-    if s_up is None or s_up > LIMITE_CLIQUE_S:
-        j.falhas.append(f"arrastar o extrato: {s_up} s (limite {LIMITE_CLIQUE_S} s)")
+    _cobrar_clique(j, "arrastar o extrato", s_up)
     if not fila:
         j.falhas.append("o extrato com nomes novos não virou fila de perguntas")
     if depois[1] - antes[1] > 10:
@@ -811,18 +1003,25 @@ def jornada_extratos(pg, navegou, pasta):
         j.falhas.append(f"o pior nome real «{NOME_REAL.upper()}» não foi gravado com o extrato")
     # Marcar os nomes: a tabela é um canvas — clique na célula, e espaço.
     ed = pg.locator(".st-key-ext_fila_ed")
+    # CADA MARCA ESPERA A SUA PASSADA (27/12: sob a carga do conferir, a
+    # marca seguinte saía antes de a anterior chegar ao servidor, uma se
+    # perdia, e a jornada acusava «1 nome sem finalidade» — o defeito era do
+    # leitor, não do Extratos).
     for k in range(fila):
+        antes_m = j.estado()
         ed.click(position={"x": 37, "y": 35 + 17 + 35 * k})
         pg.keyboard.press(" ")
+        j.esperar(antes_m, ms=8000)
+    antes_m = j.estado()
     pg.locator(".st-key-ext_fila_massa").click()
     pg.keyboard.type("MERCADORIA", delay=20)
     pg.keyboard.press("Enter")
+    j.esperar(antes_m, ms=8000)
     g_antes = j.estado()[1]
     p = j.clique(pg.get_by_role("button", name="💾 Salvar").first, "clique salvar", ms=30000)
     fila2 = pg.evaluate(JS_FILA_EXT)
     p.update({"gravacoes": j.estado()[1] - g_antes, "fila": fila2})
-    if p["s"] is None or p["s"] > LIMITE_CLIQUE_S:
-        j.falhas.append(f"salvar: {p['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    _cobrar_clique(j, "salvar", p["s"])
     if fila2:
         j.falhas.append(f"depois do Salvar ainda há {fila2} nome(s) sem finalidade")
     abas_sv = pg.evaluate(JS_NOME_EXT)
@@ -851,22 +1050,48 @@ def jornada_envios(pg, navegou):
     p = j.clique(pg.get_by_role("button", name="🖨 Gerar ordem de separação"), "clique gerar ordem")
     pg.wait_for_timeout(300)
     o = pg.evaluate(JS_ORDEM)
-    if p["s"] is None or p["s"] > LIMITE_CLIQUE_S:
-        j.falhas.append(f"gerar ordem: {p['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    _cobrar_clique(j, "gerar ordem", p["s"])
     if not o:
         j.falhas.append("a ordem de separação não abriu")
     elif NOME_REAL not in o:
         j.falhas.append(f"a ordem não traz o pior nome real «{NOME_REAL}»")
-    pg.locator(".st-key-ev_mod label").filter(has_text="Flex").first.click()
-    j.esperar(j.estado(), ms=8000)
+    # 1 (Testador, 25/12): mudar o filtro com a ordem aberta — a ordem velha
+    # (com a Shopee e os «demais») não pode ficar pronta para imprimir.
+    j.clique(pg.locator(".st-key-ev_mod label").filter(has_text="Flex").first, "filtro só Flex")
     pg.wait_for_timeout(300)
+    o_velha = pg.evaluate(JS_ORDEM)
+    if o_velha and o_velha == o:
+        j.falhas.append("mudou o filtro para o Flex e a ordem VELHA continuou na tela, pronta para imprimir")
     p2 = j.clique(pg.get_by_role("button", name="🖨 Gerar ordem de separação"), "clique gerar ordem só Flex")
     pg.wait_for_timeout(300)
     o2 = pg.evaluate(JS_ORDEM)
-    if p2["s"] is None or p2["s"] > LIMITE_CLIQUE_S:
-        j.falhas.append(f"gerar ordem só Flex: {p2['s']} s (limite {LIMITE_CLIQUE_S} s)")
+    _cobrar_clique(j, "gerar ordem só Flex", p2["s"])
     if not o2 or o2 == o:
         j.falhas.append("filtrar só o Flex não mudou a ordem de separação")
+    # 2: o Excel baixado com o Flex não pode ser o que se salva depois de
+    # trocar o filtro.
+    j.clique(pg.get_by_role("button", name="⬇ Baixar Excel"), "clique baixar Excel (Flex)")
+    pg.wait_for_timeout(300)
+    if not pg.get_by_role("button", name="💾 Salvar o arquivo").count():
+        j.falhas.append("«⬇ Baixar Excel» não ofereceu o «💾 Salvar o arquivo»")
+    j.clique(pg.locator(".st-key-ev_mod label").filter(has_text="Todas").first, "filtro Todas")
+    pg.wait_for_timeout(300)
+    if pg.get_by_role("button", name="💾 Salvar o arquivo").count():
+        j.falhas.append("trocou o filtro e o «💾 Salvar o arquivo» continuou com o Excel do filtro anterior")
+    # 3: tirar TODAS as plataformas do filtro é nenhuma, não todas.
+    while pg.locator(".st-key-ev_plat [data-baseweb='tag'] [role='presentation']").count():
+        antes = j.estado()
+        pg.locator(".st-key-ev_plat [data-baseweb='tag'] [role='presentation']").first.click()
+        j.esperar(antes, ms=8000)
+        pg.wait_for_timeout(200)
+    txt = pg.inner_text("body")
+    gerar = pg.get_by_role("button", name="🖨 Gerar ordem de separação")
+    j.passos.append({"passo": "sem plataforma", "nada": "Nada a enviar com estes filtros" in txt,
+                     "gerar_desligado": gerar.count() > 0 and gerar.is_disabled()})
+    if "Nada a enviar com estes filtros" not in txt:
+        j.falhas.append("sem plataforma nenhuma no filtro, a tela continuou mostrando pedidos")
+    if not (gerar.count() and gerar.is_disabled()):
+        j.falhas.append("sem plataforma nenhuma no filtro, o «Gerar ordem» continuou ligado")
     return j.fechar()
 
 
@@ -896,8 +1121,9 @@ def jornada_seletor(pg, navegou):
 
 
 JORNADAS_ESTOQUE = ("saida", "rajada", "trocas", "desconhecido", "clique_no_meio", "entrada", "inventario",
-                    "ean", "modo_ativo")
+                    "ean", "modo_ativo", "fila_timeout")
 JORNADAS = JORNADAS_ESTOQUE + ("anuncios", "extratos", "envios", "seletor")
+URL_DA_JORNADA = {"ean": "&saldo=80", "fila_timeout": "&falha=timeout"}    # o saldo do produto A que a jornada bipa
 TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "envios", "seletor": "seletor"}
 
 
@@ -905,16 +1131,9 @@ TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "en
 # branch que ainda não subiu. Ela aparece, com o motivo, e NÃO reprova — senão
 # o @ de toda conversa ficaria vermelho pelo defeito de outra. Ficou verde:
 # o verificador avisa para sair daqui (a lista só desce).
-VERMELHAS_CONHECIDAS = {
-    "ean": "defeito (3) do dono, 25/12: o bipe no «Incluir outro código de barras» "
-           "vai para a barra e fecha o quadro — correção na trabalho/bipe-saida-rapido",
-    "rajada": "(b) do Testador, 25/12: com a gravação a 0,9 s, 6 bipes a cada 0,6 s viram 3 "
-              "baixas — os outros somem sem aviso; correção na trabalho/bipe-saida-rapido",
-    "clique_no_meio": "(c) do Testador, 25/12: bipe e clique em outro modo em 100 ms — o bipe "
-                      "não vira baixa e nada avisa; correção na trabalho/bipe-saida-rapido",
-    "modo_ativo": "achado das jornadas, 25/12: clicar no modo já aceso apaga a seleção "
-                  "(o app.py repõe nas abas dele, a tela do Estoque não) — levado à Triagem",
-}
+VERMELHAS_CONHECIDAS = {}   # 27/12: fila_timeout ficou verde com a fila-timeout do Operacional (PR #385);
+# 26/12: as quatro (ean, rajada, clique_no_meio, modo_ativo) ficaram
+# verdes com o lote do bipe do Operacional; agora reprovam de verdade
 
 
 # (d) do Testador, 25/12: «todo segmented_control de navegação: clicar no modo
@@ -922,17 +1141,7 @@ VERMELHAS_CONHECIDAS = {
 # `seletor` prova no navegador), e quem repõe é um `on_change` — o padrão do
 # `app.py:2024` (`_repor_selecao`). Todo seletor sem `on_change` está numa das
 # duas listas, com motivo; um seletor NOVO fora delas reprova.
-SEGMENTADOS_PENDENTES = {   # navegação que ainda desmarca — a base só desce
-    "analise_metas.py:'am_aba_sel'": "seções da Análise de Metas",
-    "estoque_tela.py:'est_modo'": "os modos do Estoque — jornada `modo_ativo`; com o Operacional",
-    "estoque_tela.py:'est_sai_vista'": "a vista da Saída; com o Operacional",
-    "estoque_tela.py:'est_hist_dest'": "o histórico da Saída por destino; com o Operacional",
-    "placar.py:'pl_cartoes_vista'": "a vista dos cartões do Painel de Metas",
-    "produtos_analise.py:'pa_periodo'": "o período de Produtos",
-    "produtos_analise.py:'pa_plat'": "a plataforma de Produtos",
-    "promocoes_ml.py:'pml_aba'": "as abas de Promoções",
-    "relogio_ponto.py:'ponto_aba'": "as seções do Ponto",
-}
+SEGMENTADOS_PENDENTES = {}  # 26/12: os nove repõem (trabalho/segmented-reselecao); a base chegou a zero
 SEGMENTADOS_ESCOLHA = {     # campo de escolha, não navegação: fora do (d)
     "estoque_tela.py:'est_origem_entra'": "dono, 15/12: nasce SEM nada marcado de propósito",
     "estoque_tela.py:'est_var_origem'": "Varejo/Atacado das variações novas: escolha de quem preenche",
@@ -990,7 +1199,27 @@ def conferir_segmentados(lista=None):
 
 def so_tempo(falhas):
     """A jornada falhou SÓ por tempo? Pura."""
-    return bool(falhas) and all("(limite" in f or "não aceitou" in f for f in falhas)
+    return bool(falhas) and all("(limite" in f or "não aceitou" in f or "não respondeu" in f for f in falhas)
+
+
+def sem_tempo(falhas):
+    """As falhas que NÃO são de tempo. Pura. «não aceitou» fica: é bipe
+    perdido, não lentidão."""
+    return [f for f in falhas if "(limite" not in f]
+
+
+def sob_mutacao():
+    """Rodando DENTRO do `checar_mutacao` (4 cópias + auto-testes ao mesmo
+    tempo na máquina)? Ali o tempo mede a carga, não o Studio (Operacional,
+    26/12: saida 0,56 s e extratos 1,1 s só sob as fatias; sozinhas, 0,38 s e
+    0,31 s). As mutações daqui reprovam por CONTAGEM e CONTEÚDO — o tempo é
+    cobrado no `conferir`, onde a jornada roda sem as fatias."""
+    # CHECAR_MUTACAO_EM_CURSO (26/12): o `_roda` do checar_mutacao — pré-checagem
+    # e cada mutação — NÃO passa CHECAR_MUTACAO_NIVEL (ele é a marca de «não abra
+    # processo», e mudá-la mexeria nos outros verificadores). Sem esta marca,
+    # a regra acima nunca ligava na mutação de verdade: saida reprovou na
+    # pré-checagem com mediana 0,51 s.
+    return bool(os.environ.get("CHECAR_MUTACAO_NIVEL") or os.environ.get("CHECAR_MUTACAO_EM_CURSO"))
 
 
 def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
@@ -1000,7 +1229,8 @@ def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
     navegou = []
     pg.on("framenavigated", lambda f, pg=pg, n=navegou: n.append(f.url) if f == pg.main_frame else None)
     try:
-        pg.goto(f"http://127.0.0.1:{porta}/?tela={TELA_DA_JORNADA.get(nome, 'estoque')}")
+        pg.goto(f"http://127.0.0.1:{porta}/?tela={TELA_DA_JORNADA.get(nome, 'estoque')}"
+                + URL_DA_JORNADA.get(nome, ""))
         pg.wait_for_function("document.body.innerText.includes('JN_PASSADA=')", timeout=90000)
         pg.wait_for_timeout(1500)
         if nome == "saida":
@@ -1015,6 +1245,8 @@ def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
             return jornada_trocas(pg, navegou, eans, _ET.MODOS)
         if nome == "entrada":
             return jornada_entrada(pg, navegou, eans)
+        if nome == "fila_timeout":
+            return jornada_fila_timeout(pg, navegou, eans)
         if nome == "modo_ativo":
             return jornada_modo_ativo(pg, navegou, eans)
         if nome == "inventario":
@@ -1036,11 +1268,24 @@ def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
                 "falhas": [f"a jornada quebrou: {type(e).__name__}: {str(e)[:200]}"],
                 "recargas": None, "passos": []}
     finally:
+        if nome in JORNADAS_ESTOQUE:
+            # A FILA DE VERDADE ESVAZIA ANTES DA PRÓXIMA: o gravador é do
+            # processo, e envio que sobrasse cairia na planilha da jornada
+            # seguinte (ou gastaria a falha armada dela).
+            try:
+                esperar_fila(Jornada(pg, "esvaziar a fila", []), ms=20000)
+            except Exception:
+                pass
         pg.close()
 
 
 def main(so=None):
     _fs, _as = conferir_segmentados()
+    # Pura: sob a mutação só o TEMPO sai; gravação, conteúdo e bipe perdido ficam.
+    _f = ["salvar: 1.16 s (limite 1.0 s)", "60 lançamentos viraram 11 escritas",
+          "saida: 2 passo(s) a tela não aceitou o bipe"]
+    if sem_tempo(_f) != _f[1:]:
+        _fs = _fs + ["sem_tempo() tirou mais (ou menos) que o tempo: " + str(sem_tempo(_f))]
     print(("ok    " if not _fs else "FALHA ") + f"seletores: {len(segmentados())} segmented_control, "
           f"{len(SEGMENTADOS_PENDENTES)} de navegação ainda desmarcam (a base só desce)")
     for f in _fs + _as:
@@ -1062,7 +1307,8 @@ def main(so=None):
         [sys.executable, "-m", "streamlit", "run", caminho, "--server.port", str(porta),
          "--server.headless", "true", "--browser.gatherUsageStats", "false",
          "--server.fileWatcherType", "none"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=pasta)
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=pasta,
+        env=dict(os.environ, FILA_ESTOQUE_DIR=os.path.join(pasta, "fila")))
     resultados = []
     try:
         sys.path.insert(0, RAIZ)
@@ -1076,6 +1322,10 @@ def main(so=None):
             nav = p.chromium.launch(executable_path=CHROMIUM)
             for nome in (so or JORNADAS):
                 r = _rodar_uma(nav, nome, porta, eans, pasta, _ET)
+                if not r["ok"] and sob_mutacao():
+                    r["tempo_sob_carga"] = [f for f in r["falhas"] if f not in sem_tempo(r["falhas"])]
+                    r["falhas"] = sem_tempo(r["falhas"])
+                    r["ok"] = not r["falhas"]
                 if not r["ok"] and so_tempo(r["falhas"]):
                     # FALHA SÓ DE TEMPO SE REPETE UMA VEZ: o `conferir` roda os
                     # verificadores em paralelo, e uma passada lenta por carga
@@ -1111,6 +1361,8 @@ def main(so=None):
                   "VERMELHAS_CONHECIDAS")
         for f in r["falhas"]:
             print(f"        {f}")
+        if r.get("tempo_sob_carga"):
+            print("        (tempo não cobrado sob a mutação: " + "; ".join(r["tempo_sob_carga"]) + ")")
         if r.get("primeira"):
             print("        (repetida: na 1ª vez, " + "; ".join(r["primeira"]) + ")")
     if "--json" in sys.argv:

@@ -425,7 +425,7 @@ def carregar():
                              "observacao": o}
             for f, fin, tp, o in SEED if chave(f)}
     try:
-        registros = _aba().get_all_records()
+        registros = __import__("sheets").para_ler(_aba).get_all_records()
     except Exception:
         return fora
     for linha in registros:

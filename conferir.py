@@ -105,6 +105,33 @@ def _roda(cmd, limite=900, amb=None):
 # mede nada.
 TRABALHOS_EM_PARALELO = max(1, min(4, os.cpu_count() or 1))
 
+# QUEM MEDE TEMPO RODA SOZINHO (27/12). O `checar_jornadas` cobra o tempo da
+# tela (0,5 s entre bipes) num navegador de verdade; na fase paralela ele
+# mediu a CARGA — Saída 0,59 s ao lado dos outros, 0,43 s sozinha, no mesmo
+# código — e reprovou a fila-timeout sem defeito nenhum. É o motivo pelo qual
+# a mutação já roda sozinha (abaixo). Ele roda DEPOIS da fase paralela, com a
+# máquina livre, e o limite de tempo continua valendo.
+SOZINHOS = ("checar_jornadas.py",)
+
+
+def separar_sozinhos(vs, mutando=False):
+    """(os que rodam em paralelo, os que rodam sozinhos depois). Pura.
+
+    DENTRO DA MUTAÇÃO NINGUÉM RODA SOZINHO (27/12). Ali o `checar_jornadas`
+    não cobra tempo (`checar_jornadas.sob_mutacao`), então rodar à parte só
+    somava o tempo dele ao do `conferir --rapido` — e a pré-checagem das
+    fatias passou dos 600 s do `_roda` e morreu sem dizer quantas falhas."""
+    if mutando:
+        return list(vs), []
+    return [v for v in vs if v not in SOZINHOS], [v for v in vs if v in SOZINHOS]
+
+
+def mutando_agora():
+    """Rodando dentro do `checar_mutacao`? Os mesmos sinais que o
+    `checar_jornadas.sob_mutacao` lê."""
+    return bool(os.environ.get("CHECAR_MUTACAO_EM_CURSO")
+                or os.environ.get("CHECAR_MUTACAO_NIVEL"))
+
 
 def rodar_todos(trabalhos, n=None):
     """[(cmd, limite)] -> [(codigo, saida)], na MESMA ordem da entrada."""
@@ -340,7 +367,8 @@ def main():
         _t_mut.start()
         _t_mut.join()
 
-    _outros = [v for v in _vs if v != "checar_mutacao.py"]
+    _outros, _sozinhos = separar_sozinhos([v for v in _vs if v != "checar_mutacao.py"],
+                                          mutando=mutando_agora())
     mods = modulos_com_autoteste()
     trabalhos = []
     for v in _outros:
@@ -361,6 +389,8 @@ def main():
         _t_mut.join()
     res_v = dict(zip(_outros, resultados[:len(_outros)]))
     res_m = resultados[len(_outros):]
+    for v in _sozinhos:                  # um de cada vez, com a máquina livre
+        res_v[v] = rodar_todos([([sys.executable, v], 1800)], n=1)[0]
 
     for v in _vs:
         if rapido and v == "checar_mutacao.py":
@@ -546,6 +576,12 @@ if __name__ == "__main__":
            _sa[0][:1] == ["A"] and _sa[1][:1] == ["B"] and _r[2][0] == 3)
         ok("e cada comando tem o seu próprio temp",
            len(_sa[0]) > 1 and len(_sa[1]) > 1 and _sa[0][1] != _sa[1][1])
+        _par, _soz = separar_sozinhos(["checar_tela.py", "checar_jornadas.py", "checar_ordem.py"])
+        ok("quem mede tempo de tela (checar_jornadas) sai da fase paralela e roda sozinho",
+           _soz == ["checar_jornadas.py"] and _par == ["checar_tela.py", "checar_ordem.py"])
+        _par, _soz = separar_sozinhos(["checar_tela.py", "checar_jornadas.py"], mutando=True)
+        ok("dentro da mutação ninguém roda sozinho (lá a jornada não cobra tempo)",
+           _soz == [] and _par == ["checar_tela.py", "checar_jornadas.py"])
         ok("reprova quem sai com código != 0", _reprovou(1, ""))
         ok("e quem imprime a palavra de falha saindo com zero", _reprovou(0, "FALHA x"))
         ok("e não reprova o verde", not _reprovou(0, "ok tudo certo"))

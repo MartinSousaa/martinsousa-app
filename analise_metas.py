@@ -1659,7 +1659,10 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
             _rp.limpar_cache_ponto()
         except Exception:
             pass
-        st.cache_data.clear()
+        # Só o assunto Metas/Ponto (caches.py, 28/12): o global apagava o
+        # cache do Studio inteiro, de toda a equipe.
+        import caches as _caches_am
+        _caches_am.limpar_metas()
         st.rerun()
     _c_leg.caption("Ponto vindo do relógio físico (RHiD) · tempo vindo das etiquetas do Trello")
 
@@ -7526,9 +7529,12 @@ def pagina_analise_metas(usuario_logado):
     # Streamlit avisar em inglês, numa caixa amarela no meio da tela, toda vez
     # que a página carrega. Com `key=`, o valor JÁ vem do session_state — o
     # default é redundante e é ele que dispara o aviso.
+    import clique as _clq
     _aba_sel = st.segmented_control(
         "Seção", _ABAS,
         key="am_aba_sel", label_visibility="collapsed",
+        on_change=_clq.repor_selecao,
+        args=("am_aba_sel", st.session_state.get("am_aba_sel") or st.session_state[_chave_aba]),
     ) or st.session_state[_chave_aba]
 
     if _aba_sel != st.session_state[_chave_aba]:

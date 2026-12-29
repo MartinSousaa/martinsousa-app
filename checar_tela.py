@@ -5146,6 +5146,51 @@ def _envios_do_dia(conta):
             _ev._LEITURA.update(_g[2])
 
 
+def _demandas(conta):
+    """28/12: Gestão › 📋 Demandas, desenhada inteira com as linhas REAIS da
+    Fila (`demandas.AMOSTRA_REAL`, do Analista) pela cadeia de verdade
+    (`ler` → `normalizar` → `classificar`); só a rede é trocada. E sem o
+    arquivo: a página diz o que falta e não desenha número nenhum."""
+    import json as _js_d
+    import demandas as _dm
+    import demandas_tela as _dmt
+    import auth as _au_d
+    _g = (_dmt.st, _dmt._ler_com_cache, _au_d.eh_dono)
+    _txt = []
+    try:
+        f = instalar()
+        for _k in ("markdown", "error", "warning", "caption", "info"):
+            setattr(f, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
+        _Falso.markdown = lambda self, t, *a, **kw: _txt.append(f"col:{t}")
+        _dmt.st = f
+        _au_d.eh_dono = lambda u: True
+        _corpo = _js_d.dumps(_dm.AMOSTRA_REAL, ensure_ascii=False).encode("utf-8")
+        _dados, _mot = _dm.ler(env={"RETRATO_GITHUB_TOKEN": "x"}, req=lambda u, c: (200, _corpo))
+        _dmt._ler_com_cache = lambda: (_dados, _mot, None)
+        _dmt.pagina("Léo")
+        _t = "\n".join(_txt)
+        conta("Demandas: a página monta com os cartões, o «Parado com você» e o «Em desenvolvimento»",
+              "Parado com você" in _t and "Urgente e importante" in _t and "dem-linha" in _t
+              and "Saída↔Entrada" in _t and "real × previsto" in _t, _t[:300])
+        _txt.clear()
+        _dmt._ler_com_cache = lambda: (None, "O arquivo fila/fila.json ainda não existe", None)
+        _dmt.pagina("Léo")
+        _t = "\n".join(_txt)
+        conta("Demandas: sem o arquivo, diz de onde o dado viria e o que falta — sem cartão nenhum",
+              "info:" in _t and "ainda não existe" in _t and "Parado com você" not in _t, _t[:300])
+        _txt.clear()
+        _au_d.eh_dono = lambda u: False
+        _dmt.pagina("Bia")
+        conta("Demandas: quem não é dono não vê a página", any("só do dono" in t for t in _txt)
+              and not any("Parado com você" in t for t in _txt), str(_txt)[:200])
+    except (_Rerun, _Parou):
+        conta("Demandas: a página monta", True, "")
+    except Exception as e:
+        conta("Demandas: a página monta", False, f"{type(e).__name__}: {e}")
+    finally:
+        _dmt.st, _dmt._ler_com_cache, _au_d.eh_dono = _g
+
+
 def _lembrete_pago_no_extrato(conta):
     """23/10: o lembrete que o extrato já mostra pago sai do quadro, e o
     quadro diz numa linha o que tirou. Segunda 19/10: vencem o DAS, os demais
@@ -5928,6 +5973,7 @@ def main():
     _rastreio_etiquetas(conta)
     _lembrete_pago_no_extrato(conta)
     _envios_do_dia(conta)
+    _demandas(conta)
     _completar_nomes_na_tela(conta)
     print(f"\n{'ok    a tela monta' if not falhas else 'FALHA'} "
           f"· {len(falhas)} tela(s) quebrada(s)")

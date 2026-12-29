@@ -61,6 +61,20 @@ if os.environ.get("TV_WORKER") != "1":
     except Exception:
         pass  # a TV nunca pode impedir o app de subir
 
+# A VIGIA DA FILA DO ESTOQUE (27/12): adota a fila do bipe de um processo que
+# morreu, sem esperar alguém abrir o Estoque. Uma thread por processo; nas
+# passadas seguintes isto só confere que ela está viva. Aqui, e não no
+# `import estoque`: os testes importam o estoque e não podem adotar fila alheia.
+# ANTES DE QUALQUER st.stop() (Testador, 29/12): a TV do escritório
+# (`?tv=<token>`) e a tela de login param o script antes do resto. Depois de
+# um deploy com só a TV aberta, a vigia não nascia, e os bipes que ficaram na
+# fila esperavam alguém entrar no Studio.
+try:
+    import estoque as _est_vigia
+    _est_vigia.vigiar_fila()
+except Exception:
+    pass   # a vigia é apoio: falhar aqui não pode impedir o Studio de abrir
+
 # Permite que Streamlit sirva .html com Content-Type correto (text/html)
 try:
     import streamlit.web.server.app_static_file_handler as _sfh
@@ -2136,7 +2150,17 @@ def _abrir(modulo, funcao, *args, **kwargs):
             _cr.marcar(f"Carregar aba: {modulo}", _dt, "1ª abertura")
         except Exception:
             pass
-    return getattr(mod, funcao)(*args, **kwargs)
+    # O TEMPO DA PÁGINA (28/12): a linha PASSADA do fim do app.py separa a
+    # página do que é comum a todas as abas. Soma o import e o desenho.
+    _t1 = _t_abrir.perf_counter()
+    try:
+        return getattr(mod, funcao)(*args, **kwargs)
+    finally:
+        try:
+            st.session_state[cronometro.CHAVE_PAGINA] = (
+                st.session_state.get(cronometro.CHAVE_PAGINA, 0.0) + _t_abrir.perf_counter() - _t1 + _dt)
+        except Exception:
+            pass
 
 
 # ── O LUGAR DO CHAT COMECA VAZIO EM TODA PASSADA ──────────────────────────────
@@ -2286,6 +2310,10 @@ elif _eh_admin:
         if auth.eh_dono(usuario_logado):
             _abas_gestao["🗂️ Registros"] = \
                 lambda: _abrir('admin', 'pagina_admin', usuario_logado)
+            # DEMANDAS (dono, 28/12): a Fila do Claude, lida do repositório do
+            # retrato. Só do dono, e a própria página recusa por conta própria.
+            _abas_gestao["📋 Demandas"] = \
+                lambda: _abrir('demandas_tela', 'pagina', usuario_logado)
             # PRODUTOS mudou para dentro da Home (dono, 20/10) — Painel |
             # Visão Geral | Produtos | Histórico, em `gestao`.
             # A VISÃO GERAL mudou para dentro da Home (dono, 19/10: "mova ela
@@ -2408,6 +2436,30 @@ try:
     _t0_med = st.session_state.get(cronometro.CHAVE_T0)
     _med.fim(st.session_state, st.query_params, usuario_logado,
              (_t_med.perf_counter() - _t0_med) if _t0_med else None)
+except Exception:
+    pass
+
+# O cronômetro do bipe do Estoque (Triagem, 28/12): a linha BIPE_TEMPO no
+# log, com a passada INTEIRA (o chat incluído). Só se o Estoque já foi
+# carregado nesta vida do processo: as outras telas não pagam o import.
+try:
+    _et_crono = _sys_app.modules.get("estoque_tela")
+    if _et_crono is not None:
+        _et_crono.fechar_cronometro(st.session_state.get(cronometro.CHAVE_T0))
+except Exception:
+    pass
+
+# A LINHA DE TODA PASSADA, DE TODA ABA (Triagem, 28/12): total, página,
+# comum (o que o app.py faz em volta), gatilho e tela. É o mapa da lentidão
+# no Studio inteiro, lido no log do Railway — sem dado pessoal.
+try:
+    import time as _t_pass
+    _t0_pass = st.session_state.get(cronometro.CHAVE_T0)
+    if _t0_pass:
+        _tela_pass = _med.tela(st.query_params, st.session_state)
+        print(cronometro.linha_da_passada(
+            _t_pass.perf_counter() - _t0_pass, st.session_state.pop(cronometro.CHAVE_PAGINA, 0.0),
+            cronometro.gatilho_da_passada(st.session_state, _tela_pass), _tela_pass), flush=True)
 except Exception:
     pass
 

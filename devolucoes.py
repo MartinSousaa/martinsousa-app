@@ -390,7 +390,10 @@ def _do_studio():
         registros = _aba().get_all_records()
     except Exception:
         return []
-    return [{c: r.get(c, "") for c in COLUNAS} for r in registros
+    # NORMALIZADA, como a da planilha (28/12): `get_all_records` devolve a NF
+    # e o pedido numéricos como int, e a tabela do mês misturava int e texto
+    # na mesma coluna — «ArrowTypeError … column NF dev.», a tela caiu.
+    return [normalizar({c: r.get(c, "") for c in COLUNAS}) for r in registros
             if str(r.get("id", "") or "").strip()]
 
 

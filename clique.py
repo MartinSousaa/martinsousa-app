@@ -47,6 +47,24 @@ try { P.eval(CODIGO); } catch (err) {
 </script>"""
 
 
+def repor_selecao(chave, antes):
+    """O `on_change` de todo seletor de NAVEGAÇÃO (`st.segmented_control`).
+
+    Clicar no que já está marcado DESMARCA, e a tela caía sem nada aceso — no
+    Estoque, na Entrada, e o próximo bipe virava ENTRADA (Testador, 25/12).
+    Repõe o que estava. `antes` é o valor no DESENHO: no `on_change` o
+    anterior já não existe. O mesmo padrão do `app.py` (`_repor_selecao`),
+    num lugar só para os nove seletores que não o tinham.
+
+    Uso: ``st.segmented_control(..., key=k, on_change=clique.repor_selecao,
+    args=(k, valor_marcado))``. Sem `default=`: a chave escrita aqui e o
+    `default` juntos dão o aviso amarelo (checar_interacao).
+    """
+    import streamlit as st
+    if not st.session_state.get(chave):
+        st.session_state[chave] = antes
+
+
 def ident(grupo, chave):
     """O id do alvo: só letras e números, o que vira classe CSS sem susto. Pura."""
     return grupo + hashlib.md5(str(chave).encode("utf-8")).hexdigest()[:10]
@@ -150,5 +168,42 @@ if __name__ == "__main__":
                 _achados.append(f"{_arq}:{n.lineno}")
     ok(f"nenhum link que recarrega o Studio (target=_self): {_achados or 'nenhum'}",
        not _achados)
+    # OS NOVE SELETORES DE NAVEGAÇÃO REPÕEM A SELEÇÃO (Testador, 25/12), por
+    # AST: o `segmented_control` de cada chave tem `on_change=…repor_selecao`
+    # e o 1º argumento é a MESMA chave; e repor de verdade, com a sessão.
+    import ast as _ast_s, os
+    _raiz = os.path.dirname(os.path.abspath(__file__))
+    _nav = {"analise_metas.py": ["am_aba_sel"], "estoque_tela.py": ["est_modo", "est_sai_vista", "est_hist_dest"],
+            "placar.py": ["pl_cartoes_vista"], "produtos_analise.py": ["pa_periodo", "pa_plat"],
+            "promocoes_ml.py": ["pml_aba"], "relogio_ponto.py": ["ponto_aba"]}
+    _sem = []
+    for _arq, _chs in _nav.items():
+        _arv = _ast_s.parse(open(os.path.join(_raiz, _arq), encoding="utf-8").read())
+        _vistos = {}
+        for n in _ast_s.walk(_arv):
+            if isinstance(n, _ast_s.Call) and getattr(n.func, "attr", "") == "segmented_control":
+                kw = {k.arg: k.value for k in n.keywords}
+                if "key" in kw and isinstance(kw["key"], _ast_s.Constant):
+                    _rep = ("repor_selecao" in _ast_s.unparse(kw.get("on_change", _ast_s.Constant(None)))
+                            and "args" in kw and _ast_s.unparse(kw["args"]).startswith(f"({kw['key'].value!r},"))
+                    _vistos[kw["key"].value] = _rep and "default" not in kw
+        _sem += [f"{_arq}:{c}" for c in _chs if not _vistos.get(c)]
+    ok(f"os 9 seletores de navegação repõem a seleção, sem default= (faltam: {_sem or 'nenhum'})", not _sem)
+    import streamlit as _st_s
+    _o_ss = getattr(_st_s, "session_state", None)
+    try:
+        _st_s.session_state = {"est_modo": None}
+        repor_selecao("est_modo", "⬆ Saída")
+        _r1 = _st_s.session_state["est_modo"]
+        _st_s.session_state = {"est_modo": "📊 Estoque cadastrado"}
+        repor_selecao("est_modo", "⬆ Saída")
+        _r2 = _st_s.session_state["est_modo"]
+    finally:
+        if _o_ss is None:
+            del _st_s.session_state
+        else:
+            _st_s.session_state = _o_ss
+    ok("repor_selecao: clique no marcado (vazio) volta ao de antes; troca de verdade fica",
+       _r1 == "⬆ Saída" and _r2 == "📊 Estoque cadastrado")
     print("\nfalhas:", falhas)
     raise SystemExit(1 if falhas else 0)

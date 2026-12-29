@@ -5430,8 +5430,8 @@ MUTACOES = [
     (
         'o bipe com o cursor na quantidade volta a ser digitado DENTRO dela (11/11)',
         "estoque_tela.py",
-        [("      if (bipe && document.activeElement !== barra) {",
-          "      if (false) {")],
+        [("      if (bipe) {\n        e.preventDefault(); e.stopPropagation();",
+          "      if (false) {\n        e.preventDefault(); e.stopPropagation();")],
         None,
         ["python3", "checar_navegador.py"],
     ),
@@ -5498,8 +5498,8 @@ MUTACOES = [
     (
         'a aba de cabecalho velho volta a receber a linha pela ordem do codigo (11/11)',
         "estoque.py",
-        [("    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
-          "    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
+        [("    cab = _cabecalho_gravavel(a, colunas)\n    valores = [[str(l.get(c, \"\")) for c in cab] for l in linhas]",
+          "    cab = _cabecalho_gravavel(a, colunas)\n    valores = [[str(l.get(c, \"\")) for c in colunas] for l in linhas]")],
         None,
         ["python3", "estoque.py"],
     ),
@@ -5813,7 +5813,9 @@ MUTACOES = [
         'o seletor de modo do estoque volta a ter default= e valor escrito pelo codigo (13/11)',
         "estoque_tela.py",
         [('    st.session_state.setdefault("est_modo", MODOS[0])\n'
+          '    import clique as _clq\n'
           '    modo = st.segmented_control("Modo", MODOS, key="est_modo",',
+          '    import clique as _clq\n'
           '    modo = st.segmented_control("Modo", MODOS, default=MODOS[0], key="est_modo",')],
         None,
         ["python3", "checar_navegador.py"],
@@ -5861,8 +5863,9 @@ MUTACOES = [
     (
         'o Ponto volta a usar st.tabs: aprovar abono roda a RHiD e a aba volta para a primeira (13/11)',
         "relogio_ponto.py",
-        [('    aba = st.segmented_control("Seção do ponto", abas, key="ponto_aba",\n'
-          '                               label_visibility="collapsed") or abas[0]',
+        [('    aba = st.segmented_control("Seção do ponto", abas, key="ponto_aba", label_visibility="collapsed",\n'
+          '                               on_change=_clq.repor_selecao,\n'
+          '                               args=("ponto_aba", st.session_state["ponto_aba"])) or abas[0]',
           '    aba = st.tabs(abas) and abas[0]')],
         None,
         ["python3", "checar_interacao.py"],
@@ -6047,6 +6050,16 @@ MUTACOES = [
         "meu_desempenho.py",
         "    usados, restam, estourou = folga\n    if estourou:\n",
         "    usados, restam, estourou = folga\n    if True:\n",
+        ["python3", "meu_desempenho.py"],
+    ),
+    (
+        # 27/12: o teste da tela passou a fixar o instante (meio-dia), em vez
+        # do relogio de verdade que reprovava a meia-noite. O instante fixo
+        # nao pode cegar a guarda: o estouro tem de continuar saindo vermelho.
+        "a tela volta a desenhar o estouro da folga em azul (27/12)",
+        "meu_desempenho.py",
+        '    if _nivel == "error":\n        st.error(_txt)\n',
+        '    if False:\n        st.error(_txt)\n',
         ["python3", "meu_desempenho.py"],
     ),
     (
@@ -6546,7 +6559,7 @@ MUTACOES = [
         'o Excel do Baixar volta a ficar LENTO por linha — o teste de tempo, medido em CPU, tem de ver',
         'anuncios_tela.py',
         [('            cels.append(cel)\n        ws.append(cels)',
-          '            cels.append(cel)\n        sum(range(len(cels) * 15000))   # trabalho de CPU a cada linha (25/12: com 4000 ficava abaixo de 8 s e o teste seguia verde)\n        ws.append(cels)')],
+          '            cels.append(cel)\n        sum(range(len(cels) * 20000))   # trabalho de CPU a cada linha (×20000: com ×4000 dava ~8 s, em cima do limite, e saía verde às vezes — 26/12)\n        ws.append(cels)')],
         None,
         ["python3", 'anuncios_tela.py'],
     ),
@@ -7002,6 +7015,27 @@ MUTACOES = [
         ["python3", "checar_jornadas.py", "envios"],
     ),
     (
+        "retrato: o login volta a ir ao arquivo no lugar do apelido (medidor, 25/12)",
+        "retrato_diario.py",
+        '        return (membros or {}).get(u) or "gestão"\n',
+        '        return u or "gestão"\n',
+        ["python3", "retrato_diario.py"],
+    ),
+    (
+        "retrato: o bloco do medidor some do retrato (25/12)",
+        "retrato_diario.py",
+        '    for nome in ("vendas", "custo", "estoque", "anuncios", "placar", "gastos", "medidor_tela"):\n',
+        '    for nome in ("vendas", "custo", "estoque", "anuncios", "placar", "gastos"):\n',
+        ["python3", "retrato_diario.py"],
+    ),
+    (
+        "retrato: o cron volta a criar a aba do medidor ao ler (25/12)",
+        "retrato_diario.py",
+        '        linhas = _sh.planilha().worksheet(_med.ABA).get_all_values()[1:]\n',
+        '        linhas = _med._aba().get_all_values()[1:]\n',
+        ["python3", "retrato_diario.py"],
+    ),
+    (
         "a aba de saldos volta a escrever o cabecalho ao nascer (uma escrita a mais no arrastar) (25/12)",
         "saldos.py",
         '        return planilha.add_worksheet(title=ABA_NOME, rows=2000, cols=len(COLUNAS))\n',
@@ -7064,13 +7098,385 @@ MUTACOES = [
         '        return float((metas or {})["fat"][(int(mes) - 1) // 3]) / 3.5\n',
         ["python3", "dre.py"],
     ),
+    (
+        "Envios do dia: mudar a modalidade volta a deixar a ordem velha na tela (Testador, 25/12)",
+        "envios_do_dia_tela.py",
+        '    f2.radio("Modalidade", MODALIDADES, key="ev_mod", horizontal=True, on_change=_ao_mudar_filtro)\n',
+        '    f2.radio("Modalidade", MODALIDADES, key="ev_mod", horizontal=True)\n',
+        ["python3", "checar_jornadas.py", "envios"],
+    ),
+    (
+        "Envios do dia: o Excel do filtro anterior volta a ficar pronto para salvar (Testador, 25/12)",
+        "envios_do_dia_tela.py",
+        '    for k in ("ev_ordem", "ev_xlsx", "ev_aviso"):\n',
+        '    for k in ("ev_ordem", "ev_aviso"):\n',
+        ["python3", "envios_do_dia_tela.py"],
+    ),
+    (
+        "Envios do dia: nenhuma plataforma no filtro volta a mostrar todas (Testador, 25/12)",
+        "envios_do_dia.py",
+        '            if (plataformas is None or e["plataforma"] in plataformas)\n',
+        '            if (not plataformas or e["plataforma"] in plataformas)\n',
+        ["python3", "envios_do_dia.py"],
+    ),
+    # ── O bipe da Saída não espera a planilha (Triagem, 25/12) ──
+    (
+        'o bipe da Saída volta a gravar SÍNCRONO: a barra espera as três idas à rede antes do próximo bipe',
+        "estoque_tela.py",
+        [("    with _etapa(\"enfileirar\"):\n        E.enfileirar_movimentos(linhas)",
+          "    with _etapa(\"enfileirar\"):\n        E.gravar_movimentos(linhas)")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'o reenvio da fila deixa de conferir pelo id: a rede que cai DEPOIS de o Google gravar dobra a saída',
+        "estoque.py",
+        [("    if conferir:\n        ja = {str(x).strip() for x in a.col_values(",
+          "    if False:\n        ja = {str(x).strip() for x in a.col_values(")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a fila deixa de reenviar: o bipe que falhou some (9 saídas para 10 bipes)',
+        "estoque.py",
+        [("            try:\n                esvaziar_fila()\n            except Exception as e:\n                with _TRAVA_FILA:\n",
+          "            try:\n                esvaziar_fila()\n            except Exception as e:\n                with _TRAVA_FILA:\n                    _FILA.clear()\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        # As três defesas se cobrem quando a passada é curta (o duplo do
+        # navegador grava síncrono, sem rede): uma sozinha fora continua 12 de
+        # 12, medido. As três fora = o código de antes, e ele perdia 7 de 12.
+        'bipe rápido na Saída: a barra volta a mudar de lugar, o bipe com o cursor na barra fica com o navegador e o próximo não espera a passada — bipes somem',
+        "estoque_tela.py",
+        [('    with st.container(key="est_sai_avisos"):\n', '    if True:\n'),
+         ("      if (marca() === esperando.n && performance.now() - esperando.t < 20000) return;",
+          "      if (false) return;"),
+         ("      if (bipe) {\n        e.preventDefault(); e.stopPropagation();",
+          "      if (bipe && document.activeElement !== barra) {\n        e.preventDefault(); e.stopPropagation();")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'a escuta volta a tirar o bipe do campo de código: «Incluir outro código» esvazia, o quadro fecha e o Inventário confirma o anterior',
+        "estoque_tela.py",
+        [("    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }\n", "")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'a fila deixa de procurar o volume /dados e grava no /tmp, que o deploy leva',
+        "estoque.py",
+        [("    for pasta in (rascunho_dir, VOLUME_DO_RAILWAY):", "    for pasta in (rascunho_dir,):")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o cursor deixa de voltar à barra depois do bipe: a equipe tem de clicar na linha a cada produto',
+        "estoque_tela.py",
+        [("  try { window.parent.eval(FOCAR); } catch (err) {}", "  try { } catch (err) {}")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'carregar deixa de somar a fila: o bipe pendente some do saldo e do cartão até gravar',
+        "estoque.py",
+        [("            com_pendentes(com_anexadas(ABA_MOV, COL_MOV, m, lido_em)),",
+          "            com_anexadas(ABA_MOV, COL_MOV, m, lido_em),")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    # ── Uma fila por processo (Subida, 26/12) ──
+    (
+        'a fila de um processo VIVO volta a ser adotada por outro: dois Studios (ou dois testes) comem o bipe um do outro',
+        "estoque.py",
+        [("            fd.close()                       # vivo: a fila é dele\n            continue\n", "            pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a fila volta a CRIAR o /dados que não existe, e os testes de um container sem volume dividem a pasta',
+        "estoque.py",
+        [("        if not _os.path.isdir(pasta):\n            return False\n", "        _os.makedirs(pasta, exist_ok=True)\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'a fila volta a ter UM nome para todos os processos: dois Studios no mesmo volume dividem e comem bipe',
+        "estoque.py",
+        [('        base = _os.path.join(pasta, f"{PREFIXO_FILA}{_os.getpid()}_{int(_time.time() * 1000)}")',
+          '        base = _os.path.join(pasta, f"{PREFIXO_FILA}unica")')],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o próximo bipe deixa de esperar a passada do anterior acabar: com a gravação lenta, 15 de 20 somem',
+        "estoque_tela.py",
+        [("      if (marca() === esperando.n && performance.now() - esperando.t < 20000) return;",
+          "      if (false) return;")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        "jornadas: sob a mutação, o verificador volta a engolir falha que não é de tempo (26/12)",
+        "checar_jornadas.py",
+        '    return [f for f in falhas if "(limite" not in f]\n',
+        '    return []\n',
+        ["python3", "checar_jornadas.py", "envios"],
+    ),
+    # ── Clicar no já marcado não desmarca (Testador, 25/12) ──
+    (
+        'o modo do Estoque volta a desmarcar ao clicar no já marcado: a tela cai na Entrada e o próximo bipe vira ENTRADA',
+        "estoque_tela.py",
+        [("                                on_change=_clq.repor_selecao,\n                                args=(\"est_modo\",",
+          "                                on_change=None,\n                                args=(\"est_modo\",")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'a seção do Ponto volta a desmarcar ao clicar na já marcada',
+        "relogio_ponto.py",
+        [("                               on_change=_clq.repor_selecao,\n                               args=(\"ponto_aba\",",
+          "                               args=(\"ponto_aba\",")],
+        None,
+        ["python3", "clique.py"],
+    ),
+    (
+        "Estoque: clicar no modo já aceso volta a apagar a seleção (modo_ativo, 26/12)",
+        "estoque_tela.py",
+        '                                on_change=_clq.repor_selecao,\n                                args=("est_modo",',
+        '                                args=("est_modo",',
+        ["python3", "checar_jornadas.py", "modo_ativo"],
+    ),
+    (
+        "Estoque: o bipe no «Incluir outro código de barras» volta a ir para a barra (jornada ean, 26/12)",
+        "estoque_tela.py",
+        "    if (document.activeElement !== barra && eCodigo(document.activeElement)) { buf = ''; return; }\n",
+        "",
+        ["python3", "checar_jornadas.py", "ean"],
+    ),
+    (
+        "Estoque: a fila da Saída deixa de mandar à planilha — a jornada usa a fila de verdade (26/12)",
+        "estoque.py",
+        "    if valores:\n        a.append_rows(valores, value_input_option=\"RAW\")\n",
+        "    if False:\n        a.append_rows(valores, value_input_option=\"RAW\")\n",
+        ["python3", "checar_jornadas.py", "rajada"],
+    ),
+    (
+        'o reenvio volta a NÃO registrar a linha que a planilha já tinha: depois de um timeout, o bipe some do saldo por 2 min e a pessoa bipa de novo',
+        "estoque.py",
+        [("    if todas:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV,\n                            [[str(l.get(c, \"\")) for c in cab] for l in todas], instante)",
+          "    if valores:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'jornada fila_timeout: o reenvio volta a NÃO registrar a linha que a planilha já tinha — o saldo da tela volta de 23 para 24 (27/12)',
+        "estoque.py",
+        [('    if todas:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV,\n                            [[str(l.get(c, "")) for c in cab] for l in todas], instante)', '    if valores:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)')],
+        None,
+        ["python3", "checar_jornadas.py", "fila_timeout"],
+    ),
+    (
+        'a triagem volta a apagar o cache do Studio inteiro (st.cache_data.clear) em vez de só o dela (28/12)',
+        "triagem.py",
+        [("                carregar_triagens.clear()\n", "                st.cache_data.clear()\n")],
+        None,
+        ["python3", "caches.py"],
+    ),
+    (
+        'limpar_metas esquece o dre: o acordo de ociosidade grava e o DRE segue com o número velho (28/12)',
+        "caches.py",
+        [('    ("dre", "trabalho_do_periodo"),\n', "")],
+        None,
+        ["python3", "caches.py"],
+    ),
+    (
+        'limpar_metas deixa de esvaziar os dicionários de cache do placar_core (28/12)',
+        "caches.py",
+        [('                elif k.endswith("_cache") and isinstance(v, dict):\n                    v.clear()\n                    n += 1\n', "")],
+        None,
+        ["python3", "caches.py"],
+    ),
+    (
+        'para_ler deixa de guardar a aba: toda leitura vencida volta a pagar o worksheet() (28/12)',
+        "sheets.py",
+        [("            and t - e[0] < TTL_ABA_LEITURA_S):\n        return e[1]\n", "            and False):\n        return e[1]\n")],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
+        'a aba guardada de um cenario (outra planilha) volta a vazar para o seguinte (28/12)',
+        "sheets.py",
+        [("e[2] is abrir and e[3] is planilha", "e[2] is abrir")],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
+        'para_ler volta a chamar planilha() e o auto-teste chega a planilha de verdade (28/12)',
+        "sheets.py",
+        [("    chave = f\"{getattr(abrir, '__module__', '')}", "    planilha()\n    chave = f\"{getattr(abrir, '__module__', '')}")],
+        None,
+        ["python3", "checar_autoteste.py"],
+    ),
+    (
+        'o leitor dos saldos volta a abrir a aba a cada leitura em vez de para_ler (28/12)',
+        "saldos.py",
+        [('return _normalizar(__import__("sheets").para_ler(_aba).get_all_records())', "return _normalizar(_aba().get_all_records())")],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
+        'a vigia deixa de adotar: a fila de um Studio que caiu espera alguém abrir o Estoque',
+        "estoque.py",
+        [("                    _FILA_ESTADO[\"adotou_em\"] = 0.0\n                    retomar_fila()\n", "                    pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'o servidor do Studio deixa de ligar a vigia da fila do estoque',
+        "app.py",
+        [("    _est_vigia.vigiar_fila()\n", "    pass\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        'procurar fila órfã volta a CRIAR a fila de quem só lê: um trinco por processo de teste, 573 no /dados num dia',
+        "estoque.py",
+        [('                meu = _FILA_ESTADO.get("arquivo") or ""', '                meu = _arquivo_fila()')],
+        None,
+        ["python3", "estoque.py"],
+    ),
+    (
+        "conferir: o checar_jornadas volta a medir tempo na fase paralela (27/12)",
+        "conferir.py",
+        'SOZINHOS = ("checar_jornadas.py",)\n',
+        'SOZINHOS = ()\n',
+        ["python3", "conferir.py", "--autoteste"],
+    ),
+    (
+        "conferir: dentro da mutação o checar_jornadas volta a rodar à parte e a pré-checagem estoura 600 s (27/12)",
+        "conferir.py",
+        "    if mutando:\n        return list(vs), []\n",
+        "",
+        ["python3", "conferir.py", "--autoteste"],
+    ),
+    (
+        'o fim do app.py deixa de fechar o cronômetro do bipe: o log de produção fica sem BIPE_TEMPO',
+        "app.py",
+        [("        _et_crono.fechar_cronometro(st.session_state.get(cronometro.CHAVE_T0))\n", "        pass\n")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'a página deixa de marcar o bipe como desta passada: a linha BIPE_TEMPO nunca sai',
+        "estoque_tela.py",
+        [("def pagina(usuario_logado=None):\n    _crono_na_pagina()\n", "def pagina(usuario_logado=None):\n")],
+        None,
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        'o _abrir deixa de somar o tempo da página: a linha PASSADA não separa a página do que é comum a todas as abas',
+        "app.py",
+        [("            st.session_state[cronometro.CHAVE_PAGINA] = (\n"
+          "                st.session_state.get(cronometro.CHAVE_PAGINA, 0.0) + _t_abrir.perf_counter() - _t1 + _dt)",
+          "            pass")],
+        None,
+        ["python3", "cronometro.py"],
+    ),
+    (
+        'a passada do Studio deixa de escrever a linha PASSADA no log: o mapa da lentidão some',
+        "app.py",
+        [("        print(cronometro.linha_da_passada(", "        (cronometro.linha_da_passada(")],
+        None,
+        ["python3", "cronometro.py"],
+    ),
+    # ── Devoluções: a tabela do mês e o pyarrow (log de produção, 28/12) ──
+    (
+        'a leitura da aba do Studio volta crua: NF e pedido numéricos chegam como int e a tabela do mês cai',
+        "devolucoes.py",
+        [('    return [normalizar({c: r.get(c, "") for c in COLUNAS}) for r in registros',
+          '    return [{c: r.get(c, "") for c in COLUNAS} for r in registros')],
+        None,
+        ["python3", "devolucoes_tela.py"],
+    ),
+    (
+        'a tabela do mês volta a pôr o valor cru na coluna de texto: int ao lado de texto e ArrowTypeError',
+        "devolucoes_tela.py",
+        [('                r[TITULOS[c]] = "" if v is None else str(v)', '                r[TITULOS[c]] = v')],
+        None,
+        ["python3", "devolucoes_tela.py"],
+    ),
+    # ── 28/12: A PÁGINA DEMANDAS ────────────────────────────────────────
+    (
+        'a página Demandas volta a ir ao GitHub a cada tecla (sem o cache de 5 min) (28/12)',
+        'demandas_tela.py',
+        '        dados, motivo, lido_em = _ler_com_cache()\n',
+        '        dados, motivo = D.ler()\n        lido_em = None\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'o cache da página Demandas perde o ttl e a Fila congela (28/12)',
+        'demandas_tela.py',
+        '@st.cache_data(ttl=CACHE_S, show_spinner=False)\n',
+        '@st.cache_data(show_spinner=False)\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'o motivo de falha da Fila volta a ecoar o que o GitHub respondeu (token junto) (28/12)',
+        'demandas.py',
+        '        return None, f"O GitHub recusou a chave do retrato ({st})."\n',
+        '        return None, f"O GitHub recusou a chave do retrato ({st}): {corpo!r}"\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'o texto da Fila volta a entrar cru no HTML da página Demandas (28/12)',
+        'demandas.py',
+        '_e = html.escape\n',
+        '_e = str\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        '«Ver todos» some e o «Parado com você» esconde os outros 16 (28/12)',
+        'demandas.py',
+        '    if resto:\n        h += (f\'<details class="dem-ver-todos">',
+        '    if False:\n        h += (f\'<details class="dem-ver-todos">',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'a linha das Demandas volta a nascer aberta, e a seta ▸ passa a fechar (28/12)',
+        'demandas.py',
+        '            \'<details class="dem-linha" style="border-bottom:1px solid rgba(128,128,128,.2);padding:6px 0">\'\n',
+        '            \'<details open class="dem-linha" style="border-bottom:1px solid rgba(128,128,128,.2);padding:6px 0">\'\n',
+        ['python3', 'checar_navegador.py'],
+    ),
+    (
+        'o «Parado com você» volta a contar só a Tabela, e as «A classificar» somem (28/12)',
+        'demandas.py',
+        '    parado = [l for l in linhas if trava_no_dono(l)]\n',
+        '    parado = [l for l in linhas if trava_no_dono(l) and l["tabela"] in TABELAS_CARTAO]\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
+        'a vigia volta a nascer DEPOIS do login: com só a TV aberta depois de um deploy, a fila órfã espera alguém entrar',
+        "app.py",
+        [("    import estoque as _est_vigia\n    _est_vigia.vigiar_fila()\n", "    pass\n"),
+         ("_plan.aviso_ambiente()\n", "_plan.aviso_ambiente()\nimport estoque as _est_vigia\n_est_vigia.vigiar_fila()\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
 ]
 
 
 def _roda(cmd):
     """(codigo, saida). Sem shell, e com o cwd na raiz do projeto."""
+    # A marca «estou dentro da mutação» (26/12): o checar_jornadas deixa de
+    # cobrar TEMPO aqui (a carga das fatias não é o Studio), e continua
+    # cobrando contagem e conteúdo. Não é a CHECAR_MUTACAO_NIVEL, que diz
+    # «não abra processo» e mudaria os outros verificadores.
     p = subprocess.run(cmd, cwd=RAIZ, capture_output=True, text=True,
-                       timeout=600)
+                       timeout=600, env=dict(os.environ, CHECAR_MUTACAO_EM_CURSO="1"))
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 

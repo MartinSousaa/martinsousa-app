@@ -90,7 +90,7 @@ def _normalizar(registros):
 def carregar():
     """Todos os saldos gravados. [] em qualquer falha (bom para desenhar)."""
     try:
-        return _normalizar(_aba().get_all_records())
+        return _normalizar(__import__("sheets").para_ler(_aba).get_all_records())
     except Exception:
         return []
 

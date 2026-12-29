@@ -801,11 +801,16 @@ def pagina(usuario_logado=None):
     st.markdown("### Análise de produtos")
     c1, c2 = st.columns([3, 2])
     with c1:
+        import clique as _clq
+        st.session_state.setdefault("pa_periodo", "Ano")
         periodo = st.segmented_control("Período", ("Ano", "1º sem", "2º sem", "Trimestre", "Mês"),
-                                       default="Ano", key="pa_periodo") or "Ano"
+                                       key="pa_periodo", on_change=_clq.repor_selecao,
+                                       args=("pa_periodo", st.session_state.get("pa_periodo") or "Ano")) or "Ano"
     with c2:
+        st.session_state.setdefault("pa_plat", "Todas")
         plat = st.segmented_control("Plataforma", ("Todas", "Mercado Livre", "Shopee", "Shein", "TikTok Shop"),
-                                    default="Todas", key="pa_plat") or "Todas"
+                                    key="pa_plat", on_change=_clq.repor_selecao,
+                                    args=("pa_plat", st.session_state.get("pa_plat") or "Todas")) or "Todas"
     plat = None if plat == "Todas" else plat
     mes_ref = ate_mes
     tri_ref = (ate_mes - 1) // 3 + 1

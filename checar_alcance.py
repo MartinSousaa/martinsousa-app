@@ -772,6 +772,9 @@ def main():
         # Caches e memorias de consulta: a resposta e a mesma para todo mundo.
         "auth.py:_ULTIMOS_USUARIOS_OK": "lista de usuarios da planilha, igual para todos",
         "batidas.py:_CACHE": "cache da RHiD com chave propria",
+        # A aba aberta para LER (28/12): o objeto da aba e da planilha da
+        # empresa, o mesmo para todos; ninguem grava por ele.
+        "sheets.py:_ABAS_LEITURA": "objeto da aba so para leitura, o mesmo para todos (a planilha e uma so)",
         # A aba `lancamentos` e da empresa: a 13a coluna nasce uma vez por
         # processo, para todos (21/12).
         "lancamentos.py:_COLUNAS_OK": "a aba ja tem a 13a coluna (justificativa); igual para todos",
@@ -801,6 +804,8 @@ def main():
         # leitura do estoque. Sao de todos, como o cache de `carregar` que
         # elas completam; `_limpar_cache` as esquece.
         "estoque.py:_ANEXADAS": "linhas gravadas desde a leitura em cache do estoque, que e de todos",
+        "estoque.py:_FILA": "a fila da Saida: os bipes de TODA a equipe esperando a planilha; um gravador so, e em ordem",
+        "estoque.py:_FILA_ESTADO": "o erro e o gravador dessa fila, que e uma por processo",
         # A conferencia (15/12) roda em Thread e e UMA por processo: a `vez`
         # diz de que sessao e o resultado (`adotar_conferencia`), e a segunda
         # conferencia e recusada enquanto a primeira roda.
