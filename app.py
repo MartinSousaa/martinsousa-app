@@ -2310,10 +2310,11 @@ elif _eh_admin:
         if auth.eh_dono(usuario_logado):
             _abas_gestao["🗂️ Registros"] = \
                 lambda: _abrir('admin', 'pagina_admin', usuario_logado)
-            # DEMANDAS (dono, 28/12): a Fila do Claude, lida do repositório do
-            # retrato. Só do dono, e a própria página recusa por conta própria.
-            _abas_gestao["📋 Demandas"] = \
-                lambda: _abrir('demandas_tela', 'pagina', usuario_logado)
+            # DEMANDAS (dono, 28/12) SAIU DO MENU em 29/12 (Processo #): com
+            # ela aberta, o clique em «📦 Operacional» trocou a tela no servidor
+            # e o navegador do dono continuou mostrando Demandas. Volta quando
+            # a causa for achada e o fila.json existir — a página
+            # (`demandas_tela.pagina`) continua no repositório.
             # PRODUTOS mudou para dentro da Home (dono, 20/10) — Painel |
             # Visão Geral | Produtos | Histórico, em `gestao`.
             # A VISÃO GERAL mudou para dentro da Home (dono, 19/10: "mova ela
