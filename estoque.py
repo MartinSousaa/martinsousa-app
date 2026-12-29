@@ -3335,7 +3335,15 @@ if __name__ == "__main__":
         _chamadas_app = [n for n in _ast_v.walk(_ast_v.parse(open(_os.path.join(
             _os.path.dirname(_os.path.abspath(__file__)), "app.py"), encoding="utf-8").read()))
             if isinstance(n, _ast_v.Call) and getattr(n.func, "attr", "") == "vigiar_fila"]
-        ok("fila: o servidor do Studio (app.py) liga a vigia", len(_chamadas_app) == 1)
+        _paradas_app = [n.lineno for n in _ast_v.walk(_ast_v.parse(open(_os.path.join(
+            _os.path.dirname(_os.path.abspath(__file__)), "app.py"), encoding="utf-8").read()))
+            if isinstance(n, _ast_v.Call) and getattr(n.func, "attr", "") == "stop"]
+        # ANTES DE QUALQUER st.stop() (Testador, 29/12): a TV (`?tv=`) e o login
+        # param o script; com só a TV aberta depois de um deploy, a vigia não
+        # nascia e a fila órfã esperava alguém entrar no Studio.
+        ok(f"fila: o servidor do Studio (app.py) liga a vigia ANTES de qualquer st.stop() "
+           f"(vigia na linha {[n.lineno for n in _chamadas_app]}, 1º stop na {min(_paradas_app or [0])})",
+           len(_chamadas_app) == 1 and _paradas_app and _chamadas_app[0].lineno < min(_paradas_app))
         # QUEM SÓ LÊ NÃO DEIXA ARQUIVO (27/12): um processo que abre o estoque e
         # procura órfãs, sem bipar, não cria fila nem trinco na pasta.
         _dir_l = _tf_f.mkdtemp(prefix="fila_leitor_")

@@ -7402,6 +7402,14 @@ MUTACOES = [
         '    parado = [l for l in linhas if trava_no_dono(l) and l["tabela"] in TABELAS_CARTAO]\n',
         ['python3', 'demandas.py'],
     ),
+    (
+        'a vigia volta a nascer DEPOIS do login: com só a TV aberta depois de um deploy, a fila órfã espera alguém entrar',
+        "app.py",
+        [("    import estoque as _est_vigia\n    _est_vigia.vigiar_fila()\n", "    pass\n"),
+         ("_plan.aviso_ambiente()\n", "_plan.aviso_ambiente()\nimport estoque as _est_vigia\n_est_vigia.vigiar_fila()\n")],
+        None,
+        ["python3", "estoque.py"],
+    ),
 ]
 
 
