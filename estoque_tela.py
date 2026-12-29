@@ -636,7 +636,7 @@ def _confirmar_entrada(variacoes, quem):
             _avisar("Nada para gravar: todas as quantidades estão em zero.", True)
             return
         E.atualizar_produtos(renomes)
-        E.gravar_movimentos(linhas)
+        E.enfileirar_movimentos(linhas)
         total = sum(q for _v, q in itens)
         _avisar(f"✓ Entrada gravada no {E.NOME_LOCAL[local]}: {total} peça(s) de {variacoes[0].get('nome')}"
                 f" · {origem}."
@@ -653,9 +653,9 @@ def _desfazer(lote, quem):
         if not linhas:
             _avisar("Isso já tinha sido desfeito.", True)
             return
-        # Lote da Saída ainda na fila: o desfazer vai ATRÁS dele, na mesma
-        # fila — direto, chegaria à planilha antes do que ele desfaz.
-        (E.enfileirar_movimentos if E.lote_na_fila(lote) else E.gravar_movimentos)(linhas)
+        # Sempre pela fila (29/12): o lote desfeito pode estar nela, e o
+        # desfazer vai ATRÁS dele — direto, chegaria à planilha antes.
+        E.enfileirar_movimentos(linhas)
         _avisar("↶ Desfeito: o estoque voltou ao que era antes.")
     except Exception as e:
         _avisar(f"Não desfiz — a planilha respondeu: {e}", True)
@@ -850,7 +850,7 @@ def _zerar_pai(pai, quem):
                 "troque o kit para as variações primeiro.")
     zera = E.linhas_de_zerar(pai, movs, quem, _quando(), "zerado: o estoque passou para as variações")
     if zera:
-        E.gravar_movimentos(zera)
+        E.enfileirar_movimentos(zera)
     E.atualizar_produtos({pai["id"]: {"ativo": "0"}})
     n = -sum(int(m["qtd"]) for m in zera)
     return f"o produto sem variação foi zerado ({n} peça(s)) — o estoque agora é o das variações"
@@ -1411,7 +1411,7 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
             if not lin_c:
                 _avisar("Nada foi gravado — essa entrada já tinha sido excluída.", erro=True)
                 return
-            E.gravar_movimentos(lin_c)
+            E.enfileirar_movimentos(lin_c)
             tot = sum(E.inteiro(m["qtd"]) for m in lin_c if str(m.get("lote")) == str(novo_c))
             partes.append(f"✎ Entrada corrigida: agora {tot} peça(s)." if novo_c else
                           "↶ Entrada excluída: todas as quantidades ficaram zero.")
@@ -1463,7 +1463,7 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
         if var_mud or var_fotos:
             partes.append(f"✓ {len(set(var_mud) | {v['id'] for v, _f in var_fotos})} variação(ões) atualizada(s).")
         if ajustes:
-            E.gravar_movimentos(E.linhas_de_ajuste_origem(ajustes, quem, _quando(),
+            E.enfileirar_movimentos(E.linhas_de_ajuste_origem(ajustes, quem, _quando(),
                                                           "ajuste no Estoque cadastrado"))
             partes.append("✓ Quantidade corrigida: " + ", ".join(
                 f"{E.nome_completo(v)} {'+' if d > 0 else ''}{d} no {o}" for v, o, d in ajustes) + ".")
@@ -1472,7 +1472,7 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
                 ss.pop(_ch_vq(pf, v["id"]), None)
                 ss.pop(_ch_vqa(pf, v["id"]), None)
         if ajustes_full:
-            E.gravar_movimentos(E.linhas_de_ajuste_full(ajustes_full, quem, _quando(),
+            E.enfileirar_movimentos(E.linhas_de_ajuste_full(ajustes_full, quem, _quando(),
                                                         "ajuste no Estoque cadastrado", movs=movs_ag))
             partes.append("✓ Full corrigido: " + ", ".join(
                 f"{E.nome_completo(v)} {'+' if d > 0 else ''}{d} no {E.FULLS[loc]}"
@@ -1506,7 +1506,7 @@ def _salvar_produto(variacoes, quem, sufixo="", fechar=False, entrada=None):
                                            origem=_origem_da_variacao_nova(painel or bool(entrada)))
             E.gravar_produtos(linhas)
             if ent:
-                E.gravar_movimentos(ent)
+                E.enfileirar_movimentos(ent)
             pai = pai_sem_nome(variacoes)
             if pai is not None:
                 avisos_z = _zerar_pai(pai, quem)
@@ -2194,7 +2194,7 @@ def _cadastro(quem):
             entrada = entrada_das_variacoes(novas, var_ok, quem, _quando())
             if entrada:
                 try:
-                    E.gravar_movimentos(entrada)
+                    E.enfileirar_movimentos(entrada)
                 except Exception as e_m:
                     # O produto JÁ está gravado: ficar no cadastro só leva ao
                     # «já cadastrado» do próximo clique. Vai para a ficha dele.
@@ -2289,7 +2289,7 @@ def _salvar_correcao(lote, quem, n):
         if not linhas:
             _avisar("Essa entrada já tinha sido excluída.", True)
             return
-        E.gravar_movimentos(linhas)
+        E.enfileirar_movimentos(linhas)
         ss["est_ent_ed"] = None
         tot = sum(E.inteiro(m["qtd"]) for m in linhas if str(m.get("lote")) == str(novo))
         _avisar(f"✎ Entrada corrigida: agora {tot} peça(s)." if novo else
@@ -2408,27 +2408,31 @@ def _baixar(itens, destino, quem, rotulo, full=None, movs=None):
 DEMORA_DA_FILA_S = 5      # antes disso o bipe ainda está indo — nada a dizer
 
 
-def aviso_da_fila(sit):
+def aviso_da_fila(sit, saida=True):
     """(texto, é_erro) do que ainda não chegou à planilha, ou None. Pura.
     O erro NÃO SOME: fica até um envio passar (`E.fila_situacao`). Pendente
-    há pouco é o normal (o gravador manda em ~1 s) e não vira aviso."""
+    há pouco é o normal (o gravador manda em ~1 s) e não vira aviso.
+    Fora da Saída (29/12: entrada, inventário, baixa… também vão pela fila)
+    o que espera é «lançamento», não «bipe»."""
     n = int(sit.get("bipes") or 0)
+    oque = "bipe(s)" if saida else "lançamento(s)"
     if sit.get("erro"):
-        return (f"🔴 {n} bipe(s) AINDA NÃO GRAVARAM na planilha — ela respondeu: {sit['erro']}. "
+        return (f"🔴 {n} {oque} AINDA NÃO GRAVARAM na planilha — ela respondeu: {sit['erro']}. "
                 "O Studio tenta de novo sozinho; o saldo da tela já conta com eles. "
-                "Não feche o Studio nem bipe de novo o que já saiu.", True)
+                + ("Não feche o Studio nem bipe de novo o que já saiu." if saida else
+                   "Não feche o Studio nem lance de novo o que já foi lançado."), True)
     if n and float(sit.get("espera_s") or 0) >= DEMORA_DA_FILA_S:
-        return (f"⏳ {n} bipe(s) esperando a planilha responder…", False)
+        return (f"⏳ {n} {oque} esperando a planilha responder…", False)
     return None
 
 
-def _situacao_da_fila():
+def _situacao_da_fila(saida=True):
     """A linha da fila, na passada da tela. SEM `st.fragment(run_every)`, e
     por um motivo medido (25/12, Chromium): a passada do fragmento leva ao
     servidor o valor VELHO da barra, antes de a limpeza chegar ao navegador,
     e o servidor dispara o bipe de novo — saída DOBRADA, e um bipe perdido,
     em 20 bipes rápidos. Sem fragmento: 21 de 21."""
-    av = aviso_da_fila(E.fila_situacao())
+    av = aviso_da_fila(E.fila_situacao(), saida)
     if av:
         (st.error if av[1] else st.caption)(av[0])
 
@@ -3351,7 +3355,7 @@ def _gravar_baixa(p, motivo, quem, q, volta, local, obs, pedido, foto):
     _p, movs, _c = E.carregar()
     linhas = E.linhas_de_baixa(p, q, motivo, quem, _quando(), local=local, volta=volta,
                                obs=obs, pedido=pedido, foto_id=foto_id, movs=movs)
-    E.gravar_movimentos(linhas)
+    E.enfileirar_movimentos(linhas)
     return linhas, af
 
 
@@ -3441,7 +3445,7 @@ def _gravar_troca(itens, obs, quem):
         regs += r
         mv += m
     E.gravar_trocas(regs)
-    E.gravar_movimentos(mv)
+    E.enfileirar_movimentos(mv)
     _avisar("✓ Troca: " + ", ".join(f"{int(n)}× {E.nome_completo(p)}" for p, n in itens)
             + " foi para o fornecedor e saiu do estoque.")
     return True
@@ -4257,7 +4261,7 @@ def _excluir_variacao(pid, nome, quem=""):
             return
         zera = E.linhas_de_zerar(p, movs, quem, _quando(), "variação excluída no Estoque cadastrado")
         if zera:
-            E.gravar_movimentos(zera)
+            E.enfileirar_movimentos(zera)
         E.atualizar_produtos({pid: {"ativo": "0"}})
         n = -sum(int(m["qtd"]) for m in zera)
         _avisar(f"✓ Variação «{nome}» excluída" + (f" — {n} peça(s) saíram do estoque." if n else "."))
@@ -4317,7 +4321,7 @@ def _excluir_produto(ean, nome, quem=""):
         zera = [m for v in vs for m in E.linhas_de_zerar(v, movs, quem, _quando(),
                                                          "produto excluído no Estoque cadastrado")]
         if zera:
-            E.gravar_movimentos(zera)
+            E.enfileirar_movimentos(zera)
         E.atualizar_produtos({v["id"]: {"ativo": "0"} for v in vs})
         n = -sum(int(m["qtd"]) for m in zera)
         for k in ("est_pn_pid", "est_pn_ean"):
@@ -4783,7 +4787,7 @@ def _gravar_contado():
             _avisar(erro, True)
             return
         linhas = E.linhas_de_inventario(p, qv, qa, so, quem, quando, onde)
-        E.gravar_movimentos(linhas)
+        E.enfileirar_movimentos(linhas)
         E.gravar_contado(E.INVENTARIO, p["id"], int(qv or 0) + int(qa or 0), onde, quem, quando)
         antes = (int(so.get((p["id"], E.FISICO, E.VAREJO), 0)), int(so.get((p["id"], E.FISICO, E.ATACADO), 0)))
         _avisar(f"✓ Inventário de «{E.nome_completo(p)}»: varejo {antes[0]} → {int(qv or 0)} · "
@@ -5081,6 +5085,10 @@ def _pagina_do_modo(usuario_logado=None):
     if modo == "⬆ Saída":
         _saida(quem)
         return
+    # A FILA EM TODO O ESTOQUE (Triagem, 29/12): entrada, inventário, baixa,
+    # troca, cadastro e exclusão gravam pela fila — o erro dela aparece em
+    # toda tela, e não só na Saída (que o mostra no próprio lugar dos avisos).
+    _situacao_da_fila(saida=False)
     if modo == MODO_TROCA:
         _trocas(quem)
         return
@@ -6744,6 +6752,14 @@ if __name__ == "__main__":
        and aviso_da_fila({"bipes": 3, "erro": "HTTP 503"})[1]
        and "3 bipe(s) AINDA NÃO GRAVARAM" in aviso_da_fila({"bipes": 3, "erro": "HTTP 503"})[0]
        and aviso_da_fila({"bipes": 0, "erro": ""}) is None)
+    _av_fora = aviso_da_fila({"bipes": 2, "erro": "HTTP 503"}, saida=False)
+    import ast as _ast_af, inspect as _insp_af
+    _corpo_af = _ast_af.parse(_insp_af.getsource(_pagina_do_modo)).body[0].body
+    ok("aviso da fila em TODO modo do Estoque (29/12): `_pagina_do_modo` o desenha fora de qualquer `if`",
+       any(isinstance(n, _ast_af.Expr) and isinstance(n.value, _ast_af.Call)
+           and getattr(n.value.func, "id", "") == "_situacao_da_fila" for n in _corpo_af))
+    ok("aviso da fila FORA da Saída (29/12): vermelho, «lançamento(s)», e não manda bipar",
+       _av_fora[1] and "2 lançamento(s) AINDA NÃO GRAVARAM" in _av_fora[0] and "bipe" not in _av_fora[0])
     # O bipe de cada vez, no navegador (25/12): o efeito se mede no
     # checar_navegador; aqui, que as três peças estão onde precisam.
     _src_pg = _insp.getsource(pagina)

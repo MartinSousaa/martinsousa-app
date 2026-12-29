@@ -6896,6 +6896,27 @@ MUTACOES = [
         ["python3", "extratos_tela.py"],
     ),
     (
+        "o erro da fila volta a aparecer so na Saida, e a entrada falha calada (29/12)",
+        "estoque_tela.py",
+        "    _situacao_da_fila(saida=False)\n    if modo == MODO_TROCA:\n",
+        "    if modo == MODO_TROCA:\n",
+        ["python3", "estoque_tela.py"],
+    ),
+    (
+        "a entrada manual volta a gravar SINCRONO, esperando a planilha (29/12)",
+        "estoque_tela.py",
+        "        E.enfileirar_movimentos(linhas)\n        total = sum(q for _v, q in itens)\n",
+        "        E.gravar_movimentos(linhas)\n        total = sum(q for _v, q in itens)\n",
+        ["python3", "checar_alcance.py"],
+    ),
+    (
+        "o fechamento da contagem sai da fila e a isencao dele fica sem dono (29/12)",
+        "estoque_tela.py",
+        "        E.gravar_movimentos(E.linhas_de_ajuste(fech, quem, _quando(), cid, movs=movs))\n",
+        "        E.enfileirar_movimentos(E.linhas_de_ajuste(fech, quem, _quando(), cid, movs=movs))\n",
+        ["python3", "checar_alcance.py"],
+    ),
+    (
         "completar o nome volta a sobrescrever a linha que ja tem nome (25/12)",
         "lancamentos.py",
         '            if i in por_id and not str(r.get("favorecido", "") or "").strip():\n',
