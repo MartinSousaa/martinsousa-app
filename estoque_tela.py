@@ -2861,8 +2861,8 @@ def _edicao_do_bipe(lote, quem, chave=""):
     histórico ao mesmo tempo (dono, 11/12)."""
     st.button("🔁 Trocar pelo código certo", key=f"est_tr_{chave}_{lote}", on_click=_corrigir,
               args=(lote,), use_container_width=True)
-    c1, c2 = st.columns([1, 1.3])
-    c1.number_input("vezes", min_value=0, step=1, value=1, key=f"est_mq_{lote}" if not chave
+    c1, c2 = st.columns([1, 1.3], vertical_alignment="bottom")
+    c1.number_input("Vezes", min_value=0, step=1, value=1, key=f"est_mq_{lote}" if not chave
                     else f"est_mq_{chave}_{lote}",
                     help="Quantas vezes este bipe saiu. 0 = exclui.")
     c2.button("Salvar quantidade", key=f"est_sq_{chave}_{lote}", on_click=_mudar_qtd,
@@ -3806,10 +3806,10 @@ def _criar_kit(prods, codigos, por_id, saldo, nova, quem):
         p = por_id.get(pid)
         if not p:
             continue
-        c0, c1, c2, c3 = st.columns([0.7, 3, 1.2, 0.5])
+        c0, c1, c2, c3 = st.columns([0.7, 3, 1.2, 0.5], vertical_alignment="bottom")
         c0.markdown(foto_html(p.get("foto_id"), 44), unsafe_allow_html=True)
-        c1.markdown(f"**{_esc(E.nome_completo(p))}**  \nem estoque: {saldo.get((pid, E.FISICO), 0)}")
-        kit[pid] = int(c2.number_input("no kit", min_value=1, step=1, key=f"est_kq_{pid}"))
+        c1.markdown(f"**{_esc(E.nome_completo(p))}**  \nEm estoque: {saldo.get((pid, E.FISICO), 0)}")
+        kit[pid] = int(c2.number_input("No kit", min_value=1, step=1, key=f"est_kq_{pid}"))
         c3.button("✕", key=f"est_kx_{pid}", on_click=_tirar_do_kit, args=(pid,), help="Tirar do kit")
     if not kit:
         st.caption("Bipe o primeiro item do kit. Bipou o mesmo de novo: vira 2 no kit.")

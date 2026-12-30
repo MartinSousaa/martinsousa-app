@@ -33,12 +33,6 @@ EXCECOES = {
     ("relogio_ponto.py", "_secao_paradas"): (
         "a coluna do motivo tem campo + legenda «Parada de Xh» embaixo; alinhar pela "
         "base deixaria o botão na altura da legenda. Precisa de desenho próprio"),
-    ("estoque_tela.py", "_edicao_do_bipe"): (
-        "estoque_tela.py está com a Operacional (lentidão do Estoque, 30/12); entra "
-        "junto com a Entrada compacta (trabalho/estoque-entrada-compacta)"),
-    ("estoque_tela.py", "_criar_kit"): (
-        "o «no kit» ao lado do «✕» é defeito real; mesmo motivo da linha acima: entra "
-        "na branch da Entrada compacta, depois da Operacional"),
 }
 
 
