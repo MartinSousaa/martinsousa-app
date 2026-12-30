@@ -101,6 +101,20 @@ def _agora():
     return time.time()
 
 
+def _log(msg):
+    """Uma linha no log do Railway (stdout). Só em TRANSIÇÃO — aquecimento,
+    primeira falha, volta — nunca a cada volta de 15 s. Registro não derruba
+    a leitura: erro aqui é engolido."""
+    try:
+        print(f"pré-leitura: {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _hora(ts):
+    return _dt.datetime.fromtimestamp(ts, FUSO).strftime("%H:%M")
+
+
 def _vazio(v):
     try:
         return v is None or len(v) == 0
@@ -173,6 +187,8 @@ class Copia:
                     e["erro"] = "a renovação voltou vazia; ficou a cópia anterior"
                     self._adiar(e, agora)
                     return
+            if e is not None and e.get("falhas"):
+                _log(f"{self.nome} voltou a renovar depois de {e['falhas']} falha(s)")
             novo = {"blob": blob, "lido_em": agora, "args": (a, k),
                     "usado_em": e["usado_em"] if (fundo and e) else agora,
                     "erro": "", "falhou_em": 0.0, "vazios": 0,
@@ -222,13 +238,18 @@ class Copia:
             with _TRAVA:
                 e["erro"] = f"{type(ex).__name__}: {str(ex)[:120]}"
                 self._adiar(e, _agora())
-            return
+            return False
         self._guardar(ch, a, k, v, geracao, fundo=True)
+        return not self._entradas.get(ch, {}).get("erro")
 
     def _adiar(self, e, agora):
         """A cópia anterior fica; a próxima tentativa espera, e a espera dobra."""
         e["falhou_em"] = agora
         e["falhas"] = e.get("falhas", 0) + 1
+        if e["falhas"] == 1:
+            # A tela passa a avisar a partir daqui: o log diz o mesmo, uma vez.
+            _log(f"{self.nome} não renovou ({e.get('erro', '')[:120]}); "
+                 f"fica a cópia de {_hora(e['lido_em'])} e a tela avisa")
         e["tentar_em"] = agora + min(self.intervalo,
                                      ESPERA_APOS_ERRO_S * 2 ** (e["falhas"] - 1))
 
@@ -240,15 +261,16 @@ class Copia:
         try:
             if e is None:
                 self._ler_agora(ch, (), {})
+                ok = True
             else:
-                self._renovar(ch, e)
+                ok = self._renovar(ch, e)
         except Exception:
             return False
         with _TRAVA:
             e = self._entradas.get(ch)
             if e is not None:
                 e["usado_em"] = _agora()
-        return True
+        return ok
 
     def situacao(self, agora=None):
         """[{nome, lido_em, erro}] das cópias que estão sendo servidas com
@@ -294,12 +316,20 @@ def aquecer_todas(pausa=0.0):
             importlib.import_module(m)
         except Exception:
             pass
-    n = 0
+    n, falhas, t0 = 0, [], _agora()
     for c in list(_REGISTRO):
-        if _sem_parametro(c) and c.aquecer():
+        if not _sem_parametro(c):
+            continue
+        if c.aquecer():
             n += 1
-            if pausa:
-                time.sleep(pausa)
+        else:
+            falhas.append(c.nome)
+        if pausa:
+            time.sleep(pausa)
+    # A prova de que a thread aqueceu: sem esta linha o log do deploy não
+    # distingue "aqueceu tudo" de "a thread nem nasceu" (30/12).
+    _log(f"aqueceu {n} de {n + len(falhas)} leitura(s) em {_agora() - t0:.1f} s"
+         + (f"; {len(falhas)} falharam: {', '.join(falhas[:5])}" if falhas else ""))
     return n
 
 
@@ -660,6 +690,71 @@ if __name__ == "__main__":
     finally:
         _lc._aba = _aba_orig
         _lc.carregar.clear()
+
+    # 14. O LOG (30/12): o deploy tem de provar que a thread aqueceu, e a
+    #     primeira falha de uma cópia tem de chegar ao log uma vez só.
+    import contextlib as _ctx
+    import io as _io
+    _buf = _io.StringIO()
+    with _ctx.redirect_stdout(_buf):
+        _log("teste")
+    ok("o log sai no stdout (o Railway lê)", _buf.getvalue() == "pré-leitura: teste\n",
+       repr(_buf.getvalue()))
+    _linhas_log = []
+    _log_orig = _log
+    globals()["_log"] = _linhas_log.append
+    _reg_orig, _mod_orig = list(_REGISTRO), MODULOS
+    try:
+        _fonte_boa = {"v": [1]}
+
+        @copia(300)
+        def _boa_t():
+            return list(_fonte_boa["v"])
+
+        @copia(300)
+        def _ruim_t():
+            raise ConnectionError("APIError 503 Porta 2 Relógio + Jóias")
+        _boa_t()                                  # já tem cópia: o aquecer RENOVA
+        _REGISTRO[:] = [_boa_t, _ruim_t]
+        globals()["MODULOS"] = ()                 # nada de importar leitor de verdade
+        aquecer_todas()
+        _aq = [l for l in _linhas_log if l.startswith("aqueceu")]
+        ok("o aquecimento escreve UMA linha no log", len(_aq) == 1, str(_linhas_log))
+        ok("e ela conta quem aqueceu e quem falhou, pelo nome",
+           bool(_aq) and _aq[0].startswith("aqueceu 1 de 2") and "_ruim_t" in _aq[0],
+           str(_aq))
+        # a renovação que falha dentro do aquecer conta como falha
+        _linhas_log.clear()
+        _relogio[0] += 301
+
+        def _boa_quebra():
+            raise ConnectionError("Google fora")
+        _boa_t.fn = _boa_quebra
+        aquecer_todas()
+        _aq = [l for l in _linhas_log if l.startswith("aqueceu")]
+        ok("renovação que falha no aquecimento entra como falha",
+           bool(_aq) and _aq[0].startswith("aqueceu 0 de 2"), str(_linhas_log))
+        _nao = [l for l in _linhas_log if "não renovou" in l]
+        ok("a 1ª falha de uma cópia vai ao log, com o erro e a hora da cópia",
+           len(_nao) == 1 and "Google fora" in _nao[0] and "_boa_t" in _nao[0], str(_linhas_log))
+        _linhas_log.clear()
+        _relogio[0] += 301
+        _boa_t.renovar_vencidas()
+        ok("a 2ª falha seguida NÃO repete a linha (o laço roda de 15 em 15 s)",
+           not [l for l in _linhas_log if "não renovou" in l], str(_linhas_log))
+        _boa_t.fn = lambda: [2]
+        _relogio[0] += 301
+        _boa_t.renovar_vencidas()
+        ok("quando volta a renovar, o log diz", any("voltou a renovar depois de 2" in l
+                                                   for l in _linhas_log), str(_linhas_log))
+        _linhas_log.clear()
+        _relogio[0] += 301
+        _boa_t.renovar_vencidas()
+        ok("renovação normal não escreve nada", _linhas_log == [], str(_linhas_log))
+    finally:
+        globals()["_log"] = _log_orig
+        globals()["MODULOS"] = _mod_orig
+        _REGISTRO[:] = _reg_orig
 
     # 13. as guardas do repositório
     _raiz_t = os.path.dirname(os.path.abspath(__file__))
