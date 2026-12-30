@@ -235,9 +235,8 @@ def para_ler(abrir, *args, agora=None):
 
 
 # O que ainda abre a aba a cada leitura, por arquivo:função — a base SÓ DESCE.
-# estoque.py é do Operacional (`_ler`, 1 worksheet por aba, 3 por
-# `carregar_agora`): ele liga junto com a pré-leitura do estoque.
-SEM_PARA_LER_PENDENTES = {"estoque.py:_ler"}
+# (o `estoque.py:_ler` saiu em 30/12, junto com a pré-leitura do estoque)
+SEM_PARA_LER_PENDENTES = set()
 
 
 def leitores_sem_para_ler(raiz="."):
