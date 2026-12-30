@@ -169,7 +169,7 @@ def _num(v, padrao=0.0):
 def carregar(aba_nome):
     """DataFrame da grade. Vazio quando a aba não existe ou falha."""
     try:
-        registros = _aba(aba_nome).get_all_records(
+        registros = __import__("sheets").para_ler(_aba, aba_nome).get_all_records(
             value_render_option="UNFORMATTED_VALUE")
     except Exception:
         return pd.DataFrame(columns=COLUNAS)

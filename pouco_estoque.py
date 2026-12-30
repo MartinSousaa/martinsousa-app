@@ -785,11 +785,11 @@ def _aba(nome, colunas):
 
 
 def ler_estado():
-    return _aba(ABA, COLUNAS).get_all_records(value_render_option="UNFORMATTED_VALUE")
+    return __import__("sheets").para_ler(_aba, ABA, COLUNAS).get_all_records(value_render_option="UNFORMATTED_VALUE")
 
 
 def ler_log():
-    return _aba(ABA_LOG, COLUNAS_LOG).get_all_records(value_render_option="UNFORMATTED_VALUE")
+    return __import__("sheets").para_ler(_aba, ABA_LOG, COLUNAS_LOG).get_all_records(value_render_option="UNFORMATTED_VALUE")
 
 
 def anotar_log(linhas):

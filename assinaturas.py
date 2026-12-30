@@ -140,7 +140,7 @@ def carregar():
     para buscar quinze linhas que mudam uma vez por mês.
     """
     try:
-        registros = _aba().get_all_records(
+        registros = __import__("sheets").para_ler(_aba).get_all_records(
             value_render_option="UNFORMATTED_VALUE")
     except Exception:
         return []

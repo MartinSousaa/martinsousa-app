@@ -387,7 +387,7 @@ ACOMPANHAMENTO = ("status", "resolvido")
 def _do_studio():
     """[{...}] da aba do Studio. Lista vazia em qualquer falha."""
     try:
-        registros = _aba().get_all_records()
+        registros = __import__("sheets").para_ler(_aba).get_all_records()
     except Exception:
         return []
     # NORMALIZADA, como a da planilha (28/12): `get_all_records` devolve a NF

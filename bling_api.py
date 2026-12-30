@@ -304,7 +304,7 @@ def _aba():
 def _ler_da_planilha(conta):
     """{campo: valor} da conta, direto da planilha. {} quando não há linha."""
     try:
-        registros = _aba().get_all_records(value_render_option="UNFORMATTED_VALUE")
+        registros = __import__("sheets").para_ler(_aba).get_all_records(value_render_option="UNFORMATTED_VALUE")
     except Exception:
         return {}
     for r in registros:

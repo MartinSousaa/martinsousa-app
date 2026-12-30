@@ -7450,6 +7450,27 @@ MUTACOES = [
         ["python3", "checar_jornadas.py", "seletor"],
     ),
     (
+        "para_ler (29/12): o custo_fixo volta a abrir a aba a cada leitura vencida (worksheet + cabeçalho = 2 idas ao Google)",
+        "custo_fixo.py",
+        [('__import__("sheets").para_ler(_aba, aba_nome)', "_aba(aba_nome)")],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
+        "para_ler (29/12): a guarda volta a ver só o _aba SEM argumento (a de 28/12), e o _abrir(nome, colunas) passa",
+        "sheets.py",
+        [("                abridores.add(n.name)\n", "                abridores.add(n.name) if not n.args.args else None\n")],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
+        "para_ler (29/12): a chave esquece os argumentos, e o _aba(\"B\") devolve a aba A",
+        "sheets.py",
+        [('        chave += "|" + repr(args)\n', '        chave += ""\n')],
+        None,
+        ["python3", "sheets.py"],
+    ),
+    (
         "conferir: o checar_jornadas volta a medir tempo na fase paralela (27/12)",
         "conferir.py",
         'SOZINHOS = ("checar_jornadas.py",)\n',

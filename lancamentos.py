@@ -126,7 +126,7 @@ def garantir_colunas(aba):
 def carregar():
     """Todos os lançamentos gravados. [] em qualquer falha."""
     try:
-        registros = _aba().get_all_records()
+        registros = __import__("sheets").para_ler(_aba).get_all_records()
     except Exception:
         return []
     fora = []
@@ -154,7 +154,7 @@ def carregar_ou_erro():
     qualquer falha — bom para desenhar tela, e péssimo para decidir: com a
     leitura falhando, "nada está gravado" e o arquivo inteiro entrava de novo.
     """
-    registros = _aba().get_all_records()
+    registros = __import__("sheets").para_ler(_aba).get_all_records()
     fora = []
     for r in registros:
         if not str(r.get("id", "")).strip():
