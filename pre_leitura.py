@@ -308,6 +308,36 @@ def _sem_parametro(c):
         return False
 
 
+# LEITURAS COM PARÂMETRO QUE VALEM PARA TODOS (30/12). `aquecer_todas` só lê
+# as @copia SEM parâmetro; as ações do Trello das telas de Metas, Placar e
+# Apuração do mês têm janela (120 dias) e ficavam de fora — depois de todo
+# deploy e na 1ª leitura do dia quem pagava ~100 s era o clique do dono
+# (Apuração do mês, 78,8 s, «MISS completa (sem base (processo novo))»).
+# Cada item: (módulo, função sem argumento que lê e guarda na memória).
+AQUECER_TAMBEM = (("placar_core", "aquecer_acoes"),)
+
+
+def aquecer_extras():
+    """Lê os AQUECER_TAMBEM numa thread PRÓPRIA: a das ações do Trello leva
+    ~100 s, e o laço da pré-leitura não pode ficar esse tempo sem renovar as
+    outras cópias. Devolve a thread (ou None sem nada a ler)."""
+    if os.environ.get("PRE_LEITURA_MODULOS") is not None or not AQUECER_TAMBEM:
+        return None        # auto-teste do boot: leitor falso, sem rede
+
+    def _rodar():
+        import importlib
+        for mod, fn in AQUECER_TAMBEM:
+            t0 = _agora()
+            try:
+                n = getattr(importlib.import_module(mod), fn)()
+                _log(f"aqueceu {mod}.{fn} ({n}) em {_agora() - t0:.1f} s")
+            except Exception as e:
+                _log(f"não aqueceu {mod}.{fn}: {type(e).__name__}: {str(e)[:120]}")
+    t = threading.Thread(target=_rodar, daemon=True, name="pre-leitura-extras")
+    t.start()
+    return t
+
+
 def aquecer_todas(pausa=0.0):
     """Importa os módulos e lê toda leitura sem parâmetro. Devolve quantas."""
     import importlib
@@ -377,6 +407,7 @@ def ligar():
                     if _precisa_aquecer(agora_brt):
                         # ao nascer (deploy) e às 6h: TODAS, não só a vencida
                         _ESTADO["aqueceu_no_dia"] = agora_brt.date()
+                        aquecer_extras()     # thread própria: não segura o laço
                         aquecer_todas(pausa=PAUSA_S)
                     for c in list(_REGISTRO):
                         c.renovar_vencidas(pausa=PAUSA_S)
@@ -838,5 +869,49 @@ if __name__ == "__main__":
 
     globals()["_agora"] = _agora_original
     _ESTADO["thread"] = None
+
+    # 15. OS EXTRAS (30/12): leitura com parâmetro que vale para todos (as
+    #     ações do Trello das telas) também nasce no boot e às 6h, numa thread
+    #     própria, e cada uma deixa a sua linha no log.
+    import types as _ty
+    _mod_x = _ty.ModuleType("_extras_falso")
+    _lidas_x = []
+    _mod_x.aquecer_ok = lambda: (_lidas_x.append("ok"), 7)[1]
+
+    def _explode():
+        raise TimeoutError("Trello não respondeu")
+    _mod_x.aquecer_ruim = _explode
+    sys.modules["_extras_falso"] = _mod_x
+    _ext_orig, _env_x = AQUECER_TAMBEM, os.environ.pop("PRE_LEITURA_MODULOS", None)
+    _log_x = []
+    _log_orig_x = globals()["_log"]
+    globals()["_log"] = _log_x.append
+    try:
+        globals()["AQUECER_TAMBEM"] = (("_extras_falso", "aquecer_ruim"), ("_extras_falso", "aquecer_ok"))
+        _t_x = aquecer_extras()
+        _t_x.join(5)
+        ok("extras: rodam numa thread própria, e um que explode não impede o seguinte",
+           _t_x is not threading.current_thread() and _lidas_x == ["ok"])
+        ok("extras: cada um deixa a sua linha no log, com o motivo de quem falhou",
+           any("aqueceu _extras_falso.aquecer_ok (7)" in l for l in _log_x)
+           and any("não aqueceu _extras_falso.aquecer_ruim: TimeoutError" in l for l in _log_x),
+           str(_log_x))
+        os.environ["PRE_LEITURA_MODULOS"] = ""
+        ok("extras: no auto-teste do boot (leitor falso) não vão à rede", aquecer_extras() is None)
+    finally:
+        globals()["AQUECER_TAMBEM"] = _ext_orig
+        globals()["_log"] = _log_orig_x
+        os.environ.pop("PRE_LEITURA_MODULOS", None)
+        if _env_x is not None:
+            os.environ["PRE_LEITURA_MODULOS"] = _env_x
+    ok("as ações do Trello das telas estão nos extras",
+       ("placar_core", "aquecer_acoes") in AQUECER_TAMBEM)
+    import ast as _ast_x
+    import inspect as _insp_x
+    import textwrap as _tw_x
+    _chamadas_laco = [n.func.id for n in _ast_x.walk(_ast_x.parse(_tw_x.dedent(_insp_x.getsource(ligar))))
+                      if isinstance(n, _ast_x.Call) and isinstance(n.func, _ast_x.Name)]
+    ok("o laço chama aquecer_extras no boot e às 6h, junto do aquecer_todas",
+       "aquecer_extras" in _chamadas_laco and "aquecer_todas" in _chamadas_laco)
     print(f"\nfalhas: {falhas}")
     sys.exit(1 if falhas else 0)

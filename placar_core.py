@@ -591,6 +591,11 @@ def horario_de(username):
 
 
 _acoes_cache = {}   # chave -> {"ts": float, "data": {card_id: [acoes]}}
+# UMA leitura de ações por vez (30/12): o aquecimento do boot e das 6h leva
+# ~100 s, e o clique que chega no meio dele ESPERA a leitura em curso e usa o
+# resultado, em vez de abrir uma segunda leitura de 120 dias em paralelo.
+import threading as _th_cru
+_TRAVA_CRU = _th_cru.Lock()
 
 # Teto dos caches de modulo.
 #
@@ -1191,6 +1196,21 @@ def _acoes_cru_cache(desde_iso, max_paginas):
     if c and agora - c["ts"] < 300:
         DIAGNOSTICO_POR_FILTRO["cru"] = dict(c.get("diag", {}))
         return c["data"]
+    with _TRAVA_CRU:
+        # Quem esperou a trava confere de novo: o aquecimento (ou outro clique)
+        # pode ter acabado de ler exatamente isto.
+        c = _acoes_cache.get(chave) or _cru_que_cobre(desde_iso, _t.time())
+        if c and _t.time() - c["ts"] < 300:
+            DIAGNOSTICO_POR_FILTRO["cru"] = dict(c.get("diag", {}))
+            return c["data"]
+        return _acoes_cru_ler(desde_iso, max_paginas, chave)
+
+
+def _acoes_cru_ler(desde_iso, max_paginas, chave):
+    """A leitura de verdade de `_acoes_cru_cache`: incremento, ou a completa.
+    Sempre chamada com `_TRAVA_CRU` na mão."""
+    import time as _t
+    agora = _t.time()
     por_card, diag = _incremento_cru(desde_iso)
     if por_card is None:
         motivo = diag
@@ -1206,6 +1226,16 @@ def _acoes_cru_cache(desde_iso, max_paginas):
            f"MISS {diag.get('leitura', '')} · chave={chave[:34]}")
     _podar(_acoes_cache, agora)
     return por_card
+
+
+def aquecer_acoes():
+    """Lê as ações do Trello da janela PADRÃO das telas (`_desde_padrao`, 120
+    dias), com a mesma chave que as telas pedem. Chamada pela pré-leitura no
+    boot e às 6h (30/12): sem isto, depois de todo deploy e na primeira leitura
+    do dia, quem pagava a leitura inteira (~100 s) era o clique de alguém.
+    Devolve quantos cartões leu."""
+    d = _desde_padrao()
+    return len(_acoes_cru_cache(d, _paginas_para(d)) or {})
 
 
 def diagnostico_do_movimento():
@@ -5399,6 +5429,44 @@ if __name__ == "__main__":
         ok("leitura por partes: base de antes das 6h → leitura completa",
            _TRELLO_FALSO["chamadas"] > 1
            and "leitura completa das 6h" in DIAGNOSTICO_POR_FILTRO["cru"]["leitura"])
+
+        # A PRÉ-LEITURA DO TRELLO (dono, 30/12: «já entrei nessa tela duas
+        # vezes hoje», 97 s de «MISS completa (sem base (processo novo))»).
+        # aquecer_acoes tem de deixar pronta EXATAMENTE a chave que a tela
+        # pede (`_desde_padrao`, `_paginas_para`), e o clique seguinte não
+        # pode ir ao Trello.
+        _acoes_cache.clear()
+        _BASE_CRU.clear()
+        _n_aq = aquecer_acoes()
+        _TRELLO_FALSO["chamadas"] = 0
+        _acoes_cru_cache(_desde_padrao(), _paginas_para(_desde_padrao()))
+        ok("pré-leitura: aquecer_acoes lê a chave das telas, e o clique seguinte não vai ao Trello",
+           _n_aq > 0 and _TRELLO_FALSO["chamadas"] == 0)
+
+        # A TRAVA: o clique que chega no meio do aquecimento espera e usa o
+        # resultado; nunca abre uma segunda leitura de 120 dias em paralelo.
+        import threading as _th_tv
+        _lidas_tv = []
+        _orig_cru_tv = globals()["_acoes_cru"]
+
+        def _cru_lento(desde, maxp, diag):
+            _lidas_tv.append(desde)
+            import time as _tt
+            _tt.sleep(0.4)
+            return _orig_cru_tv(desde, maxp, diag)
+        globals()["_acoes_cru"] = _cru_lento
+        try:
+            _acoes_cache.clear()
+            _BASE_CRU.clear()
+            _ths = [_th_tv.Thread(target=_acoes_cru_cache, args=(_desde_inc, 20)) for _ in range(3)]
+            for _x in _ths:
+                _x.start()
+            for _x in _ths:
+                _x.join(10)
+        finally:
+            globals()["_acoes_cru"] = _orig_cru_tv
+        ok(f"pré-leitura: 3 leituras ao mesmo tempo viram UMA ida ao Trello ({len(_lidas_tv)})",
+           len(_lidas_tv) == 1)
 
         # Janela mais longa que a base: só a completa enxerga o que falta.
         _r_long = _incremento_cru("2000-01-01T00:00:00.000Z")

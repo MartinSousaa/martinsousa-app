@@ -7657,6 +7657,21 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    # ── PRÉ-LEITURA DO TRELLO (Analista, 30/12: Apuração do mês, 78,8 s) ──
+    (
+        'o clique no meio do aquecimento volta a abrir uma 2ª leitura de 120 dias do Trello (sem a trava)',
+        'placar_core.py',
+        '    with _TRAVA_CRU:\n',
+        '    if True:\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'a pré-leitura volta a não aquecer as ações do Trello no boot e às 6h (o clique paga ~100 s)',
+        'pre_leitura.py',
+        '                        aquecer_extras()     # thread própria: não segura o laço\n',
+        '',
+        ['python3', 'pre_leitura.py'],
+    ),
 ]
 
 
