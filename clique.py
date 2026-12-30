@@ -175,7 +175,8 @@ if __name__ == "__main__":
     _raiz = os.path.dirname(os.path.abspath(__file__))
     _nav = {"analise_metas.py": ["am_aba_sel"], "estoque_tela.py": ["est_modo", "est_sai_vista", "est_hist_dest"],
             "placar.py": ["pl_cartoes_vista"], "produtos_analise.py": ["pa_periodo", "pa_plat"],
-            "promocoes_ml.py": ["pml_aba"], "relogio_ponto.py": ["ponto_aba"]}
+            "promocoes_ml.py": ["pml_aba"], "relogio_ponto.py": ["ponto_aba"],
+            "promocoes_tela.py": ["promo_plat"]}
     _sem = []
     for _arq, _chs in _nav.items():
         _arv = _ast_s.parse(open(os.path.join(_raiz, _arq), encoding="utf-8").read())
@@ -188,7 +189,7 @@ if __name__ == "__main__":
                             and "args" in kw and _ast_s.unparse(kw["args"]).startswith(f"({kw['key'].value!r},"))
                     _vistos[kw["key"].value] = _rep and "default" not in kw
         _sem += [f"{_arq}:{c}" for c in _chs if not _vistos.get(c)]
-    ok(f"os 9 seletores de navegação repõem a seleção, sem default= (faltam: {_sem or 'nenhum'})", not _sem)
+    ok(f"os 10 seletores de navegação repõem a seleção, sem default= (faltam: {_sem or 'nenhum'})", not _sem)
     import streamlit as _st_s
     _o_ss = getattr(_st_s, "session_state", None)
     try:

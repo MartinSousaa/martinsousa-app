@@ -7684,10 +7684,10 @@ MUTACOES = [
     (
         'Promoções: clicar na plataforma já escolhida volta a desmarcar e cair no ML (navegador, 30/12)',
         "promocoes_tela.py",
-        [('                               on_change=clique.repor_selecao, args=(CHAVE, ss[CHAVE]),',
-          '                               args=(CHAVE, ss[CHAVE]),')],
+        [('                               on_change=clique.repor_selecao, args=("promo_plat", ss[CHAVE]),',
+          '                               args=("promo_plat", ss[CHAVE]),')],
         None,
-        ["python3", "checar_navegador.py"],
+        ["python3", "clique.py"],
     ),
     (
         'Shopee: as promoções voltam a ser desenhadas na aba 🛍️ Shopee (30/12)',

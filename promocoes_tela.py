@@ -30,8 +30,10 @@ def pagina(usuario_logado=None):
         ss[CHAVE] = next(iter(PLATAFORMAS))
     # Clicar na plataforma já escolhida desmarca: `clique.repor_selecao` repõe
     # (o mesmo dos outros seletores de navegação — um nome, uma resposta).
-    esc = st.segmented_control("Plataforma", list(PLATAFORMAS), key=CHAVE,
-                               on_change=clique.repor_selecao, args=(CHAVE, ss[CHAVE]),
+    # A chave por extenso (e não CHAVE): a guarda dos seletores de navegação
+    # (`clique.py`, por AST) confere a chave do widget e a do repor_selecao.
+    esc = st.segmented_control("Plataforma", list(PLATAFORMAS), key="promo_plat",
+                               on_change=clique.repor_selecao, args=("promo_plat", ss[CHAVE]),
                                label_visibility="collapsed") or ss[CHAVE]
     modulo, funcao = PLATAFORMAS[esc]
     getattr(importlib.import_module(modulo), funcao)(usuario_logado)
