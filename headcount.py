@@ -244,7 +244,7 @@ def _abrir(nome, colunas):
     return aba
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@__import__("pre_leitura").copia(600)
 def carregar():
     try:
         registros = _abrir(ABA_MOVIMENTOS, COLUNAS).get_all_records(
@@ -261,7 +261,7 @@ def carregar():
     return df[COLUNAS]
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@__import__("pre_leitura").copia(600)
 def carregar_params():
     p = parametros_padrao()
     try:

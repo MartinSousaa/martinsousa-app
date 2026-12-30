@@ -477,7 +477,7 @@ def _limpar_caches():
         pass
 
 
-@st.cache_data(ttl=120)
+@__import__("pre_leitura").copia(120)
 def carregar():
     """[{...}] da aba. Lista vazia em qualquer falha."""
     try:

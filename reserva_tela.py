@@ -43,7 +43,7 @@ def _hoje():
     return datetime.now(FUSO).date()
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@__import__("pre_leitura").copia(300)
 def carregar():
     """A última posição gravada. Cai na inicial quando não há nenhuma.
 

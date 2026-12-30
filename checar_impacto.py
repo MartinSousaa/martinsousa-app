@@ -87,6 +87,68 @@ def _git(*args):
         return ""
 
 
+def _ler_arquivo(caminho):
+    with open(caminho, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _nomes_do_diff(diff, ler=_ler_arquivo):
+    """{arquivo: {nomes}} de um `git diff -U0`. `ler` lê o arquivo de hoje
+    (para achar o `def` debaixo de um decorador trocado)."""
+    por_arquivo, atual = {}, None
+    # A hunk que só troca o DECORADOR de uma função (29/12: 42 leitores
+    # trocaram `@st.cache_data` por `@pre_leitura.copia`): o git põe no
+    # contexto o `def` ANTERIOR, que não mudou — e quem mudou é o `def` de
+    # BAIXO. A hunk é guardada e decidida no fim dela.
+    hunk = {"ctx": None, "ini": 0, "linhas": []}
+
+    def _fecha_hunk():
+        if not atual or hunk["ctx"] is None and not hunk["linhas"]:
+            return
+        mais = [l for l in hunk["linhas"] if l.strip()]
+        if mais and all(l.startswith("@") for l in mais):
+            try:
+                texto = ler(atual).splitlines()
+            except OSError:
+                texto = []
+            for l in texto[max(hunk["ini"] - 1, 0):]:
+                m = re.match(r"(?:async\s+)?def\s+(\w+)|class\s+(\w+)", l)
+                if m:
+                    por_arquivo[atual].add(m.group(1) or m.group(2))
+                    break
+        elif hunk["ctx"]:
+            por_arquivo[atual].add(hunk["ctx"])
+
+    for linha in diff.splitlines():
+        if linha.startswith("+++ b/"):
+            _fecha_hunk()
+            hunk.update(ctx=None, ini=0, linhas=[])
+            atual = linha[6:].strip()
+            por_arquivo.setdefault(atual, set())
+        elif linha.startswith("@@") and atual:
+            _fecha_hunk()
+            # O git escreve o contexto da hunk depois do segundo @@ — é ali
+            # que vem `def nome(` ou a linha de atribuição.
+            cauda = linha.split("@@")[-1]
+            m = re.search(r"\b(?:def|class)\s+(\w+)", cauda)
+            mi = re.search(r"\+(\d+)", linha)
+            hunk.update(ctx=m.group(1) if m else None,
+                        ini=int(mi.group(1)) if mi else 0, linhas=[])
+        elif linha.startswith("-") and atual and not linha.startswith("---"):
+            hunk["linhas"].append(linha[1:])
+        elif linha.startswith("+") and atual and not linha.startswith("+++"):
+            corpo = linha[1:]
+            hunk["linhas"].append(corpo)
+            m = re.match(r"(?:def|class)\s+(\w+)", corpo)
+            if m:
+                por_arquivo[atual].add(m.group(1))
+            m = re.match(r"([A-Z_][A-Z0-9_]{2,})\s*=", corpo)
+            if m:
+                por_arquivo[atual].add(m.group(1))
+    _fecha_hunk()
+    return por_arquivo
+
+
 def nomes_mudados(contra):
     """{arquivo: [nomes de topo tocados pelo diff]}.
 
@@ -105,26 +167,7 @@ def nomes_mudados(contra):
                              "--", "*.py").split() if n.endswith(".py")]
     if not diff.strip() and not novos:
         return {}
-    por_arquivo, atual = {}, None
-    for linha in diff.splitlines():
-        if linha.startswith("+++ b/"):
-            atual = linha[6:].strip()
-            por_arquivo.setdefault(atual, set())
-        elif linha.startswith("@@") and atual:
-            # O git escreve o contexto da hunk depois do segundo @@ — é ali
-            # que vem `def nome(` ou a linha de atribuição.
-            cauda = linha.split("@@")[-1]
-            m = re.search(r"\b(?:def|class)\s+(\w+)", cauda)
-            if m:
-                por_arquivo[atual].add(m.group(1))
-        elif linha.startswith("+") and atual and not linha.startswith("+++"):
-            corpo = linha[1:]
-            m = re.match(r"(?:def|class)\s+(\w+)", corpo)
-            if m:
-                por_arquivo[atual].add(m.group(1))
-            m = re.match(r"([A-Z_][A-Z0-9_]{2,})\s*=", corpo)
-            if m:
-                por_arquivo[atual].add(m.group(1))
+    por_arquivo = _nomes_do_diff(diff)
     # O arquivo novo entra INTEIRO: todo nome de topo dele é nome novo.
     import ast as _ast_imp
     for _n in novos:
@@ -302,6 +345,22 @@ def _autoteste():
     achados = nomes_mudados("origin/main")
     ok("e ele some da varredura quando o arquivo some",
        "zz_autoteste_impacto.py" not in achados)
+
+    # O DECORADOR TROCADO (29/12): a hunk que só troca a linha `@...` de
+    # uma função é da função de BAIXO, e não do `def` de cima que o git põe
+    # no contexto — eram 42 alarmes falsos no `pre_leitura`.
+    _diff_t = ("+++ b/zz.py\n"
+               "@@ -9 +9 @@ def _de_cima():\n"
+               "-@st.cache_data(ttl=600)\n"
+               "+@__import__(\"pre_leitura\").copia(600)\n"
+               "@@ -20 +20 @@ def _outra():\n"
+               "-    return 1\n"
+               "+    return 2\n")
+    _arq_t = "\n" * 8 + "@x\ndef de_baixo():\n    pass\n"
+    _n_t = _nomes_do_diff(_diff_t, ler=lambda c: _arq_t).get("zz.py", set())
+    ok("decorador trocado conta para a função de BAIXO", "de_baixo" in _n_t)
+    ok("e não para o def de cima do contexto", "_de_cima" not in _n_t)
+    ok("hunk comum continua contando o def do contexto", "_outra" in _n_t)
 
     # REFERENCIA QUE NAO EXISTE E VERMELHO, NAO "NADA MUDOU". 02/10: num
     # clone sem `origin/main` o `git diff` falhava calado, a lista vinha

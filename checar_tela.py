@@ -5888,6 +5888,11 @@ def _promocoes_ml(conta):
 
 def main():
     instalar()
+    # A cópia renovada (`pre_leitura`, 29/12) é cache de verdade, e os
+    # cenários trocam a planilha por um duplo a cada um: desligada aqui, como
+    # o `st.cache_data` do duplo, para um cenário nunca ver o dado do outro.
+    import pre_leitura as _pre_l
+    _pre_l.DESLIGADA["v"] = True
     falhas = []
 
     def conta(nome, ok, detalhe):

@@ -1,0 +1,685 @@
+"""pre_leitura.py — o clique lê a CÓPIA; a cópia se renova sozinha, atrás.
+
+POR QUE EXISTE (dono, 29/12)
+----------------------------
+«Se o sistema não fizer uma pré-leitura todo início de dia, vai ter que buscar
+tudo a cada clique, e isso gera tempo.» Com `st.cache_data(ttl=N)`, quando o
+prazo vence o PRÓXIMO clique paga a ida à rede (Google, Trello, RHiD) — e,
+numa tela que lê dez abas, paga dez. O `pre_carga.py` (06/12) já tirava do
+clique o Excel do OneDrive; este módulo faz o mesmo para as leituras que vão à
+rede DENTRO do Studio.
+
+O CAMINHO
+---------
+    @pre_leitura.copia(300)          # no lugar de @st.cache_data(ttl=300)
+    def carregar(): ...
+
+    clique:   a cópia existe e não está suja → devolve a cópia (nunca espera)
+              não existe, ou está suja        → lê agora (como antes)
+    fundo:    uma thread por processo renova, de `intervalo` em `intervalo`,
+              toda cópia usada nas últimas QUENTE_S; ao nascer (o deploy zera
+              a memória) e às 6h de Brasília lê TODAS as leituras sem
+              parâmetro, antes do primeiro clique.
+    gravação: o `.clear()` de sempre (41 chamadas no `lancamentos` sozinho)
+              SUJA a cópia — o próximo a ler, que é quem gravou, lê de novo
+              e vê o que gravou. Ninguém mais espera.
+
+ONDE RODA, E POR QUE NO STUDIO (medido em 29/12)
+------------------------------------------------
+O `pre_carga` foi para o serviço da TV porque abrir uma aba de 30 mil linhas
+do Excel é CPU pura (5 a 7 s por aba). Aqui é o contrário: a leitura é REDE
+(o Python solta o GIL enquanto espera), e a CPU é transformar a resposta em
+linhas — medido: 1 mil linhas 3 ms, 5 mil 17 ms, 20 mil 83 ms. Com uma thread
+fazendo SÓ isso sem parar, um clique de 4,6 ms foi a 11,6 ms (mediana; pior
+caso 59 ms). A renovação de verdade é uma leitura a cada poucos segundos, não
+um laço sem pausa. Railway, 30 dias: pico de 0,42 vCPU de 8.
+
+O QUE A CÓPIA NÃO FAZ
+---------------------
+- Não troca uma cópia boa por VAZIA na renovação de fundo: quase todo leitor
+  desta base engole o erro e devolve `[]`. Vazio depois de cheio é tratado
+  como falha (a cópia antiga fica, e a tela diz de quando ela é) até repetir
+  VAZIOS_PARA_ACEITAR vezes seguidas — aí é a planilha que ficou vazia mesmo.
+- Não lê `st.session_state`: roda em thread (Forma 6). O auto-teste reprova,
+  por AST, leitura de `session_state` em função decorada.
+- Não devolve o MESMO objeto a dois chamadores: guarda em pickle e entrega uma
+  cópia nova a cada chamada, como o `st.cache_data` — quem altera a lista que
+  recebeu não altera a dos outros.
+"""
+
+import datetime as _dt
+import functools
+import os
+import pickle
+import threading
+import time
+
+FUSO = _dt.timezone(_dt.timedelta(hours=-3))
+HORA_DA_MANHA = 6
+# Cópia sem ninguém lendo há mais que isto (4h: a das 6h chega quente às 10h)
+# deixa de ser renovada; se alguém
+# voltar a ler depois de vencido o intervalo, lê na hora (como antes).
+QUENTE_S = 4 * 3600
+# Cópia com parâmetro sem uso há mais que isto sai da memória.
+DESCARTE_S = 12 * 3600
+VAZIOS_PARA_ACEITAR = 3
+VOLTA_S = 15          # de quanto em quanto a thread olha o que venceu
+# Renovação que falhou (429 da cota, Google fora, volta vazia) não tenta de
+# novo na volta seguinte: espera 30 s, 60 s, 120 s… até o intervalo da
+# leitura. Tentar a cada 15 s com a cota estourada só a manteria estourada.
+ESPERA_APOS_ERRO_S = 30
+# Entre duas leituras de fundo. A cota de leitura do Google é POR MINUTO e por
+# usuário (a conta de serviço é UM usuário para o Studio inteiro): o
+# aquecimento lê ~42 abas de uma vez, e sem pausa estouraria a cota — e quem
+# clicasse naquele minuto esperaria o 429. Com 1,5 s: ~40 por minuto.
+PAUSA_S = 1.5
+
+# Os módulos que usam `@copia`. A thread os importa ao nascer, para ler antes
+# do primeiro clique o que nenhuma tela importou ainda. O auto-teste reprova
+# módulo que usa `@copia` e não está aqui, e nome aqui que não usa.
+MODULOS = (
+    "abonos", "ajustes", "assinaturas", "atividades", "auth", "cheques",
+    "colaboradores", "colunas_config", "comprovantes", "consulta_anuncio",
+    "custo_fixo", "custo_real", "equipe_config", "fatura_ml", "favorecidos",
+    "financeiro", "folha_salarial", "headcount", "lancamentos", "lembretes",
+    "meta_gastos", "metas_config", "ml_ads", "nao_operacional",
+    "ociosidade_ajuste", "produtos_grupos", "promocoes_ml", "relogio_ponto",
+    "reserva_tela", "rhid_api", "saldos", "tabela_tributos", "triagem",
+    "uso_ia",
+)
+
+# Verificadores que trocam a planilha por um duplo a cada cenário
+# (`checar_tela`) ligam isto: a cópia de um cenário não pode servir o outro.
+DESLIGADA = {"v": False}
+
+_REGISTRO = []
+_TRAVA = threading.RLock()
+_ESTADO = {"thread": None, "aqueceu_no_dia": None}
+
+
+def _agora():
+    return time.time()
+
+
+def _vazio(v):
+    try:
+        return v is None or len(v) == 0
+    except TypeError:
+        return False
+
+
+class Copia:
+    """Uma leitura com cópia. Chama-se como a função; `.clear()` suja."""
+
+    def __init__(self, fn, intervalo):
+        self.fn = fn
+        self.intervalo = float(intervalo)
+        self.nome = f"{fn.__module__}.{fn.__qualname__}"
+        self._entradas = {}
+        self._travas = {}
+        self._geracao = 0
+        functools.update_wrapper(self, fn)
+
+    # ── o clique ────────────────────────────────────────────────────────────
+    def __call__(self, *a, **k):
+        if DESLIGADA["v"]:
+            return self.fn(*a, **k)
+        try:
+            ch = pickle.dumps((a, sorted(k.items())))
+        except Exception:
+            return self.fn(*a, **k)       # parâmetro que não vira chave: sem cópia
+        agora = _agora()
+        e = self._entradas.get(ch)
+        if e is not None and self._serve(e, agora):
+            e["usado_em"] = agora
+            return pickle.loads(e["blob"])
+        return self._ler_agora(ch, a, k)
+
+    def _serve(self, e, agora):
+        if e["sujo"]:
+            return False
+        if agora - e["lido_em"] < self.intervalo:
+            return True
+        # Vencida: só serve se há quem a renove (a thread viva) e ela está
+        # quente. Sem thread (auto-teste, rotina das 3h15, Fim de Expediente)
+        # o prazo vale como no `st.cache_data`.
+        return renovando() and agora - e["usado_em"] < QUENTE_S
+
+    def _ler_agora(self, ch, a, k):
+        with _TRAVA:
+            trava = self._travas.setdefault(ch, threading.Lock())
+        with trava:
+            # Outro clique pode ter lido enquanto este esperava: um só vai à rede.
+            e = self._entradas.get(ch)
+            if e is not None and self._serve(e, _agora()):
+                e["usado_em"] = _agora()
+                return pickle.loads(e["blob"])
+            geracao = self._geracao
+            v = self.fn(*a, **k)
+            self._guardar(ch, a, k, v, geracao, fundo=False)
+            return v
+
+    def _guardar(self, ch, a, k, v, geracao, fundo):
+        try:
+            blob = pickle.dumps(v)
+        except Exception:
+            return
+        agora = _agora()
+        with _TRAVA:
+            e = self._entradas.get(ch)
+            if fundo and e is not None and _vazio(v) and not _vazio(pickle.loads(e["blob"])):
+                e["vazios"] = e.get("vazios", 0) + 1
+                if e["vazios"] < VAZIOS_PARA_ACEITAR:
+                    e["erro"] = "a renovação voltou vazia; ficou a cópia anterior"
+                    self._adiar(e, agora)
+                    return
+            novo = {"blob": blob, "lido_em": agora, "args": (a, k),
+                    "usado_em": e["usado_em"] if (fundo and e) else agora,
+                    "erro": "", "falhou_em": 0.0, "vazios": 0,
+                    # Gravaram (`.clear()`) enquanto esta leitura estava na
+                    # rede: ela pode ser de ANTES da gravação. Guarda, mas
+                    # suja — o próximo lê de novo e vê o que foi gravado.
+                    "sujo": geracao != self._geracao}
+            self._entradas[ch] = novo
+
+    # ── a gravação ──────────────────────────────────────────────────────────
+    def clear(self):
+        with _TRAVA:
+            self._geracao += 1
+            for e in self._entradas.values():
+                e["sujo"] = True
+
+    # ── o fundo ─────────────────────────────────────────────────────────────
+    def renovar_vencidas(self, agora=None, pausa=0.0):
+        """Renova o que venceu e está quente. Devolve quantas leu."""
+        agora = _agora() if agora is None else agora
+        n = 0
+        for ch, e in list(self._entradas.items()):
+            if agora - e["usado_em"] > DESCARTE_S and (e["args"][0] or e["args"][1]):
+                with _TRAVA:
+                    self._entradas.pop(ch, None)
+                continue
+            if agora - e["usado_em"] > QUENTE_S:
+                continue
+            # Suja (alguém gravou) também se renova: quem gravou e volta a ler
+            # acha a cópia nova, em vez de esperar a rede.
+            if not e["sujo"] and agora - e["lido_em"] < self.intervalo:
+                continue
+            if agora < e.get("tentar_em", 0.0):
+                continue                  # falhou há pouco: espera a vez dela
+            self._renovar(ch, e)
+            n += 1
+            if pausa:
+                time.sleep(pausa)
+        return n
+
+    def _renovar(self, ch, e):
+        a, k = e["args"]
+        geracao = self._geracao
+        try:
+            v = self.fn(*a, **k)
+        except Exception as ex:
+            with _TRAVA:
+                e["erro"] = f"{type(ex).__name__}: {str(ex)[:120]}"
+                self._adiar(e, _agora())
+            return
+        self._guardar(ch, a, k, v, geracao, fundo=True)
+
+    def _adiar(self, e, agora):
+        """A cópia anterior fica; a próxima tentativa espera, e a espera dobra."""
+        e["falhou_em"] = agora
+        e["falhas"] = e.get("falhas", 0) + 1
+        e["tentar_em"] = agora + min(self.intervalo,
+                                     ESPERA_APOS_ERRO_S * 2 ** (e["falhas"] - 1))
+
+    def aquecer(self):
+        """Lê de novo a versão SEM parâmetro (ou pela primeira vez) e a deixa
+        quente: quem chega às 8h acha a cópia das 6h renovada, e não fria."""
+        ch = pickle.dumps(((), []))
+        e = self._entradas.get(ch)
+        try:
+            if e is None:
+                self._ler_agora(ch, (), {})
+            else:
+                self._renovar(ch, e)
+        except Exception:
+            return False
+        with _TRAVA:
+            e = self._entradas.get(ch)
+            if e is not None:
+                e["usado_em"] = _agora()
+        return True
+
+    def situacao(self, agora=None):
+        """[{nome, lido_em, erro}] das cópias que estão sendo servidas com
+        erro na última renovação — é o que a tela declara."""
+        agora = _agora() if agora is None else agora
+        fora = []
+        for e in list(self._entradas.values()):
+            if e.get("erro") and not e["sujo"] and agora - e["usado_em"] < QUENTE_S:
+                fora.append({"nome": self.nome, "lido_em": e["lido_em"], "erro": e["erro"]})
+        return fora
+
+
+def copia(intervalo):
+    """Decorador: `@pre_leitura.copia(300)` no lugar de `@st.cache_data(ttl=300)`."""
+    def _dec(fn):
+        c = Copia(fn, intervalo)
+        with _TRAVA:
+            _REGISTRO.append(c)
+        return c
+    return _dec
+
+
+# ── A thread ─────────────────────────────────────────────────────────────────
+def renovando():
+    t = _ESTADO["thread"]
+    return t is not None and t.is_alive()
+
+
+def _sem_parametro(c):
+    import inspect
+    try:
+        return not [p for p in inspect.signature(c.fn).parameters.values()
+                    if p.default is inspect.Parameter.empty]
+    except (TypeError, ValueError):
+        return False
+
+
+def aquecer_todas(pausa=0.0):
+    """Importa os módulos e lê toda leitura sem parâmetro. Devolve quantas."""
+    import importlib
+    for m in MODULOS:
+        try:
+            importlib.import_module(m)
+        except Exception:
+            pass
+    n = 0
+    for c in list(_REGISTRO):
+        if _sem_parametro(c) and c.aquecer():
+            n += 1
+            if pausa:
+                time.sleep(pausa)
+    return n
+
+
+def _precisa_aquecer(agora_brt):
+    dia = agora_brt.date()
+    if _ESTADO["aqueceu_no_dia"] is None:
+        return True                       # nasceu agora: o deploy zerou a memória
+    return agora_brt.hour >= HORA_DA_MANHA and _ESTADO["aqueceu_no_dia"] != dia
+
+
+class _SemAvisoDaThread:
+    """O Streamlit avisa "missing ScriptRunContext" a cada `cache_data` lido
+    fora de uma tela — e esta thread lê de 1,5 em 1,5 s. Só o aviso DELA sai
+    do log; o de qualquer outra thread continua."""
+
+    def filter(self, registro):
+        return "pre-leitura" not in str(registro.getMessage())
+
+
+def _calar_aviso_de_contexto():
+    import logging
+    for nome in ("streamlit.runtime.scriptrunner_utils.script_run_context",
+                 "streamlit.runtime.scriptrunner.script_run_context"):
+        lg = logging.getLogger(nome)
+        if not any(isinstance(f, _SemAvisoDaThread) for f in lg.filters):
+            lg.addFilter(_SemAvisoDaThread())
+
+
+def ligar():
+    """Liga a thread. Uma por processo; chamar de novo não abre outra. Quem
+    liga é o `app.py` (o servidor), e não o `import`: os testes importam."""
+    if os.environ.get("PRE_LEITURA", "").strip() == "0":
+        return None
+    with _TRAVA:
+        if renovando():
+            return _ESTADO["thread"]
+
+        def _laco():
+            while True:
+                try:
+                    agora_brt = _dt.datetime.now(FUSO)
+                    if _precisa_aquecer(agora_brt):
+                        # ao nascer (deploy) e às 6h: TODAS, não só a vencida
+                        _ESTADO["aqueceu_no_dia"] = agora_brt.date()
+                        aquecer_todas(pausa=PAUSA_S)
+                    for c in list(_REGISTRO):
+                        c.renovar_vencidas(pausa=PAUSA_S)
+                except Exception:
+                    pass                  # o fundo nunca derruba ninguém
+                time.sleep(VOLTA_S)
+        _calar_aviso_de_contexto()
+        t = threading.Thread(target=_laco, daemon=True, name="pre-leitura")
+        _ESTADO["thread"] = t
+        t.start()
+        return t
+
+
+def situacao():
+    """Toda cópia servida depois de uma renovação que falhou."""
+    fora = []
+    for c in list(_REGISTRO):
+        fora.extend(c.situacao())
+    return fora
+
+
+def aviso_da_tela(agora=None):
+    """O texto que a tela mostra quando há cópia velha, ou "". Barato: varre a
+    memória, nada de rede — roda a cada passada."""
+    s = situacao()
+    if not s:
+        return ""
+    mais_velha = min(x["lido_em"] for x in s)
+    hora = _dt.datetime.fromtimestamp(mais_velha, FUSO).strftime("%H:%M")
+    nomes = ", ".join(sorted({x["nome"].split(".")[0] for x in s})[:4])
+    return (f"⚠️ Dados de {nomes} são de {hora}: a renovação automática falhou "
+            f"({s[0]['erro'][:80]}). O próximo salvar lê de novo.")
+
+
+# ── Conferência ──────────────────────────────────────────────────────────────
+def funcoes_com_copia(raiz="."):
+    """{módulo: [(função, lê session_state?)]} de toda função decorada com
+    `pre_leitura.copia`, por AST."""
+    import ast
+    fora = {}
+    for nome in sorted(os.listdir(raiz)):
+        if not nome.endswith(".py") or nome.startswith("checar_") or nome == "pre_leitura.py":
+            continue
+        try:
+            arv = ast.parse(open(os.path.join(raiz, nome), encoding="utf-8").read())
+        except Exception:
+            continue
+        for n in ast.walk(arv):
+            if isinstance(n, ast.FunctionDef) and any(
+                    "pre_leitura" in ast.unparse(d) and "copia" in ast.unparse(d)
+                    for d in n.decorator_list):
+                fora.setdefault(nome[:-3], []).append(
+                    (n.name, "session_state" in ast.unparse(n)))
+    return fora
+
+
+# Leitor da planilha com `st.cache_data` que NÃO passa pela cópia, e por quê.
+# Leitor novo fora daqui reprova: o mecanismo vale para todas as abas.
+SEM_COPIA = {
+    "ml_api._todas": "os TOKENS do ML: a renovação do token grava a aba, e a "
+                     "cópia de fundo não pode entregar token vencido",
+    "shopee_api._todas": "os TOKENS da Shopee, pelo mesmo motivo",
+}
+
+
+def leitores_sem_copia(raiz="."):
+    """["módulo.função"] de leitor com `st.cache_data` que lê a planilha
+    (`get_all_records`/`get_all_values`) sem a cópia, fora de SEM_COPIA."""
+    import ast
+    fora = []
+    for nome in sorted(os.listdir(raiz)):
+        if not nome.endswith(".py") or nome.startswith("checar_"):
+            continue
+        try:
+            arv = ast.parse(open(os.path.join(raiz, nome), encoding="utf-8").read())
+        except Exception:
+            continue
+        for n in ast.walk(arv):
+            if not (isinstance(n, ast.FunctionDef)
+                    and any("cache_data" in ast.unparse(d) for d in n.decorator_list)):
+                continue
+            if any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                   and c.func.attr in ("get_all_records", "get_all_values")
+                   for c in ast.walk(n)):
+                q = f"{nome[:-3]}.{n.name}"
+                if q not in SEM_COPIA:
+                    fora.append(q)
+    return fora
+
+
+def ligada_antes_do_stop(caminho_app):
+    """O `app.py` chama `pre_leitura.ligar()` ANTES do primeiro `st.stop()`?
+    (Depois de um deploy com só a TV aberta, o script para antes do resto.)"""
+    linhas = open(caminho_app, encoding="utf-8").read().splitlines()
+    liga = next((i for i, l in enumerate(linhas)
+                 if ".ligar()" in l and "pre" in l and not l.lstrip().startswith("#")), None)
+    para = next((i for i, l in enumerate(linhas)
+                 if "st.stop()" in l and not l.lstrip().startswith("#")), None)
+    return liga is not None and (para is None or liga < para)
+
+
+if __name__ == "__main__":
+    import sys
+    # Rodando como script, este arquivo é `__main__`; o `lancamentos` faria
+    # `import pre_leitura` e ganharia OUTRO módulo — com outro relógio e outra
+    # thread, e a cadeia real (12) mediria a cópia errada.
+    sys.modules["pre_leitura"] = sys.modules["__main__"]
+    falhas = 0
+
+    def ok(nome, cond, detalhe=""):
+        global falhas
+        if not cond:
+            falhas += 1
+        print(("ok    " if cond else "FALHA ") + nome + (f"  {detalhe}" if detalhe and not cond else ""))
+
+    _relogio = [1000.0]
+    _agora_original = _agora
+    globals()["_agora"] = lambda: _relogio[0]
+
+    class _Viva:                       # a thread "viva", sem thread de verdade
+        def is_alive(self):
+            return True
+
+    _fonte = {"linhas": [1, 2, 3]}
+    _leituras = []
+
+    @copia(300)
+    def _ler_t():
+        _leituras.append(1)
+        return list(_fonte["linhas"])
+
+    # 1. o clique não vai à rede enquanto a cópia vale
+    _ler_t(); _ler_t()
+    ok("duas leituras dentro do prazo: UMA ida à fonte", len(_leituras) == 1)
+    # 2. quem recebe a lista e a altera não altera a dos outros
+    _r = _ler_t(); _r.append(99)
+    ok("a cópia entregue é nova a cada chamada", 99 not in _ler_t())
+    # 3. sem thread, vencido o prazo, lê na hora (como o st.cache_data)
+    _relogio[0] += 301
+    _ler_t()
+    ok("sem quem renove, vencido o prazo lê de novo", len(_leituras) == 2)
+    # 4. com a thread viva e a cópia quente, o clique NUNCA espera
+    _ESTADO["thread"] = _Viva()
+    _relogio[0] += 301
+    _antes = len(_leituras)
+    _ler_t()
+    ok("com a renovação ligada, vencida e quente: o clique lê a cópia", len(_leituras) == _antes)
+    _ler_t.renovar_vencidas()
+    ok("a renovação de fundo lê a fonte uma vez", len(_leituras) == _antes + 1)
+    # 5. gravou → .clear() → quem gravou vê o que gravou
+    _fonte["linhas"] = [1, 2, 3, 4]
+    _ler_t.clear()
+    ok("depois do .clear(), a próxima leitura vê a gravação", _ler_t() == [1, 2, 3, 4])
+    # 6. a gravação no MEIO da renovação de fundo: a renovação traz o dado de
+    #    antes; a cópia tem de ficar suja, e a leitura seguinte, certa.
+    _relogio[0] += 301
+
+    def _ler_no_meio():
+        _r = list(_fonte["linhas"])
+        _fonte["linhas"] = _r + [5]       # outra pessoa grava enquanto a leitura viaja
+        _ler_t.clear()
+        return _r
+    _fn_orig = _ler_t.fn
+    _ler_t.fn = _ler_no_meio
+    _ler_t.renovar_vencidas()
+    _ler_t.fn = _fn_orig
+    ok("gravação durante a renovação: a leitura seguinte traz a gravação",
+       _ler_t() == [1, 2, 3, 4, 5], str(_ler_t()))
+    # 7. a renovação que volta vazia não apaga a cópia cheia, e se declara
+    _relogio[0] += 301
+    _fonte["linhas"] = []
+    _ler_t.renovar_vencidas()
+    ok("renovação vazia depois de cheia: fica a cópia anterior", _ler_t() == [1, 2, 3, 4, 5])
+    ok("e a tela declara de quando ela é", "renovação automática falhou" in aviso_da_tela())
+    for _ in range(VAZIOS_PARA_ACEITAR):
+        _relogio[0] += 301
+        _ler_t.renovar_vencidas()
+    ok(f"{VAZIOS_PARA_ACEITAR} vazias seguidas: a planilha esvaziou mesmo", _ler_t() == [])
+    ok("aceita a vazia, o aviso some", aviso_da_tela() == "")
+    # 8. erro na renovação: fica a cópia, com aviso
+    _fonte["linhas"] = [7]
+    _ler_t.clear(); _ler_t()
+    _relogio[0] += 301
+
+    def _quebra():
+        raise ConnectionError("Google fora")
+    _ler_t.fn = _quebra
+    _ler_t.renovar_vencidas()
+    _ler_t.fn = _fn_orig
+    ok("renovação com erro: o clique segue com a cópia", _ler_t() == [7])
+    ok("e a tela diz o erro", "Google fora" in aviso_da_tela(), aviso_da_tela())
+    _quebras = []
+
+    def _quebra_conta():
+        _quebras.append(1)
+        raise ConnectionError("APIError 429 quota")
+    _relogio[0] += 301                    # passa a espera da falha anterior
+    _ler_t._entradas[next(iter(_ler_t._entradas))]["falhas"] = 0
+    _ler_t.fn = _quebra_conta
+    _ler_t.renovar_vencidas(); _relogio[0] += VOLTA_S; _ler_t.renovar_vencidas()
+    ok("429 na renovação: a volta seguinte NÃO tenta de novo (espera)", len(_quebras) == 1,
+       str(len(_quebras)))
+    _relogio[0] += ESPERA_APOS_ERRO_S * 2 + 1
+    _ler_t.renovar_vencidas()
+    ok("passada a espera, tenta de novo", len(_quebras) == 2)
+    _relogio[0] += ESPERA_APOS_ERRO_S * 2 - 1       # a 2ª espera é o dobro (60 s): ainda não
+    _ler_t.renovar_vencidas()
+    _ainda_nao = len(_quebras) == 2
+    _relogio[0] += 2
+    _ler_t.renovar_vencidas()
+    ok("e a espera dobra a cada falha seguida", _ainda_nao and len(_quebras) == 3, str(len(_quebras)))
+    ok("com o 429 repetido, a cópia anterior continua", _ler_t() == [7])
+    _ler_t.fn = _fn_orig
+    # 9. dois cliques na mesma leitura que ainda não tem cópia: UMA ida à fonte
+    import threading as _th
+    _lentas = []
+
+    @copia(300)
+    def _lenta_t():
+        _lentas.append(1)
+        time.sleep(0.2)
+        return [1]
+    _ts = [_th.Thread(target=_lenta_t) for _ in range(2)]
+    [t.start() for t in _ts]; [t.join() for t in _ts]
+    ok("dois cliques ao mesmo tempo: uma ida à fonte", len(_lentas) == 1, str(len(_lentas)))
+    # 9b. o aquecimento do deploy lendo uma aba lenta (A) não segura o
+    #     clique numa aba que ainda não tem cópia (B): B lê direto, na hora.
+    @copia(300)
+    def _aba_a_t():
+        time.sleep(2.0)            # folga larga: a conferência roda com a máquina cheia
+        return [1]
+
+    @copia(300)
+    def _aba_b_t():
+        return [2]
+    _aq = _th.Thread(target=_aba_a_t.aquecer)
+    _aq.start(); time.sleep(0.1)
+    _t0 = time.perf_counter(); _aba_b_t(); _dt_b = time.perf_counter() - _t0
+    _aq.join()
+    ok("aquecendo outra aba, o clique na aba sem cópia lê direto (não espera a fila)",
+       _dt_b < 1.0, f"{_dt_b:.2f}s")
+    # 10. desligada (checar_tela): passa direto
+    DESLIGADA["v"] = True
+    _antes = len(_leituras)
+    _ler_t(); _ler_t()
+    DESLIGADA["v"] = False
+    ok("desligada, lê a fonte toda vez", len(_leituras) == _antes + 2)
+    # 11. a manhã: aquecer relê a cópia que existe e a deixa quente
+    _fonte["linhas"] = [8]
+    _antes = len(_leituras)
+    _ler_t.aquecer()
+    ok("às 6h a cópia existente é relida", len(_leituras) == _antes + 1 and _ler_t() == [8])
+    _ESTADO["aqueceu_no_dia"] = None
+    ok("ao nascer (deploy) precisa aquecer", _precisa_aquecer(_dt.datetime(2026, 12, 29, 3, 0, tzinfo=FUSO)))
+    _ESTADO["aqueceu_no_dia"] = _dt.date(2026, 12, 28)
+    ok("às 5h59 do dia seguinte ainda não", not _precisa_aquecer(_dt.datetime(2026, 12, 29, 5, 59, tzinfo=FUSO)))
+    ok("às 6h sim", _precisa_aquecer(_dt.datetime(2026, 12, 29, 6, 0, tzinfo=FUSO)))
+    _ESTADO["aqueceu_no_dia"] = _dt.date(2026, 12, 29)
+    ok("e uma vez só no dia", not _precisa_aquecer(_dt.datetime(2026, 12, 29, 9, 0, tzinfo=FUSO)))
+
+    # 12. A CADEIA REAL (Forma 7) e o nome real (Regra 13): o `lancamentos`
+    #     de verdade, com a aba falsa. Duas pessoas gravam 3 lançamentos, com
+    #     a renovação de fundo no meio; quem gravou vê os 3 na hora.
+    import lancamentos as _lc
+
+    class _AbaT:
+        def __init__(self):
+            self.linhas = []
+        def get_all_records(self):
+            return [dict(zip(_lc.COLUNAS, l)) for l in self.linhas]
+        def append_rows(self, linhas, **k):
+            self.linhas.extend(linhas)
+    _aba_t = _AbaT()
+    _aba_orig = _lc._aba
+    _lc._aba = lambda: _aba_t
+    try:
+        _lc.carregar.clear()
+        ok("cadeia real: o lancamentos.carregar é uma cópia renovada",
+           isinstance(_lc.carregar, Copia))
+        ok("cadeia real: começa vazio", _lc.carregar() == [])
+
+        def _grava(desc, seq):
+            _lc.gravar([{"data": "2026-12-29", "descricao": desc, "valor": -10.0 - seq,
+                         "tipo": "saida"}], conta="itau", usuario=f"p{seq % 2}")
+        _grava("Porta 2 Relógio + Jóias", 1)
+        _lc.carregar()
+        _relogio[0] += 301
+        # A renovação de fundo lê a aba; NO MEIO dessa leitura (depois de a
+        # aba responder, antes de a cópia ser guardada) a pessoa 2 grava. É o
+        # pior instante: a renovação traz o dado de antes da gravação.
+        _ler_orig = _AbaT.get_all_records
+        _no_meio = []
+
+        def _ler_e_alguem_grava(self):
+            r = _ler_orig(self)
+            if not _no_meio:
+                _no_meio.append(1)
+                _grava("Porta 2 Relógio + Jóias (P/M)", 2)
+            return r
+        _AbaT.get_all_records = _ler_e_alguem_grava
+        _lc.carregar.renovar_vencidas()
+        _AbaT.get_all_records = _ler_orig
+        ok("cadeia real: a gravação aconteceu no meio da renovação", bool(_no_meio))
+        _grava("Caneca (P) + tampa", 3)
+        _vistos = sorted(l["descricao"] for l in _lc.carregar())
+        ok("cadeia real: 3 gravações de 2 pessoas com a renovação no meio, as 3 aparecem",
+           _vistos == sorted(["Porta 2 Relógio + Jóias", "Porta 2 Relógio + Jóias (P/M)",
+                              "Caneca (P) + tampa"]), str(_vistos))
+        import caches as _cc
+        _lc.carregar()
+        _cc.limpar_metas()
+        _fn_l = _lc.carregar
+        ok("caches reconhece a cópia como cache", _cc._eh_cache(_fn_l))
+    finally:
+        _lc._aba = _aba_orig
+        _lc.carregar.clear()
+
+    # 13. as guardas do repositório
+    _raiz_t = os.path.dirname(os.path.abspath(__file__))
+    _usos = funcoes_com_copia(_raiz_t)
+    ok("toda leitura com cópia está em MODULOS (a thread a lê ao nascer)",
+       set(_usos) <= set(MODULOS), str(sorted(set(_usos) - set(MODULOS))))
+    ok("nenhum nome em MODULOS sobrou", set(MODULOS) <= set(_usos),
+       str(sorted(set(MODULOS) - set(_usos))))
+    _ss = [f"{m}.{f}" for m, fs in _usos.items() for f, lê in fs if lê]
+    ok("nenhuma leitura com cópia lê st.session_state (roda em thread)", not _ss, str(_ss))
+
+    _faltam_c = leitores_sem_copia(_raiz_t)
+    ok("todo leitor da planilha com cache passa pela cópia (ou está em SEM_COPIA)",
+       not _faltam_c, str(_faltam_c))
+    ok("nenhuma isenção sobrou", all(
+        q.split(".")[0] + ".py" in os.listdir(_raiz_t) for q in SEM_COPIA))
+    ok("o app.py liga a renovação antes do primeiro st.stop()",
+       ligada_antes_do_stop(os.path.join(_raiz_t, "app.py")))
+
+    globals()["_agora"] = _agora_original
+    _ESTADO["thread"] = None
+    print(f"\nfalhas: {falhas}")
+    sys.exit(1 if falhas else 0)

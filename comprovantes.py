@@ -278,7 +278,7 @@ def _aba():
         return nova
 
 
-@st.cache_data(ttl=120)
+@__import__("pre_leitura").copia(120)
 def carregar():
     try:
         registros = __import__("sheets").para_ler(_aba).get_all_records()

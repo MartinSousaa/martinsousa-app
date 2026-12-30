@@ -261,7 +261,8 @@ def abas_sem_para_ler(raiz="."):
                     simples.add(n.name)
         for n in ast.walk(arv):
             if not (isinstance(n, ast.FunctionDef)
-                    and any("cache_data" in ast.unparse(d) for d in n.decorator_list)):
+                    and any(("cache_data" in ast.unparse(d) or "pre_leitura" in ast.unparse(d))
+                            for d in n.decorator_list)):
                 continue
             for c in ast.walk(n):
                 if (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)

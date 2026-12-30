@@ -91,7 +91,7 @@ def registrar(ferramenta, servico, modelo, resp=None, unidades=0):
         pass
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@__import__("pre_leitura").copia(300)
 def carregar():
     """Todas as linhas registradas, como dicionários. [] em qualquer falha."""
     try:

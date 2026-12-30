@@ -426,7 +426,7 @@ def _aba():
         return aba
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@__import__("pre_leitura").copia(120)
 def carregar_feitos():
     """(chaves marcadas, erro). Falha não apaga a tela: volta vazio e diz."""
     try:

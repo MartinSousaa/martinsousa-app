@@ -406,7 +406,7 @@ def _aba():
         return nova
 
 
-@st.cache_data(ttl=300)
+@__import__("pre_leitura").copia(300)
 def carregar():
     """{(chave, tipo): {...}} — o SEED por baixo, a planilha por cima.
 

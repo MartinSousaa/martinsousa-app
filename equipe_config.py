@@ -80,7 +80,7 @@ def _hora(texto):
     return _time(h, m)
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def almocos():
     """{username: (inicio, fim)} para quem tem horário de almoço próprio.
 
@@ -108,7 +108,7 @@ def almocos():
     return fora
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def carregar():
     """({username: nome}, {primeiro_nome_rhid: username}).
 
@@ -168,7 +168,7 @@ def salvar(username_trello, nome, nome_rhid="", ativo=True, bate_ponto=True,
     ficha.clear()
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def ficha(username_trello):
     """Todos os campos de uma pessoa. {} quando não existe.
 
@@ -235,7 +235,7 @@ def _garantir_colunas(aba):
         pass
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def nao_batem():
     """Usernames de quem NÃO bate ponto.
 
@@ -255,7 +255,7 @@ def nao_batem():
     return fora
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def colunas_da_funcao(username=None):
     """Colunas do Trello que sao da funcao de cada pessoa.
 
@@ -426,5 +426,33 @@ if __name__ == "__main__":
         ok("planilha fora do ar devolve vazio em vez de explodir", False)
     finally:
         _mod_eq._aba = _real_aba2
+
+    # A CÓPIA RENOVADA (29/12, `pre_leitura`): `almocos` e `nao_batem` leem a
+    # planilha UMA vez, e o `.clear()` de quem grava faz a próxima ler de novo.
+    _lidas_eq = []
+
+    class _AbaCopia:
+        def __init__(self, linhas):
+            self.linhas = linhas
+        def get_all_records(self):
+            _lidas_eq.append(1)
+            return [dict(l) for l in self.linhas]
+    _aba_c = _AbaCopia([{"username_trello": "myrella", "almoco_inicio": "12:30",
+                         "almoco_fim": "13:30", "bate_ponto": "não"}])
+    _real_aba3 = _mod_eq._aba
+    _mod_eq._aba = lambda: _aba_c
+    try:
+        for _f in (almocos, nao_batem):
+            _f.clear()
+            _lidas_eq.clear()
+            _f(); _f()
+            ok(f"{_f.__name__}: duas leituras, UMA ida à planilha", len(_lidas_eq) == 1)
+        ok("nao_batem lê quem não bate ponto", nao_batem() == {"myrella"})
+        _aba_c.linhas = [{"username_trello": "myrella", "bate_ponto": "sim"}]
+        nao_batem.clear()
+        ok("nao_batem: depois do .clear(), a gravação aparece", nao_batem() == set())
+    finally:
+        _mod_eq._aba = _real_aba3
+        almocos.clear(); nao_batem.clear()
 
     print("\nfalhas:", falhas)
