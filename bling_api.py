@@ -999,6 +999,34 @@ if __name__ == "__main__":
     ok("pedidos_resumidos não guarda nada: quem guarda é a tela, e só o que deu certo",
        _n == ["ms", "ms"])
 
+    # O FATURAMENTO DO MÊS É CÓPIA DA PRÉ-LEITURA (30/12): renovado por trás e
+    # guardado fora, para o deploy não zerar. Pela CADEIA: a pública chama a
+    # cópia, que chama o paginador de verdade (só a rede é dublê).
+    import pre_leitura as _pl_t
+    ok("o faturamento do mês é cópia da pré-leitura (sobrevive ao deploy)",
+       isinstance(_faturamento_lido, _pl_t.Copia))
+    _o = (_paginar_pedidos, id_de_cancelado, canais_de_venda)
+    _resp = {"lista": [{"total": 100.0, "situacao": {"id": 9}}], "erro": ""}
+    try:
+        _paginar_pedidos = lambda c, i, f: (list(_resp["lista"]), _resp["erro"])
+        id_de_cancelado = lambda c: ({12}, "")
+        canais_de_venda = lambda c: ({}, "")
+        _faturamento_lido.clear()
+        _r1, _e1 = faturamento_do_mes(" MS ", 2026, 11)
+        _resp.update(lista=[], erro="Bling fora do ar")
+        _ch, _ent = next(iter(_faturamento_lido._entradas.items()))
+        _faturamento_lido._renovar(_ch, _ent)
+        _r2, _e2 = faturamento_do_mes("ms", 2026, 11)
+        _r3, _e3 = faturamento_do_mes("ms", 2026, 11, forcar=True)
+    finally:
+        _paginar_pedidos, id_de_cancelado, canais_de_venda = _o
+        _faturamento_lido.clear()
+    ok("faturamento: lê o mês e soma o bruto", _e1 == "" and _r1.get("bruto") == 100.0)
+    ok("faturamento: renovação que falha MANTÉM o mês bom (não troca por vazio)",
+       _e2 == "" and _r2.get("bruto") == 100.0)
+    ok("faturamento: forçar com o Bling fora devolve o erro, e não um zero",
+       _r3 == {} and "Bling fora do ar" in _e3)
+
     print("\nfalhas:", falhas)
     # `checar_mutacao` decide pelo codigo de saida: sem ele, a mutacao que
     # aponta para ca ficaria verde por acidente.

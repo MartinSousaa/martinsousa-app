@@ -7721,6 +7721,23 @@ MUTACOES = [
         'def _buscar_board():\n',
         ['python3', 'placar_core.py'],
     ),
+    (
+        # 30/12: o faturamento do mes era cache de modulo de 5 min; vencido, o
+        # clique pagava dezenas de paginas do Bling, e o deploy o zerava.
+        "o faturamento do Bling deixa de ser copia da pre-leitura",
+        "bling_api.py",
+        "@_pre_leitura.copia(300)\ndef _faturamento_lido(",
+        "def _faturamento_lido(",
+        ["python3", "bling_api.py"],
+    ),
+    (
+        # Sem o raise, a renovacao que falha grava um mes zerado por cima do bom.
+        "a renovacao do faturamento que falha volta a trocar o mes bom por vazio",
+        "bling_api.py",
+        "    if erro and not lista:\n        raise RuntimeError(erro)\n    resumo = somar_pedidos(lista, ids)",
+        "    resumo = somar_pedidos(lista, ids)",
+        ["python3", "bling_api.py"],
+    ),
 ]
 
 
