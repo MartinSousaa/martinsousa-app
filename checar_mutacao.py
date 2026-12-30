@@ -7657,6 +7657,22 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    (
+        'Troca de tela: o _navegar volta a deixar o resto da tela anterior à vista (30/12)',
+        "app.py",
+        [('        if _trocou:\n            import clique as _clq_nav\n',
+          '        if False:\n            import clique as _clq_nav\n')],
+        None,
+        ["python3", "clique.py"],
+    ),
+    (
+        'Troca de tela: a regra só apaga o resto em vez de esconder (navegador, 30/12)',
+        "clique.py",
+        [("                  '{display:none}</style>')", "                  '{opacity:.33}</style>')")],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+
 ]
 
 

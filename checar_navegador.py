@@ -40,7 +40,12 @@ import clique
 # visto rodar num Streamlit de verdade.
 import cronometro
 cronometro.zerar()
-aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque", "Envios", "Demandas"], horizontal=True, key="home_aba")
+aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque", "Envios", "Demandas", "Lenta"], horizontal=True, key="home_aba")
+# O RESTO DA TELA ANTERIOR (30/12): a MESMA regra do `_navegar`, na passada da
+# troca de aba. A «Lenta» leva 4 s, como a Apuração do mês num dia ruim.
+if st.session_state.get("_aba_desenhada") not in (None, aba):
+    clique.esconder_resto_da_tela_anterior()
+st.session_state["_aba_desenhada"] = aba
 if aba == "Painel":
     # O PAINEL TEM CLIQUE PRÓPRIO, como a Home de verdade (28/10). Sem isto o
     # verificador não via o defeito: a escuta nascia na caixinha do Painel,
@@ -217,6 +222,12 @@ if aba == "Demandas":
     st.session_state["dem_passadas"] = st.session_state.get("dem_passadas", 0) + 1
     st.markdown(f"DEM_PASSADAS={{st.session_state['dem_passadas']}}")
     _DMT.pagina("Léo")
+
+if aba == "Lenta":
+    import time as _t_len
+    st.markdown("TOPO_LENTA")
+    _t_len.sleep(4)
+    st.markdown("FIM_LENTA")
 
 # ── A URL GUARDA ONDE A PESSOA ESTA (dono, 15/12) ────────────────────────
 #
@@ -1088,6 +1099,26 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"demandas: o filtro por área com «( )» no nome deixa 1 "
                   f"linha, sem recarga nem aviso amarelo (linhas={_ln}, recargas={len(navegou) - 1})")
+            # ── O RESTO DA TELA ANTERIOR SOME NA TROCA (dono, 30/12) ─────
+            #
+            # Das Demandas (21 linhas) para uma tela de 4 s: no meio da troca,
+            # nenhuma linha das Demandas pode estar visível — e a tela nova,
+            # sim. Depois, um clique na MESMA tela não esconde nada.
+            _vis = lambda js: pg.evaluate(js)
+            _JS_DEM = ("[...document.querySelectorAll('details.dem-linha')]"
+                       ".filter(e => e.offsetParent !== null).length")
+            _dem0 = _vis(_JS_DEM)
+            pg.get_by_text("Lenta", exact=True).first.click()
+            _ate(pg, "document.body.innerText.includes('TOPO_LENTA')", 15000)
+            pg.wait_for_timeout(800)
+            _dem_meio = _vis(_JS_DEM)
+            _fim_meio = "FIM_LENTA" in pg.inner_text("body")
+            _ate(pg, "document.body.innerText.includes('FIM_LENTA')", 15000)
+            ok = _dem0 > 0 and _dem_meio == 0 and not _fim_meio and len(navegou) == 1
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"troca de tela: o resto da tela anterior some no meio da "
+                  f"troca (Demandas visíveis antes={_dem0}, no meio={_dem_meio}, a nova ainda carregando="
+                  f"{not _fim_meio}, recargas={len(navegou) - 1})")
             # ── A RECARGA VOLTA PARA A MESMA TELA (dono, 15/12) ──────────
             #
             # O caminho do print dele: estava em Gestão > Operacional >
