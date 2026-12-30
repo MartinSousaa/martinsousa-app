@@ -7657,6 +7657,30 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    # ── SAÚDE DAS INTEGRAÇÕES (Suporte, 30/12) ────────────────────────────
+    (
+        'a faixa das integrações volta a calar a validade: certificado vencendo em 20 dias não aparece',
+        'saude_integracoes.py',
+        '        elif v is not None and (v - hoje).days <= AVISAR_DIAS:\n',
+        '        elif v is not None and False:\n',
+        ['python3', 'saude_integracoes.py'],
+    ),
+    (
+        'a conferência volta a parar na primeira integração que explode, e as outras somem da faixa',
+        'saude_integracoes.py',
+        '        try:\n            itens += fn(fontes[chave])\n        except Exception as e:\n'
+        '            # Uma integração que explode NÃO apaga as outras da faixa.\n'
+        '            itens.append(_item(chave.upper(), False, f"{type(e).__name__}: {str(e)[:120]}"))\n',
+        '        itens += fn(fontes[chave])\n',
+        ['python3', 'saude_integracoes.py'],
+    ),
+    (
+        'o login da RHiD volta a gravar no session_state, e a conferência em thread quebra (Forma 6)',
+        'rhid_api.py',
+        '    if token:\n        return (token, "", False)\n',
+        '    if token:\n        st.session_state["rhid_token"] = token\n        return (token, "", False)\n',
+        ['python3', 'rhid_api.py'],
+    ),
 ]
 
 

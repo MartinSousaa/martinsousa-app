@@ -60,8 +60,32 @@ def get_token() -> Optional[str]:
     if not cfg["email"]:
         return None
 
+    token, erro, de_rede = login(cfg)
+    if token:
+        st.session_state["rhid_token"]     = token
+        st.session_state["rhid_token_exp"] = datetime.now() + timedelta(minutes=TOKEN_TTL_MIN)
+        return token
+    st.session_state["rhid_login_error"] = erro
+    if de_rede:
+        st.session_state.pop("rhid_token", None)
+        st.session_state.pop("rhid_token_exp", None)
+    return None
+
+
+def login(cfg=None, post=None):
+    """(token, erro, erro_de_rede). O login em si, SEM session_state.
+
+    Separado de `get_token` (30/12) para a conferência diária das integrações
+    (`saude_integracoes.py`) poder testar a RHiD de dentro de uma thread, onde
+    `st.session_state` não se lê (CLAUDE.md, Forma 6). Uma resposta só para
+    "o login da RHiD funciona?": `get_token` chama esta mesma função.
+    """
+    cfg = cfg if cfg is not None else _cfg()
+    if not cfg.get("email"):
+        return ("", "RHiD sem credenciais", False)
+    post = post or requests.post
     try:
-        resp = requests.post(
+        resp = post(
             f"{BASE_URL}/login",
             json={
                 "email":    cfg["email"],
@@ -73,28 +97,19 @@ def get_token() -> Optional[str]:
         )
         resp.raise_for_status()
         data = resp.json()
-
-        # accessToken pode estar direto ou dentro de listCustomer[0]
-        token = data.get("accessToken", "")
-        if not token:
-            customers = data.get("listCustomer") or []
-            if customers:
-                token = customers[0].get("accessToken", "")
-
-        if token:
-            st.session_state["rhid_token"]     = token
-            st.session_state["rhid_token_exp"] = datetime.now() + timedelta(minutes=TOKEN_TTL_MIN)
-            return token
-
-        # Login sem token — erro retornado pela API
-        st.session_state["rhid_login_error"] = data.get("error", "Login retornou sem token")
-        return None
-
     except requests.exceptions.RequestException as e:
-        st.session_state["rhid_login_error"] = str(e)
-        st.session_state.pop("rhid_token", None)
-        st.session_state.pop("rhid_token_exp", None)
-        return None
+        return ("", str(e), True)
+
+    # accessToken pode estar direto ou dentro de listCustomer[0]
+    token = data.get("accessToken", "")
+    if not token:
+        customers = data.get("listCustomer") or []
+        if customers:
+            token = customers[0].get("accessToken", "")
+    if token:
+        return (token, "", False)
+    # Login sem token — erro retornado pela API
+    return ("", data.get("error", "Login retornou sem token"), False)
 
 
 def _headers() -> dict:
@@ -873,5 +888,38 @@ if __name__ == "__main__":
            and (len(_ex) < 2 or _ex[1]["tipo"] == "não-JSON"))
     finally:
         requests.get, globals()["_headers"] = _get_orig, _hd_orig
+
+    # login() (30/12): a mesma resposta para get_token e para a conferência
+    # diária das integrações, sem session_state. As três formas que o código
+    # já tratava: token direto, dentro de listCustomer[0], e erro da API.
+    class _Rl:
+        def __init__(self, corpo, falha=None):
+            self.corpo, self.falha = corpo, falha
+
+        def raise_for_status(self):
+            if self.falha:
+                raise requests.exceptions.HTTPError(self.falha)
+
+        def json(self):
+            return self.corpo
+    _cfg_t = {"email": "a@b", "password": "x", "domain": "d"}
+    ok("login: accessToken direto",
+       login(_cfg_t, post=lambda *a, **k: _Rl({"accessToken": "T1"})) == ("T1", "", False))
+    ok("login: dentro de listCustomer[0]",
+       login(_cfg_t, post=lambda *a, **k: _Rl({"listCustomer": [{"accessToken": "T2"}]})) == ("T2", "", False))
+    ok("login: a API recusa e diz por quê",
+       login(_cfg_t, post=lambda *a, **k: _Rl({"error": "senha"})) == ("", "senha", False))
+    ok("login: erro de rede é marcado como de rede",
+       login(_cfg_t, post=lambda *a, **k: _Rl({}, falha="500"))[2] is True)
+    ok("login: sem e-mail não vai à rede", login({"email": ""}, post=None)[0] == "")
+    import ast as _ast_rl
+    import inspect as _insp_rl
+    import textwrap as _tw_rl
+    # Por AST, e não por texto: a docstring de login CITA session_state para
+    # explicar por que não o usa (Forma 2: guarda que se encontra a si mesma).
+    _arv_rl = _ast_rl.parse(_tw_rl.dedent(_insp_rl.getsource(login)))
+    ok("login não toca session_state (roda em thread, Forma 6)",
+       not any(isinstance(n, _ast_rl.Attribute) and n.attr == "session_state"
+               for n in _ast_rl.walk(_arv_rl)))
     print(f"\nfalhas: {falhas}")
     raise SystemExit(1 if falhas else 0)
