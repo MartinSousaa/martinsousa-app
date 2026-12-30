@@ -1836,6 +1836,12 @@ def _meu_mes_em_dinheiro(res):
 # ── Conferência ──────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     from datetime import datetime
+    # A PLANILHA NAO RESPONDE AQUI (`duplo_planilha`, 15/12). Desde 30/12 o
+    # calendario (`placar_core.eh_dia_util`) pergunta o recesso aos abonos:
+    # sem o duplo, o auto-teste iria a planilha de verdade e o veredito
+    # dependeria do container.
+    import duplo_planilha as _dup_md
+    _dup_md.instalar()
     falhas = 0
 
     def ok(nome, cond):

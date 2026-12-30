@@ -455,6 +455,33 @@ def janelas_do_dia(dia, fuso, lista=None, username=None, assuntos=None):
     return fora
 
 
+def dias_de_recesso(lista):
+    """{date} dos dias cobertos por um PERIODO coletivo aprovado. Pura.
+
+    Periodo (`TIPO_PERIODO`) e dia inteiro por definicao: emenda de feriado,
+    ferias coletivas, recesso. Sem dono (`TODOS`) e da equipe inteira; com
+    dono e o pedido de uma pessoa, e nao tira o dia do calendario de ninguem.
+    So o APROVADO conta, como em `janelas_do_dia`.
+
+    A faixa vai no maximo a um ano: linha digitada com o ano errado nao pode
+    virar um laco de dez mil dias dentro de quem pergunta "e dia util?".
+    """
+    fora = set()
+    for a in lista or []:
+        if (a.get("status") != APROVADO or a.get("tipo") != TIPO_PERIODO
+                or str(a.get("user") or "").strip() != TODOS):
+            continue
+        d, fim = a.get("data"), a.get("data_fim") or a.get("data")
+        if not d or not fim or fim < d:
+            continue
+        n = 0
+        while d <= fim and n < 366:
+            fora.add(d)
+            d += timedelta(days=1)
+            n += 1
+    return fora
+
+
 def dia_abonado(dia, username, lista=None):
     """O gestor aprovou falta com atestado para esta pessoa neste dia? Pura
     quando recebe `lista`.
@@ -589,6 +616,20 @@ if __name__ == "__main__":
                       assuntos=DESCONTA_OCIOSIDADE) == []
        and len(janelas_do_dia(_date_da(2026, 10, 15), _fz, _l_da, username="bia",
                               assuntos=DESCONTA_OCIOSIDADE)) == 1)
+
+    # O RECESSO (dono, 30/12): `dias_de_recesso` devolve so o periodo da
+    # equipe, aprovado, dia a dia — e a faixa absurda nao vira laco infinito.
+    from datetime import date as _d_rc
+    _p_rc = {"data": _d_rc(2026, 12, 24), "data_fim": _d_rc(2027, 1, 3),
+             "inicio": DIA_INTEIRO[0], "fim": DIA_INTEIRO[1], "tipo": TIPO_PERIODO,
+             "user": TODOS, "status": APROVADO, "assunto": ASSUNTO_PADRAO}
+    ok("recesso: o periodo coletivo aprovado vira 11 dias, de 24/12 a 03/01",
+       len(dias_de_recesso([_p_rc])) == 11)
+    ok("recesso: de uma pessoa, pendente ou parada, nenhum dia",
+       not dias_de_recesso([dict(_p_rc, user="bia"), dict(_p_rc, status=PENDENTE),
+                            dict(_p_rc, tipo=TIPO_PARADA)]))
+    ok("recesso: faixa digitada com o ano errado para em um ano",
+       len(dias_de_recesso([dict(_p_rc, data_fim=_d_rc(2036, 1, 3))])) == 366)
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
