@@ -472,6 +472,22 @@ def dia_abonado(dia, username, lista=None):
     return False
 
 
+def dia_coletivo(dia, lista=None):
+    """O escritório inteiro parou o dia todo? (recesso, emenda, férias
+    coletivas) Pura quando recebe `lista`.
+
+    Só APROVADO, sem dono, e o dia INTEIRO: um período, ou uma parada de
+    00:00 a 23:59. A queda de energia de duas horas não é dia sem expediente.
+    Quem lê: `folha_mes.faltas_com_domingo` — falta em dia sem expediente não
+    tira o domingo de ninguém (dono, 30/12)."""
+    for a in (carregar() if lista is None else lista):
+        if (a["status"] == APROVADO and not a["user"]
+                and a["data"] <= dia <= a["data_fim"]
+                and (a["tipo"] == TIPO_PERIODO or (a["inicio"], a["fim"]) == DIA_INTEIRO)):
+            return True
+    return False
+
+
 def descontar(janelas, abonos):
     """Tira os trechos abonados de uma lista de janelas de trabalho.
 
@@ -581,6 +597,27 @@ if __name__ == "__main__":
        and not dia_abonado(_date_da(2026, 10, 15), "bia", _l_da)
        and not dia_abonado(_date_da(2026, 10, 16), "bia", _l_da)
        and not dia_abonado(_date_da(2026, 10, 13), "", _l_da))
+    # O formato real (aba lida em 30/12): o recesso 24/12–03/01 é período
+    # 00:00–23:59 sem dono; a tarde de 23/12 é parada 12–18 sem dono.
+    _col = [dict(_ped(24, APROVADO, ASS_OCIOSIDADE, ""), data=_date_da(2026, 12, 24),
+                 data_fim=_date_da(2027, 1, 3), tipo=TIPO_PERIODO,
+                 inicio=DIA_INTEIRO[0], fim=DIA_INTEIRO[1]),
+            dict(_ped(23, APROVADO, ASS_OCIOSIDADE, ""), data=_date_da(2026, 12, 23),
+                 data_fim=_date_da(2026, 12, 23), tipo=TIPO_PARADA,
+                 inicio=_time_da(12), fim=_time_da(18)),
+            dict(_ped(5, PENDENTE, ASS_OCIOSIDADE, ""), data=_date_da(2027, 1, 5),
+                 data_fim=_date_da(2027, 1, 5), tipo=TIPO_PERIODO,
+                 inicio=DIA_INTEIRO[0], fim=DIA_INTEIRO[1]),
+            dict(_ped(6, APROVADO, ASS_FALTA, "bia"), data=_date_da(2027, 1, 6),
+                 data_fim=_date_da(2027, 1, 6), tipo=TIPO_PERIODO,
+                 inicio=DIA_INTEIRO[0], fim=DIA_INTEIRO[1])]
+    ok("dia_coletivo: o recesso inteiro sim (até o último dia); meia parada, pendente e "
+       "pedido de uma pessoa não",
+       dia_coletivo(_date_da(2026, 12, 28), _col) and dia_coletivo(_date_da(2027, 1, 3), _col)
+       and not dia_coletivo(_date_da(2027, 1, 4), _col)
+       and not dia_coletivo(_date_da(2026, 12, 23), _col)
+       and not dia_coletivo(_date_da(2027, 1, 5), _col)
+       and not dia_coletivo(_date_da(2027, 1, 6), _col))
     ok("TEM_EFEITO: falta passa a ter efeito; advertência e atraso continuam sem",
        ASS_FALTA in TEM_EFEITO and ASS_OCIOSIDADE in TEM_EFEITO
        and ASS_ADVERTENCIA not in TEM_EFEITO and ASS_ATRASO not in TEM_EFEITO)

@@ -5538,6 +5538,30 @@ def _meu_desempenho(conta):
               any("Descontar domingo" in getattr(_t, "columns", [])
                   and list(_t["Descontar domingo"]) == [True] for _t in _eds_ft)
               and "1 domingo" in str(_tabs_ft[0]["Desconto"].iloc[0]), str(_eds_ft)[:200])
+        # DSR 2027 (30/12): sem ler os abonos, a aba do dono AVISA que o
+        # domingo automático não foi descontado — e a página não quebra.
+        _avisos_dsr = []
+        _g_ft2 = (_ft_md.st, _auth_md.eh_dono, getattr(f, "warning", None))
+        _res["beatriz51"]["dinheiro"] = dict(_din["beatriz51"],
+                                             dsr_aviso=_fm_md.AVISO_DSR_SEM_ABONOS)
+        # Uma passada NOVA da página (é outro clique): o registro de chaves
+        # começa vazio, como no Streamlit, e volta como estava depois.
+        _ch_dsr = dict(f._chaves)
+        f._chaves.clear()
+        try:
+            _ft_md.st = f
+            _auth_md.eh_dono = lambda u: True
+            f.warning = lambda t, *a, **k: _avisos_dsr.append(str(t))
+            _ft_md.pagina("MartinSousa")
+        finally:
+            f._chaves.clear()
+            f._chaves.update(_ch_dsr)
+            _ft_md.st, _auth_md.eh_dono = _g_ft2[0], _g_ft2[1]
+            if _g_ft2[2] is not None:
+                f.warning = _g_ft2[2]
+            _res["beatriz51"]["dinheiro"] = _din["beatriz51"]
+        conta("Apuração do mês: sem os abonos, o aviso do domingo automático aparece",
+              _fm_md.AVISO_DSR_SEM_ABONOS in _avisos_dsr, str(_avisos_dsr)[:200])
         # 09/11: os ajustes do dono desenham na aba, com o editor de descontos.
         conta("Apuração do mês: descontos manuais e observação desenham, com o editor",
               any("Valor (R$)" in getattr(_t, "columns", []) for _t in _eds_ft), str(_eds_ft)[:200])
