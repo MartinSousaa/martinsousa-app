@@ -7693,6 +7693,13 @@ MUTACOES = [
         '        fid = None\n        svc = G.service()\n',
         ['python3', 'base_guardada.py'],
     ),
+    (
+        'as consultas filtradas do Trello voltam a ir à rede cada uma por si (etiquetas, movimento, criação)',
+        'placar_core.py',
+        '    derivado = _filtrado_do_cru(desde_iso, filtro, campos, _sem_filtro)\n',
+        '    derivado = None\n',
+        ['python3', 'placar_core.py'],
+    ),
 ]
 
 

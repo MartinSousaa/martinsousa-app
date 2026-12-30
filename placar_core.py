@@ -707,6 +707,16 @@ def _buscar_acoes_board(desde_iso=None, max_paginas=10, filtro=None,
         _podar(_acoes_cache, agora)
         return por_card
 
+    derivado = _filtrado_do_cru(desde_iso, filtro, campos, _sem_filtro)
+    if derivado is not None:
+        por_card, diag = derivado
+        _publicar_diag(filtro, diag)
+        _acoes_cache[chave] = {"ts": agora, "data": por_card, "diag": dict(diag)}
+        _crono("Trello: ações", _t.time() - agora,
+               f"da base guardada · {filtro[:20]} · {diag['acoes']} ações")
+        _podar(_acoes_cache, agora)
+        return por_card
+
     diag = {"erro": None, "paginas": 0, "acoes": 0, "cartoes": 0, "http": None,
             "filtro": filtro, "tipos": {}}
 
@@ -789,6 +799,45 @@ def _buscar_acoes_board(desde_iso=None, max_paginas=10, filtro=None,
 
 
 TIPOS_ETIQUETA = ("addLabelToCard", "removeLabelFromCard")
+
+
+# AS CONSULTAS FILTRADAS SAEM DA BASE (30/12). A leitura crua pede ao Trello
+# `filter=all` (_paginar_fatia): ela JÁ contém as etiquetas, os updateCard e
+# os createCard. Na Apuração do mês, as 4 chaves (cru, etiquetas, movimento,
+# criação) iam ao Trello cada uma por si, com cache de 5 min e sem sobreviver
+# ao deploy — 97,7 s. Daqui elas saem da base guardada e incremental, filtradas
+# por tipo e pela janela pedida. Fora daqui (vai ao Trello como antes): janela
+# sem início, campos diferentes, a releitura de etiqueta sem filtro, ou a base
+# com erro/truncada.
+FILTRADO_DO_CRU = True
+
+
+def _filtrado_do_cru(desde_iso, filtro, campos, sem_filtro):
+    """(por_card, diag) tirados da leitura crua, ou None (vai ao Trello)."""
+    if (not FILTRADO_DO_CRU or not desde_iso or not filtro or sem_filtro
+            or dict(campos or {}) != dict(CAMPOS_ACAO)):
+        return None
+    cru = _acoes_cru_cache(desde_iso, _paginas_para(desde_iso))
+    d_cru = DIAGNOSTICO_POR_FILTRO.get("cru") or {}
+    if d_cru.get("erro") or d_cru.get("truncado"):
+        return None
+    tipos = set(filtro.split(","))
+    por_card, contagem = {}, {}
+    for cid, lista in (cru or {}).items():
+        sel = [a for a in lista if a.get("type") in tipos and (a.get("date") or "") >= desde_iso]
+        if sel:
+            por_card[cid] = sel
+            for a in sel:
+                contagem[a["type"]] = contagem.get(a["type"], 0) + 1
+    diag = {"erro": None, "paginas": 0, "acoes": sum(contagem.values()),
+            "cartoes": len(por_card), "http": d_cru.get("http"), "filtro": filtro,
+            "tipos": contagem, "da_base": True}
+    if not por_card:
+        # A mesma frase do caminho que vai ao Trello: quem lê o diagnóstico
+        # não pode ver duas respostas para «não veio nada».
+        diag["erro"] = ("O Trello respondeu, mas não devolveu nenhuma ação "
+                        f"para o filtro {filtro} no período.")
+    return por_card, diag
 
 # Cache do mapa id-da-etiqueta -> nome. Preenchido sob demanda.
 _MAPA_LABELS = {}
@@ -5563,6 +5612,25 @@ if __name__ == "__main__":
         _acoes_cru_cache(_desde_padrao(), _paginas_para(_desde_padrao()))
         ok("pré-leitura: aquecer_acoes lê a chave das telas, e o clique seguinte não vai ao Trello",
            _n_aq > 0 and _TRELLO_FALSO["chamadas"] == 0)
+
+        # AS FILTRADAS SAEM DA BASE (30/12): etiquetas, movimento e criação
+        # eram 3 idas ao Trello a mais na Apuração do mês. Depois da crua,
+        # nenhuma vai à rede, e cada uma só traz o TIPO e a JANELA pedidos.
+        _TRELLO_FALSO["chamadas"] = 0
+        _mov_d = _buscar_acoes_board(_desde_curto(30), 5, FILTRO_MOVIMENTO)
+        _cri_d = _buscar_acoes_board(_desde_curto(30), 5, FILTRO_CRIACAO)
+        ok("filtradas da base: movimento e criação não vão ao Trello depois da crua",
+           _TRELLO_FALSO["chamadas"] == 0 and bool(_mov_d)
+           and DIAGNOSTICO_POR_FILTRO.get(FILTRO_MOVIMENTO, {}).get("da_base") is True)
+        ok("filtradas da base: só o tipo pedido e só a janela pedida",
+           all(a["type"] == "updateCard" and a["date"] >= _desde_curto(30)
+               for l in _mov_d.values() for a in l)
+           and _cri_d == {} and "não devolveu nenhuma ação"
+           in DIAGNOSTICO_POR_FILTRO.get(FILTRO_CRIACAO, {}).get("erro", ""))
+        _TRELLO_FALSO["chamadas"] = 0
+        _buscar_acoes_board(_desde_curto(30), 7, FILTRO_MOVIMENTO, campos={"fields": "type"})
+        ok("filtradas da base: campos diferentes ainda vão ao Trello (a base não tem)",
+           _TRELLO_FALSO["chamadas"] >= 1)
 
         # A TRAVA: o clique que chega no meio do aquecimento espera e usa o
         # resultado; nunca abre uma segunda leitura de 120 dias em paralelo.
