@@ -419,7 +419,7 @@ def domingos_de(linhas, ano, mes):
 def domingos_marcados(ano, mes):
     """As faltas marcadas pelo dono para descontar o domingo. NÃO engole erro:
     planilha fora do ar vira `dinheiro_erro` na tela, e não domingo esquecido."""
-    return domingos_de(_aba_domingo().get_all_records(), ano, mes)
+    return domingos_de(__import__("sheets").para_ler(_aba_domingo).get_all_records(), ano, mes)
 
 
 def linhas_com_marcas(linhas, ano, mes, marcas, por, quando):
@@ -497,7 +497,7 @@ def ajustes_de(linhas, ano, mes):
 def ajustes_do_mes(ano, mes):
     """Os ajustes do dono no mês. NÃO engole erro, como `domingos_marcados`:
     planilha fora do ar vira `dinheiro_erro`, e não desconto esquecido."""
-    return ajustes_de(_aba_manual().get_all_records(), ano, mes)
+    return ajustes_de(__import__("sheets").para_ler(_aba_manual).get_all_records(), ano, mes)
 
 
 def linhas_com_ajuste(linhas, ano, mes, username, ajuste, por, quando):

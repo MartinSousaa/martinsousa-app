@@ -332,7 +332,7 @@ def _aba():
 
 def assinaturas(ano, mes):
     """As assinaturas do período, da planilha. Levanta erro: a tela diz."""
-    return assinaturas_de(_aba().get_all_records(), ano, mes)
+    return assinaturas_de(__import__("sheets").para_ler(_aba).get_all_records(), ano, mes)
 
 
 def assinar(ano, mes, username, nome, pessoa):

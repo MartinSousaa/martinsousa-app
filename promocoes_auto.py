@@ -275,7 +275,7 @@ def _aba(nome, colunas):
 
 def carregar_regras():
     try:
-        return _aba(ABA_REGRAS, COLUNAS_REGRAS).get_all_records()
+        return __import__("sheets").para_ler(_aba, ABA_REGRAS, COLUNAS_REGRAS).get_all_records()
     except Exception:
         return []
 
@@ -289,7 +289,7 @@ def gravar_regras(linhas):
 
 def carregar_vistos():
     try:
-        return {str(r.get("chave")): r for r in _aba(ABA_VISTOS, COLUNAS_VISTOS).get_all_records()
+        return {str(r.get("chave")): r for r in __import__("sheets").para_ler(_aba, ABA_VISTOS, COLUNAS_VISTOS).get_all_records()
                 if r.get("chave")}
     except Exception:
         return {}
@@ -308,7 +308,7 @@ def _gravar_vistos(vistos):
 
 def carregar_log(n=200):
     try:
-        return _aba(ABA_LOG, COLUNAS_LOG).get_all_records()[-n:][::-1]
+        return __import__("sheets").para_ler(_aba, ABA_LOG, COLUNAS_LOG).get_all_records()[-n:][::-1]
     except Exception:
         return []
 
