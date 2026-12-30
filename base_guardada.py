@@ -266,6 +266,9 @@ if __name__ == "__main__":
         _ESTADO.update({"file_id": None, "tentou_carregar": False})
         _b, _e = carregar(_ch, _G)
         ok("processo novo: carrega a base que o anterior gravou", _e == "" and _b == _base)
+        ok("salvar_bytes / baixar_bytes: qualquer arquivo por nome (as cópias da pré-leitura)",
+           salvar_bytes("studio_copias_teste.bin", b"\x00abc", _G) == ""
+           and baixar_bytes("studio_copias_teste.bin", _G) == (b"\x00abc", ""))
         _G.chamadas.clear()
         ok("e não tenta de novo no mesmo processo",
            carregar(_ch, _G)[0] is None and _G.chamadas == [])

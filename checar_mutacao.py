@@ -7714,6 +7714,13 @@ MUTACOES = [
         '',
         ['python3', 'pre_leitura.py'],
     ),
+    (
+        'o quadro do Trello volta a ser cache de 30 s no clique (4 GETs a cada meio minuto, zera no deploy)',
+        'placar_core.py',
+        '@_pre_leitura.copia(30)\ndef _buscar_board():\n',
+        'def _buscar_board():\n',
+        ['python3', 'placar_core.py'],
+    ),
 ]
 
 

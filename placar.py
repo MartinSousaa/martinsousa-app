@@ -318,30 +318,11 @@ FATOR_VENCIMENTO        = 1.5   # alerta quando decorrido >= 1.5× tempo_médio
 MIN_PENDENTE_COM_MEMBRO = 5     # minutos antes de alertar (pendente + membro)
 
 # ── API ────────────────────────────────────────────────────────────────────────
-@st.cache_data(ttl=30)
-def _buscar_board():
-    if not TRELLO_KEY: return None,None,None,None,None,None
-    base = "https://api.trello.com/1"
-    auth = {"key":TRELLO_KEY,"token":TRELLO_TOKEN}
-    r_l = _req_get(f"{base}/boards/{BOARD_ID}/lists",params={**auth,"fields":"id,name"}, timeout=_HTTP_TIMEOUT)
-    listas = {l["id"]:l["name"] for l in r_l.json()} if r_l.ok else {}
-    r_c = _req_get(f"{base}/boards/{BOARD_ID}/cards",params={
-        # idLabels: estado atual das etiquetas, ancora da reconstrucao da linha
-        # do tempo em placar_core.
-        # `due` entra aqui porque o criterio de prazo depende dele. Sem o campo,
-        # _data_entrega devolvia None para todo cartao e a metade do teste de
-        # atraso que olha a data de entrega simplesmente nunca disparava.
-        **auth,"fields":"id,name,idList,idMembers,labels,idLabels,due,dueComplete,customFieldItems,dateLastActivity",
-        "customFieldItems":"true"}, timeout=_HTTP_TIMEOUT)
-    cards = r_c.json() if r_c.ok else []
-    r_m = _req_get(f"{base}/boards/{BOARD_ID}/members",params={**auth,"fields":"id,username"}, timeout=_HTTP_TIMEOUT)
-    membros_map = {m["id"]:m["username"] for m in r_m.json()} if r_m.ok else {}
-    r_cf = _req_get(f"{base}/boards/{BOARD_ID}/customFields",params=auth, timeout=_HTTP_TIMEOUT)
-    campos = r_cf.json() if r_cf.ok else []
-    id_p = next((c["id"] for c in campos if c.get("name","").upper()=="PONTOS"),None)
-    id_t = next((c["id"] for c in campos if "TEMPO ACUMULADO" in c.get("name","").upper()),None)
-    id_i = next((c["id"] for c in campos if "INTERROMPIDO" in c.get("name","").upper()),None)
-    return listas,cards,membros_map,id_p,id_t,id_i
+# O MESMO OBJETO do placar_core (30/12): as mesmas 4 consultas ao Trello, uma
+# cópia da pré-leitura renovada por trás e que sobrevive ao deploy. Era uma
+# segunda implementação com st.cache_data(ttl=30) — duas respostas para a
+# mesma pergunta, e o dobro de idas ao Trello.
+_buscar_board = _pc_core._buscar_board
 
 @st.cache_data(ttl=60)
 def _buscar_acoes_card(card_id: str):

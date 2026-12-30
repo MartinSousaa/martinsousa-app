@@ -83,7 +83,7 @@ MODULOS = (
     "custo_fixo", "custo_real", "equipe_config", "fatura_ml", "favorecidos",
     "financeiro", "folha_salarial", "headcount", "lancamentos", "lembretes",
     "meta_gastos", "metas_config", "ml_ads", "nao_operacional",
-    "ociosidade_ajuste", "produtos_grupos", "promocoes_ml", "relogio_ponto",
+    "ociosidade_ajuste", "placar_core", "produtos_grupos", "promocoes_ml", "relogio_ponto",
     "reserva_tela", "rhid_api", "saldos", "tabela_tributos", "triagem",
     "uso_ia",
 )

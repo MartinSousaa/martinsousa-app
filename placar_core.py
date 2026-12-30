@@ -433,17 +433,21 @@ def _crono(rotulo, seg, detalhe=""):
         pass
 
 
-_board_cache = {}
+import pre_leitura as _pre_leitura
 
+
+# O QUADRO DO TRELLO É UMA CÓPIA DA PRÉ-LEITURA (30/12). Era um cache de módulo
+# de 30 s: vencido, o clique pagava 4 GETs (~1,1 s na Apuração do mês), e todo
+# deploy o zerava. Como cópia, ele é renovado POR TRÁS enquanto alguém usa (o
+# clique nunca espera a rede depois da primeira leitura) e entra no arquivo
+# que sobrevive ao deploy. O do Painel de Metas (`placar._buscar_board`) é este
+# MESMO objeto: as duas telas fazem as mesmas 4 consultas (Forma 5).
+@_pre_leitura.copia(30)
 def _buscar_board():
     """Busca listas, cards, membros e campos customizados do Trello.
-    Usa cache interno simples (sem streamlit) para não bater na API em todo rerun.
-    Para invalidar: chame _buscar_board.clear() — ou simplesmente espere 30s."""
+    Para invalidar: _buscar_board.clear() (suja a cópia; a próxima leitura vai
+    à rede)."""
     import time
-    now = time.time()
-    if _board_cache.get("ts") and now - _board_cache["ts"] < 30:
-        _crono("Trello: board", 0.0, "HIT")
-        return _board_cache["data"]
     _t0_board = time.perf_counter()
 
     if not TRELLO_KEY:
@@ -470,14 +474,12 @@ def _buscar_board():
     id_i = next((c["id"] for c in campos if "INTERROMPIDO" in c.get("name", "").upper()), None)
 
     result = (listas, cards, membros_map, id_p, id_t, id_i)
-    _board_cache["ts"] = now
-    _board_cache["data"] = result
     _crono("Trello: board", time.perf_counter() - _t0_board, "MISS")
     return result
 
 def _buscar_board_clear():
-    """Invalida o cache de _buscar_board."""
-    _board_cache.clear()
+    """Invalida a cópia de _buscar_board."""
+    _buscar_board.clear()
 
 
 # ── Tempo de execução medido pelas etiquetas ───────────────────────────────────
@@ -5612,6 +5614,14 @@ if __name__ == "__main__":
         _acoes_cru_cache(_desde_padrao(), _paginas_para(_desde_padrao()))
         ok("pré-leitura: aquecer_acoes lê a chave das telas, e o clique seguinte não vai ao Trello",
            _n_aq > 0 and _TRELLO_FALSO["chamadas"] == 0)
+
+        ok("o quadro do Trello é cópia da pré-leitura (renovada por trás, sobrevive ao deploy)",
+           isinstance(_buscar_board, _pre_leitura.Copia) and _buscar_board.intervalo == 30)
+        _buscar_board()
+        _buscar_board_clear()
+        ok("_buscar_board_clear suja a cópia do quadro (a próxima leitura vai à rede)",
+           bool(_buscar_board._entradas) and all(e["sujo"] for e in _buscar_board._entradas.values()))
+        ok("_crono nunca derruba quem mede", _crono("teste", 0.0, "x") is None)
 
         # AS FILTRADAS SAEM DA BASE (30/12): etiquetas, movimento e criação
         # eram 3 idas ao Trello a mais na Apuração do mês. Depois da crua,
