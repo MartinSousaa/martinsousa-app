@@ -54,12 +54,17 @@ CHAVE_T0 = "_crono_t0"
 
 
 def zerar():
-    """Começa a contagem desta passada — e o relógio da TELA INTEIRA."""
+    """Começa a contagem desta passada — e o relógio da TELA INTEIRA.
+    A página também volta a zero: a passada cortada por `st.rerun()` não
+    chega ao fim, e a soma dela entraria na passada seguinte (29/12)."""
     st.session_state[CHAVE] = []
     st.session_state[CHAVE_T0] = time.perf_counter()
+    st.session_state[CHAVE_PAGINA] = 0.0
+    st.session_state[CHAVE_PROFUNDIDADE] = 0
 
 
-CHAVE_PAGINA = "_crono_pagina_s"     # o tempo da página (o `_abrir` do app.py soma aqui)
+CHAVE_PAGINA = "_crono_pagina_s"     # o tempo da página (`medir_pagina` soma aqui)
+CHAVE_PROFUNDIDADE = "_crono_pagina_prof"
 CHAVE_GATILHO = "_crono_gatilho"     # quem pediu a passada, quando um callback sabe dizer
 CHAVE_TELA_ANTES = "_crono_tela_antes"
 
@@ -89,6 +94,54 @@ def gatilho_da_passada(ss, tela_agora):
     if g:
         return g
     return "troca_tela" if antes is not None and antes != tela_agora else "outro"
+
+
+def medir_pagina(fn):
+    """Chama `fn()` e soma o tempo dela como PÁGINA (29/12).
+
+    Mora no `_navegar` do app.py, por onde TODA tela passa — e não no
+    `_abrir`, que só as abas de Operação usavam: Gestão › Operacional (o
+    Estoque, as Devoluções) chega por `gestao._abrir_tela`, e o log de
+    produção mostrou pagina=0ms em todas as passadas. Navegação dentro de
+    navegação (a seção e a aba dela) conta UMA vez: só a camada de fora soma.
+    """
+    ss = st.session_state
+    prof = int(ss.get(CHAVE_PROFUNDIDADE, 0) or 0)
+    ss[CHAVE_PROFUNDIDADE] = prof + 1
+    t0 = time.perf_counter()
+    try:
+        return fn()
+    finally:
+        ss[CHAVE_PROFUNDIDADE] = prof
+        if prof == 0:
+            ss[CHAVE_PAGINA] = float(ss.get(CHAVE_PAGINA, 0.0) or 0.0) + time.perf_counter() - t0
+
+
+def fim_da_passada(tela):
+    """O FIM do app.py (29/12): a linha BIPE_TEMPO do Estoque (se ele já foi
+    carregado neste processo) e a linha PASSADA. Devolve a PASSADA, ou "".
+
+    Uma função, e não um bloco solto no app.py: o `checar_navegador` a chama
+    no fim do app dele, num Streamlit de verdade, e exige as duas linhas no
+    log — o bloco solto nunca tinha sido visto rodar. Nunca levanta."""
+    import sys as _sys
+    ss = st.session_state
+    t0 = ss.get(CHAVE_T0)
+    try:
+        et = _sys.modules.get("estoque_tela")
+        if et is not None:
+            et.fechar_cronometro(t0)
+    except Exception:
+        pass
+    if not t0:
+        return ""
+    try:
+        linha = linha_da_passada(time.perf_counter() - t0, ss.pop(CHAVE_PAGINA, 0.0),
+                                 gatilho_da_passada(ss, tela), tela)
+    except Exception:
+        return ""
+    print(linha, flush=True)
+    return linha
 
 
 def divisao(total_tela, fontes):
@@ -229,9 +282,44 @@ if __name__ == "__main__":
     _arv = _ast_p.parse(_app)
     _chama = lambda nome: [n for n in _ast_p.walk(_arv) if isinstance(n, _ast_p.Call)
                            and getattr(n.func, "attr", "") == nome]
-    _abrir = next(n for n in _ast_p.walk(_arv) if isinstance(n, _ast_p.FunctionDef) and n.name == "_abrir")
-    ok("app.py: imprime a linha PASSADA de toda passada, e o _abrir soma o tempo da página",
-       len(_chama("linha_da_passada")) == 1 and len(_chama("gatilho_da_passada")) == 1
-       and "CHAVE_PAGINA" in _ast_p.unparse(_abrir))
+    _nav = next(n for n in _ast_p.walk(_arv) if isinstance(n, _ast_p.FunctionDef) and n.name == "_navegar")
+    ok("app.py: chama o fim da passada UMA vez, no nível do módulo (não dentro de função)",
+       len(_chama("fim_da_passada")) == 1
+       and any(isinstance(n, _ast_p.Try) and "fim_da_passada" in _ast_p.unparse(n) for n in _arv.body))
+    ok("app.py: o `_navegar` (por onde TODA tela passa) mede a página com `medir_pagina`",
+       "medir_pagina(" in _ast_p.unparse(_nav))
+
+    # medir_pagina e fim_da_passada pela CADEIA: o session_state é um dict
+    # (como nos outros auto-testes) e a linha sai no stdout de verdade.
+    import io as _io_p, contextlib as _ctx_p, sys as _sys_p, types as _types_p
+    _ss_antes = st.session_state
+    try:
+        st.session_state = {}
+        zerar()
+        st.session_state[CHAVE_PAGINA] = 9.0          # sobra de uma passada cortada por st.rerun()
+        zerar()
+        _sobra = st.session_state[CHAVE_PAGINA]
+        medir_pagina(lambda: medir_pagina(lambda: time.sleep(0.05)))   # seção > aba
+        _uma_vez = st.session_state[CHAVE_PAGINA]
+        try:
+            medir_pagina(lambda: 1 / 0)                 # a página que quebra (ou o st.rerun)
+        except ZeroDivisionError:
+            pass
+        _prof = st.session_state[CHAVE_PROFUNDIDADE]
+        _vistos = []
+        _sys_p.modules["estoque_tela"] = _types_p.SimpleNamespace(
+            fechar_cronometro=lambda t0: _vistos.append(t0) or print("BIPE_TEMPO total=1ms"))
+        _out = _io_p.StringIO()
+        with _ctx_p.redirect_stdout(_out):
+            _linha = fim_da_passada("gestao > 📦 Operacional > 📦 Estoque > ⬆ Saída")
+    finally:
+        st.session_state = _ss_antes
+        _sys_p.modules.pop("estoque_tela", None)
+    ok(f"zerar: a página começa em 0 (a passada cortada não soma na seguinte) ({_sobra})", _sobra == 0.0)
+    ok(f"medir_pagina: seção dentro de seção conta UMA vez ({_uma_vez:.3f} s)", 0.04 < _uma_vez < 0.09)
+    ok("medir_pagina: a página que levanta devolve a profundidade a 0", _prof == 0)
+    ok(f"fim_da_passada: BIPE_TEMPO do Estoque e PASSADA com a página no log ({_out.getvalue().strip()!r})",
+       _vistos and "BIPE_TEMPO" in _out.getvalue() and _linha.startswith("PASSADA ")
+       and "pagina=0ms" not in _linha and _linha in _out.getvalue())
     print("\nfalhas:", falhas)
     raise SystemExit(1 if falhas else 0)

@@ -34,6 +34,12 @@ import sys
 sys.path.insert(0, {raiz!r})
 import streamlit as st
 import clique
+# O CRONÔMETRO DE VERDADE (29/12): o começo e o fim da passada são as MESMAS
+# funções do app.py (`zerar`, `medir_pagina`, `fim_da_passada`). O log de
+# produção não tinha BIPE_TEMPO nenhum, e o bloco do app.py nunca tinha sido
+# visto rodar num Streamlit de verdade.
+import cronometro
+cronometro.zerar()
 aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque", "Envios", "Demandas"], horizontal=True, key="home_aba")
 if aba == "Painel":
     # O PAINEL TEM CLIQUE PRÓPRIO, como a Home de verdade (28/10). Sem isto o
@@ -162,7 +168,14 @@ if aba == "Estoque":
                                     + (f'/{{_E.no_full(_s, p["id"])}}' if any(
                                         k[0] == p["id"] and _E.eh_full(k[1]) for k in _s) else "")
                                     for p in _db["p"]))
-    _ET.pagina("t")
+    def _pg_est():
+        # A PASSADA CORTADA POR st.rerun() (29/12): ela não chega ao fim do
+        # app; a SEGUINTE chega, e tem de sair no log com a página medida.
+        if st.button("forçar rerun", key="crono_rr"):
+            st.session_state["crono_rr_n"] = int(st.session_state.get("crono_rr_n") or 0) + 1
+            st.rerun()
+        _ET.pagina("t")
+    cronometro.medir_pagina(_pg_est)
 
 if aba == "Envios":
     # ENVIOS DO DIA (dono, 25/12): a tela de verdade, com a leitura já pronta
@@ -257,6 +270,7 @@ if str(st.query_params.get("nav", "")) == "1":
      st.query_params["sub_t"] = _sub_t
 
  st.markdown("ONDE=" + _sec_t + ">" + _aba_t + ">" + _sub_t)
+cronometro.fim_da_passada("nav > " + str(aba) + " > " + str(st.session_state.get("est_modo") or "-"))
 '''
 
 
@@ -311,7 +325,8 @@ def main():
     proc = subprocess.Popen(
         [sys.executable, "-m", "streamlit", "run", caminho, "--server.port", str(porta),
          "--server.headless", "true", "--browser.gatherUsageStats", "false"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=pasta)
+        stdout=open(os.path.join(pasta, "servidor.log"), "w"), stderr=subprocess.DEVNULL, cwd=pasta)
+    _log_srv = lambda: open(os.path.join(pasta, "servidor.log"), encoding="utf-8", errors="replace").read()
     falhas = 0
     try:
         time.sleep(6)
@@ -516,6 +531,26 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"estoque: saída por bipe, janela de modelos, kit e Full "
                   f"(janela={_jan} modelos, {_sai}, sem Full recusou={_sem_full}, recargas={len(navegou) - 1})")
+            # O CRONÔMETRO NO LOG (Triagem, 29/12: «zero BIPE_TEMPO a manhã
+            # inteira, e pagina=0ms em todas»). Os bipes acima foram pela
+            # cadeia real; o log do servidor tem de trazer as duas linhas.
+            _lg = _log_srv().splitlines()
+            _bt = [l for l in _lg if l.startswith("BIPE_TEMPO ")]
+            _pb = [l for l in _lg if l.startswith("PASSADA ") and "gatilho=bipe" in l and "tela=nav_>_Estoque" in l]
+            ok = bool(_bt) and bool(_pb) and all("pagina=0ms" not in l for l in _pb)
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"cronômetro no log: bipe pela cadeia real dá BIPE_TEMPO e "
+                  f"PASSADA com a página medida ({len(_bt)} BIPE_TEMPO, {len(_pb)} PASSADA de bipe; "
+                  f"ex.: {(_pb or ['nenhuma'])[-1][:90]!r})")
+            _n_antes = len([l for l in _lg if l.startswith("PASSADA ")])
+            pg.get_by_role("button", name="forçar rerun").click()
+            pg.wait_for_timeout(2500)
+            _pr = [l for l in _log_srv().splitlines() if l.startswith("PASSADA ")][_n_antes:]
+            ok = bool(_pr) and all("pagina=0ms" not in l for l in _pr if "tela=nav_>_Estoque" in l) \
+                and any("tela=nav_>_Estoque" in l for l in _pr)
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"cronômetro no log: a passada cortada por st.rerun() é "
+                  f"seguida de uma PASSADA com a página medida ({_pr[-1][:90] if _pr else 'nenhuma'!r})")
             # ENTRADA DIRETO NO FULL, SEM BIPAR (11/11): o produto já está no
             # Full da Shopee e não há peça para bipar.
             pg.get_by_text("Entrada", exact=True).click()
