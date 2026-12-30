@@ -311,7 +311,10 @@ def _sem_parametro(c):
 def aquecer_todas(pausa=0.0):
     """Importa os módulos e lê toda leitura sem parâmetro. Devolve quantas."""
     import importlib
-    for m in MODULOS:
+    # PRE_LEITURA_MODULOS: só o auto-teste do boot usa (um leitor falso, sem
+    # planilha). Sem a variável, os de MODULOS.
+    _env = os.environ.get("PRE_LEITURA_MODULOS")
+    for m in (tuple(x for x in _env.split(",") if x) if _env is not None else MODULOS):
         try:
             importlib.import_module(m)
         except Exception:
@@ -755,6 +758,65 @@ if __name__ == "__main__":
         globals()["_log"] = _log_orig
         globals()["MODULOS"] = _mod_orig
         _REGISTRO[:] = _reg_orig
+
+    # 15. NO BOOT (Triagem, 30/12): o `app.py` só roda quando alguém abre uma
+    #     sessão; depois do deploy das 03:02 o log não tinha «aqueceu». Um
+    #     processo NOVO do servidor, SEM nenhuma sessão, tem de aquecer sozinho.
+    #     É o servidor de verdade (servidor.py → streamlit run), com um leitor
+    #     falso no lugar da planilha, num diretório sem secrets.
+    import socket as _so
+    import subprocess as _sp
+    import tempfile as _tf
+    import urllib.request as _ur
+    _raiz_b = os.path.dirname(os.path.abspath(__file__))
+    _proc_b = open(os.path.join(_raiz_b, "Procfile"), encoding="utf-8").read()
+    _web = next((l for l in _proc_b.splitlines() if l.startswith("web:")), "")
+    ok("o Procfile sobe o Studio por servidor.py (e não direto pelo streamlit run)",
+       "python servidor.py app.py" in _web and "streamlit run" not in _web, _web[-160:])
+    import servidor as _srv
+    ok("o servidor liga a pré-leitura e a vigia do estoque no boot",
+       ("pre_leitura", "ligar") in _srv.NO_BOOT and ("estoque", "vigiar_fila") in _srv.NO_BOOT,
+       str(_srv.NO_BOOT))
+    with _tf.TemporaryDirectory() as _tmp:
+        with open(os.path.join(_tmp, "app_falso.py"), "w") as f:
+            f.write("import streamlit as st\nst.write('ok')\n")
+        with open(os.path.join(_tmp, "leitor_falso.py"), "w") as f:
+            f.write("import pre_leitura\n\n@pre_leitura.copia(300)\n"
+                    "def ler():\n    return ['Porta 2 Relógio + Jóias']\n")
+        _s = _so.socket(); _s.bind(("127.0.0.1", 0)); _porta = _s.getsockname()[1]; _s.close()
+        _env = dict(os.environ, PRE_LEITURA_MODULOS="leitor_falso",
+                    SERVIDOR_BOOT="pre_leitura.ligar",
+                    PYTHONPATH=_tmp + os.pathsep + _raiz_b, PYTHONUNBUFFERED="1")
+        _env.pop("PRE_LEITURA", None)
+        _log_b = os.path.join(_tmp, "srv.log")
+        with open(_log_b, "w") as _fl:
+            _p = _sp.Popen([sys.executable, os.path.join(_raiz_b, "servidor.py"),
+                            os.path.join(_tmp, "app_falso.py"), "--server.port", str(_porta),
+                            "--server.address", "127.0.0.1", "--server.headless", "true",
+                            "--browser.gatherUsageStats", "false"],
+                           cwd=_tmp, env=_env, stdout=_fl, stderr=_sp.STDOUT)
+        _t0b = time.time(); _no_ar = False; _saida = ""
+        try:
+            while time.time() - _t0b < 40:
+                time.sleep(0.5)
+                _saida = open(_log_b, encoding="utf-8", errors="replace").read()
+                if not _no_ar:
+                    try:
+                        _no_ar = _ur.urlopen(f"http://127.0.0.1:{_porta}/_stcore/health",
+                                             timeout=2).status == 200
+                    except Exception:
+                        pass
+                if _no_ar and "pré-leitura: aqueceu" in _saida:
+                    break
+        finally:
+            _p.terminate()
+            try:
+                _p.wait(10)
+            except Exception:
+                _p.kill()
+        ok("o servidor de verdade subiu (health 200)", _no_ar, _saida[-300:])
+        ok("processo novo, nenhuma sessão aberta: o log diz «aqueceu 1 de 1»",
+           "pré-leitura: aqueceu 1 de 1" in _saida, _saida[-400:])
 
     # 13. as guardas do repositório
     _raiz_t = os.path.dirname(os.path.abspath(__file__))
