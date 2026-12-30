@@ -94,7 +94,7 @@ def pagina(usuario_logado=None):
     st.markdown("#### 🎯 Meta de gastos")
 
     hoje = datetime.now(_pc.FUSO).date()
-    _ca, _cb = st.columns([2, 1])
+    _ca, _cb = st.columns([2, 1], vertical_alignment="bottom")
     ano = _ca.number_input("Ano", 2020, 2100, hoje.year, 1, key="mg_ano")
     # Fica ACIMA do editor de propósito: botão embaixo dele é o clique que se
     # perde quando a célula ainda está aberta.

@@ -6648,7 +6648,7 @@ def _lancar_ocorrencias(ano, mes, lim_n, lim_x):
                 _c1.markdown(f"- {_ocm.rotulo(_o)}")
                 _c2.button("Apagar", key=f"nj_del_{_o['id']}",
                            on_click=_apagar_ocorrencia, args=(_o["id"],))
-            _d1, _d2, _d3, _d4 = st.columns([1.3, 1.2, 2.5, 1])
+            _d1, _d2, _d3, _d4 = st.columns([1.3, 1.2, 2.5, 1], vertical_alignment="bottom")
             _dt = _d1.date_input("Data", value=datetime(ano, mes, 1).date(),
                                  key=f"nj_dt_{_u}_{ano}_{mes}")
             _tp = _d2.selectbox("Tipo", list(_ocm.TIPOS),

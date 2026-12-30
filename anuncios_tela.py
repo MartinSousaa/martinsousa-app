@@ -1407,11 +1407,11 @@ def _desativacao(usuario_logado):
     _carregar_do_filtro()
     _refazer_desativacao()
     _regra_nova_bloco()
-    c1, c2 = st.columns([3, 1])
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
     c1.text_input("Buscar no Studio", key="anu_busca",
                   placeholder="título, palavra-chave, SKU, nº do anúncio ou código do produto")
     c2.button("🔎 Buscar", key="anu_buscar", on_click=_ao_buscar)
-    c3, c4 = st.columns([3, 1])
+    c3, c4 = st.columns([3, 1], vertical_alignment="center")
     c3.file_uploader("Ou subir planilha (.xlsx)", type=["xlsx"], key="anu_arq",
                      on_change=_ao_subir)
     c4.download_button("⬇ Baixar modelo", data=_modelo(), file_name="modelo_anuncios.xlsx",
@@ -1531,7 +1531,7 @@ def _sel_desativacao(usuario_logado):
     m2.button("☐ Desmarcar todos", key="anu_desmarcar", on_click=_ao_desmarcar_todos)
     for item, e in erros:
         st.caption(f"⚠️ {item}: {e} — não entra")
-    a1, a2, a3, a4, a5 = st.columns([2, 2, 2, 1, 1])
+    a1, a2, a3, a4, a5 = st.columns([2, 2, 2, 1, 1], vertical_alignment="bottom")
     a1.radio("Aplicar a todos os marcados", ("Agora", "Programar"), key="anu_modo",
              horizontal=True)
     a2.date_input("Data", key="anu_dia", format="DD/MM/YYYY", value=None)
@@ -1740,7 +1740,7 @@ def _rp_sem_data(sem, agora, prog=()):
     st.warning(f"⚠️ {len(sem)} desativado(s) pelo Studio SEM data de reativação — não voltam sozinhos. "
                "Para programar, escolha a operação e a data:")
     rot = {f"{op or '(sem nome)'} · {n} sem data": op for op, n in ops.items()}
-    s1, s2, s3, s4 = st.columns([3, 2, 2, 2])
+    s1, s2, s3, s4 = st.columns([3, 2, 2, 2], vertical_alignment="bottom")
     esc = s1.selectbox("Operação sem data", list(rot), key="anu_rp_sd_op")
     s2.date_input("Nova data", key="anu_rp_dia", format="DD/MM/YYYY", value=None)
     s3.time_input("Hora (Brasília)", key="anu_rp_hora", step=900, value=None)
@@ -1859,7 +1859,7 @@ def _rp_bloco(mem, agora, usuario_logado):
         if armado:
             _rp_confirmacao(armado, prog, sem, sel, fotos, usuario_logado)
             return
-        d1, d2, d3 = st.columns([2, 2, 3])
+        d1, d2, d3 = st.columns([2, 2, 3], vertical_alignment="bottom")
         if not sem:                       # com «sem data», os campos de data já estão lá em cima
             d1.date_input("Nova data", key="anu_rp_dia", format="DD/MM/YYYY", value=None)
             d2.time_input("Hora (Brasília)", key="anu_rp_hora", step=900, value=None)
@@ -1998,7 +1998,7 @@ def _exclusao(usuario_logado):
 def _busca_exc(usuario_logado):
     """Fragmento sem run_every: buscar e marcar redesenham só isto."""
     import pandas as pd
-    c1, c2 = st.columns([3, 1])
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
     c1.text_input("Buscar no Studio para excluir", key="anx_busca",
                   placeholder="título, palavra-chave, SKU, nº do anúncio ou código do produto")
     c2.button("🔎 Buscar", key="anx_buscar", on_click=_ao_buscar_exc)

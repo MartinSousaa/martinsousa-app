@@ -1348,7 +1348,7 @@ def _perguntar(fila, _fv, usuario_logado):
     } for i, r in zip(fila, _rep)])
 
     with st.form("ext_fila_form"):
-        c1, c2 = st.columns([3, 1])
+        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
         _massa = c1.selectbox(
             "Finalidade para TODOS os marcados", [ESCOLHA] + _opcoes,
             key="ext_fila_massa", accept_new_options=True,

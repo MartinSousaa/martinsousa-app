@@ -1996,7 +1996,7 @@ def _secao_paradas():
         st.caption("Para o que dá para programar — emenda de feriado, feriado "
                    "regional, férias coletivas. Dia inteiro, do primeiro ao "
                    "último.")
-        _e1, _e2, _e3, _e4 = st.columns([1.2, 1.2, 2.7, 1])
+        _e1, _e2, _e3, _e4 = st.columns([1.2, 1.2, 2.7, 1], vertical_alignment="bottom")
         _di = _e1.date_input("Do dia", value=_agora.date(), key="pt_f_ini",
                              format="DD/MM/YYYY")
         _df = _e2.date_input("Até o dia", value=_agora.date(), key="pt_f_fim",
