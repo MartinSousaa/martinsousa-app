@@ -101,7 +101,8 @@ if __name__ == "__main__" and "--autoteste" in __import__("sys").argv:
     try:
         for antiga in ("🏷️ Promoções ML", "🏷️ Promoções"):
             _d = _St()
-            _d.query_params["aba_op"] = antiga
+            # O link salvo entra pelo update (o teste não é tela: não grava navegação).
+            _d.query_params.update(aba_op=antiga)
             _ge.st = _d
             _rec = {}
             _ge.pagina_operacional("Léo", navegar=lambda pags, chave: _rec.update(pags=pags, chave=chave))
@@ -115,7 +116,7 @@ if __name__ == "__main__" and "--autoteste" in __import__("sys").argv:
         ok("sessão aberta na aba antiga também passa para a nova (antes do seletor)",
            _d.session_state["_nav_aba_op"] == _d.session_state["_nav_aba_op__widget"] == "🏷️ Promoções")
         _d = _St()
-        _d.query_params["aba_op"] = "🛍️ Shopee"
+        _d.query_params.update(aba_op="🛍️ Shopee")
         _ge.st = _d
         _ge.pagina_operacional("Léo", navegar=lambda pags, chave: None)
         ok("os outros links do Operacional ficam como estão", _d.query_params["aba_op"] == "🛍️ Shopee")
