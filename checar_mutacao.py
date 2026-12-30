@@ -7681,6 +7681,21 @@ MUTACOES = [
         '    if token:\n        st.session_state["rhid_token"] = token\n        return (token, "", False)\n',
         ['python3', 'rhid_api.py'],
     ),
+    (
+        # Subida, 30/12: a conferência chamava ml_api.get, que RENOVA o token.
+        'a conferência do ML volta a renovar token (ml_api.get)',
+        'saude_integracoes.py',
+        '            r, erro = M.requisitar("GET", c, tok, "/users/me")\n',
+        '            r, erro = M.get(c, "/users/me")\n',
+        ['python3', 'saude_integracoes.py'],
+    ),
+    (
+        'a conferência do Bling volta a renovar token (bling_api.token troca o refresh)',
+        'saude_integracoes.py',
+        '        e = B.estado(c) or {}\n',
+        '        e = {"situacao": "autorizada" if not B.token(c)[1] else "erro"}\n',
+        ['python3', 'saude_integracoes.py'],
+    ),
 ]
 
 

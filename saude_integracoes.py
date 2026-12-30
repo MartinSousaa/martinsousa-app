@@ -103,13 +103,34 @@ def certificados(env=None):
 
 
 # ── Uma chamada leve por integração (roda na thread) ─────────────────────────
+# A CONFERÊNCIA NÃO RENOVA TOKEN (Subida, 30/12). `ml_api.get`,
+# `shopee_api.credencial_da_loja` e `bling_api.token` renovam quando o token
+# está perto de vencer, e o Bling troca o refresh_token a cada uso: uma
+# conferência diária mexendo nas chaves das 8 contas é risco, não saúde.
+# Aqui só se LÊ o que está guardado: com o token valendo, uma chamada de
+# leitura com ele; vencido, o estado da planilha diz se a conta segue
+# autorizada (o próximo uso de verdade renova).
+SEM_RENOVAR = ("token", "get", "credencial_da_loja", "_renovar", "_post_token",
+               "_post_publico", "_guardar", "_reler")
+RENOVA_NO_USO = "token vencido agora; renova no próximo uso (não conferido aqui)"
+
+
 def _ml(M):
     saida = []
     if not M.configurado():
         return [_item("Mercado Livre", False, "faltam ML_CLIENT_ID e ML_CLIENT_SECRET")]
+    todas = M._todas() or {}
     for c in M.CONTAS:
-        r, erro = M.get(c, "/users/me")
-        saida.append(_item(c.upper(), not erro and isinstance(r, dict), erro))
+        d = todas.get(c) or {}
+        if not d.get("refresh_token"):
+            saida.append(_item(c.upper(), False, f"{c.upper()} não está autorizada"))
+            continue
+        tok = str(d.get("access_token") or "")
+        if tok and not M.precisa_renovar(d.get("expira_em")):
+            r, erro = M.requisitar("GET", c, tok, "/users/me")
+            saida.append(_item(c.upper(), not erro and isinstance(r, dict), erro))
+        else:
+            saida.append(_item(c.upper(), True, RENOVA_NO_USO))
     return saida
 
 
@@ -124,16 +145,23 @@ def validade_shopee(info):
 
 def _shopee(S):
     saida = []
+    todas = S._todas() or {}
     for l in S.LOJAS:
         nome = S.NOME_DA_LOJA.get(l, l)
         if not S.configurado(l):
             saida.append(_item(nome, False, S.FALTA_CREDENCIAL))
             continue
-        cred, erro = S.credencial_da_loja(l)
-        if erro:
-            saida.append(_item(nome, False, erro))
+        d = todas.get(l) or {}
+        if not d.get("refresh_token") or not d.get("shop_id"):
+            saida.append(_item(nome, False, f"{nome} não está autorizada"))
             continue
-        r, erro = S.chamar(cred, "/api/v2/shop/get_shop_info")
+        tok = str(d.get("access_token") or "")
+        if not tok or S.precisa_renovar(d.get("expira_em")):
+            saida.append(_item(nome, True, RENOVA_NO_USO))
+            continue
+        pid, chave = S.credenciais(l)
+        r, erro = S.chamar((pid, chave, tok, str(d.get("shop_id"))),
+                           "/api/v2/shop/get_shop_info")
         if erro:
             saida.append(_item(nome, False, erro))
             continue
@@ -148,8 +176,10 @@ def _bling(B):
     for c in B.CONTAS:
         if not B.configurada(c):
             continue
-        _tok, erro = B.token(c)
-        saida.append(_item(f"Bling {c.upper()}", not erro, erro))
+        e = B.estado(c) or {}
+        ok = e.get("situacao") == "autorizada"
+        saida.append(_item(f"Bling {c.upper()}", ok,
+                           "" if ok else f"Bling {c.upper()}: {e.get('situacao', 'sem estado')}"))
     return saida
 
 
@@ -332,21 +362,40 @@ if __name__ == "__main__":
     # nomes e retornos conferidos em ml_api.get (json, erro), shopee_api.chamar
     # (json, erro), bling_api.token (tok, erro), extrato_inter_api._token
     # (levanta), rhid_api.login (tok, erro, rede), gdrive.service().files().get().
+    import bling_api as _bl_t
+    import ml_api as _ml_t
+    _AGORA_T = _tm.time()
+    _VALE = {"access_token": "t", "refresh_token": "r", "expira_em": _AGORA_T + 7200}
+    _RENOVACOES = []
+
+    def _renovou(*a, **k):
+        _RENOVACOES.append(a)
+        raise AssertionError("a conferência renovou token")
+
     class _M:
-        CONTAS = ("ml1", "ml2")
+        CONTAS = ("ml1", "ml2", "ml3")
         configurado = staticmethod(lambda: True)
-        get = staticmethod(lambda c, cam, p=None: (None, "token caiu") if c == "ml2" else ({"id": 1}, ""))
+        _todas = staticmethod(lambda: {"ml1": dict(_VALE), "ml2": dict(_VALE),
+                                        "ml3": {**_VALE, "expira_em": _AGORA_T - 60}})
+        precisa_renovar = staticmethod(_bl_t.precisa_renovar)
+        requisitar = staticmethod(lambda m, c, tok, cam, *a, **k:
+                                  (None, "token caiu") if c == "ml2" else ({"id": 1}, ""))
+        get = token = staticmethod(_renovou)
 
     class _S:
         LOJAS, NOME_DA_LOJA, FALTA_CREDENCIAL = ("shp1",), {"shp1": "Shopee 1 (MS)"}, "sem chave"
         configurado = staticmethod(lambda l=None: True)
-        credencial_da_loja = staticmethod(lambda l: (("p", "k", "t", "1"), ""))
+        _todas = staticmethod(lambda: {"shp1": {**_VALE, "shop_id": 1}})
+        precisa_renovar = staticmethod(_bl_t.precisa_renovar)
+        credenciais = staticmethod(lambda l=None: ("p", "k"))
         chamar = staticmethod(lambda cred, cam, params=None, ida=None: ({"expire_time": 1830000000}, ""))
+        credencial_da_loja = token = staticmethod(_renovou)
 
     class _B:
         CONTAS = ("lg", "ms")
         configurada = staticmethod(lambda c: c == "lg")
-        token = staticmethod(lambda c: ("t", ""))
+        estado = staticmethod(lambda c: {"conta": c, "situacao": "autorizada"})
+        token = _renovar = staticmethod(_renovou)
 
     class _E:
         configuradas = staticmethod(lambda: [("LG", "INTER", "inter-1")])
@@ -381,7 +430,23 @@ if __name__ == "__main__":
     _it = checar({"ml": _M, "shopee": _S, "bling": _B, "inter": _E, "rhid": _R, "drive": _G}, env={})
     _n = {i["nome"]: i for i in _it}
     ok("cadeia: cada integração vira um item com o nome certo",
-       sorted(_n) == ["Bling LG", "Google Drive", "Inter LG", "ML1", "ML2", "RHiD", "Shopee 1 (MS)"])
+       sorted(_n) == ["Bling LG", "Google Drive", "Inter LG", "ML1", "ML2", "ML3", "RHiD", "Shopee 1 (MS)"])
+    ok("cadeia: a conferência NÃO renova token (ML, Shopee e Bling)", _RENOVACOES == [])
+    ok("cadeia: token vencido não renova — diz que renova no próximo uso",
+       _n["ML3"]["ok"] is True and "próximo uso" in _n["ML3"]["detalhe"])
+    # Por AST, no corpo das três: nenhum nome que renove. A guarda olha o
+    # BLOCO (Forma 2), e não o arquivo, que cita os nomes em SEM_RENOVAR.
+    import ast as _ast_t
+    import inspect as _insp_t
+    _usados = {n.attr for fn in (_ml, _shopee, _bling)
+               for n in _ast_t.walk(_ast_t.parse(_insp_t.getsource(fn)))
+               if isinstance(n, _ast_t.Attribute) and isinstance(n.value, _ast_t.Name)
+               and n.value.id in ("M", "S", "B")}
+    ok("nenhum caminho que renova é chamado pela conferência", not (_usados & set(SEM_RENOVAR)),)
+    ok("as funções que a conferência usa existem nos módulos de verdade",
+       all(hasattr(_ml_t, n) for n in ("_todas", "precisa_renovar", "requisitar"))
+       and all(hasattr(__import__("shopee_api"), n) for n in ("_todas", "precisa_renovar", "credenciais", "chamar"))
+       and hasattr(_bl_t, "estado"))
     ok("cadeia: token que caiu é erro com o motivo", _n["ML2"]["ok"] is False and "caiu" in _n["ML2"]["detalhe"])
     ok("cadeia: o Inter que levanta vira erro, e não derruba os outros",
        _n["Inter LG"]["ok"] is False and _n["RHiD"]["ok"] is True)
@@ -394,7 +459,7 @@ if __name__ == "__main__":
         configurado = staticmethod(lambda: True)
 
         @staticmethod
-        def get(*a, **k):
+        def _todas(*a, **k):
             raise ValueError("x")
     _it2 = checar({"ml": _Explode, "shopee": _S, "bling": _B, "inter": _E, "rhid": _R, "drive": _G}, env={})
     ok("uma integração que explode vira UM item de erro e as outras seguem",
