@@ -772,6 +772,9 @@ def main():
         # Caches e memorias de consulta: a resposta e a mesma para todo mundo.
         "auth.py:_ULTIMOS_USUARIOS_OK": "lista de usuarios da planilha, igual para todos",
         "batidas.py:_CACHE": "cache da RHiD com chave propria",
+        # O recesso coletivo (30/12) e abono da EQUIPE (user TODOS): o mesmo dia
+        # fora da meta para todo mundo; 10 min de cache por processo.
+        "placar_core.py:_recesso_cache": "dias de recesso aprovados para TODOS, iguais para toda a equipe",
         # A aba aberta para LER (28/12): o objeto da aba e da planilha da
         # empresa, o mesmo para todos; ninguem grava por ele.
         "sheets.py:_ABAS_LEITURA": "objeto da aba so para leitura, o mesmo para todos (a planilha e uma so)",

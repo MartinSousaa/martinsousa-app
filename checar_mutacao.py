@@ -6111,7 +6111,7 @@ MUTACOES = [
         "meu_desempenho.py",
         "        folga_min=_pc.folga_ocio_dia(cfg=_cfg),\n",
         "",
-        ["python3", "checar_autoteste.py"],
+        ["python3", "meu_desempenho.py"],
     ),
     (
         "o painel da meta volta a escrever '1h' fixo no lugar da folga do mes (17/12)",

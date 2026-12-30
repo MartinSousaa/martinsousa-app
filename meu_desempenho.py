@@ -2781,5 +2781,18 @@ if __name__ == "__main__":
        and any(_r.startswith("pontuação (") for _r, _o in _ex9["crit_n"])
        and len(_ex9["crit_x"]) == len(_ex9["crit_n"]))
 
+    # A FOLGA CHEGA AO PAINEL PELO CFG JA LIDO (17/12). Com o duplo da planilha
+    # instalado (30/12) o `checar_autoteste` deixou de ver o defeito: esta
+    # guarda mede o EFEITO — o painel recebe a folga do cfg da apuracao.
+    import explicacao_metas as _expl_md
+    _render_orig_md, _kw_md = _expl_md.render, {}
+    _expl_md.render = lambda **kw: _kw_md.update(kw)
+    try:
+        _explicacao_oficial({"dados": [{"cfg": {"folga_ocio_dia_min": 45}}]})
+    finally:
+        _expl_md.render = _render_orig_md
+    ok("o painel da meta recebe a folga do cfg ja lido, e nao vai a planilha",
+       _kw_md.get("folga_min") == 45)
+
     print("\nfalhas:", falhas)
     raise SystemExit(1 if falhas else 0)
