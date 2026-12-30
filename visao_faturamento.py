@@ -41,7 +41,7 @@ import pre_leitura as _pre_leitura
 
 # Formato de dinheiro e nome do mês: os mesmos da aba Financeira, e não cópia
 # (Forma 5 — duas respostas para a mesma pergunta passam a discordar).
-from visao_geral import _MES_TXT, _brl  # noqa: E402
+from visao_geral import _MES_TXT, _brl, _FalhaPlanilha  # noqa: E402
 
 MESES = ("JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT",
          "NOV", "DEZ")
@@ -374,12 +374,6 @@ def planilha_da_conferencia(conf):
 
 
 # ── Leitura ──────────────────────────────────────────────────────────────────
-
-class _FalhaPlanilha(Exception):
-    def __init__(self, fora, avisos):
-        super().__init__("; ".join(avisos))
-        self.fora, self.avisos = fora, avisos
-
 
 def ler_planilha():
     """({base, consolidado, dinamica}, avisos). Uma leitura a cada 10 min.
@@ -1087,6 +1081,9 @@ if __name__ == "__main__":
     finally:
         _cms._bytes_do_arquivo = _g
         ler_planilha.clear()
+    import visao_geral as _vg_t
+    ok("a falha da planilha é UMA classe (visao_geral._FalhaPlanilha), não duas",
+       _FalhaPlanilha is _vg_t._FalhaPlanilha)
     ok("planilha: renovação com o Excel fora MANTÉM a cópia boa",
        not av_r and len(plan_r["base"]) == 6)
     ok("planilha: 1ª leitura com o Excel fora devolve o aviso, e não explode",

@@ -1356,7 +1356,14 @@ def aquecer_acoes():
     dias), com a mesma chave que as telas pedem. Chamada pela pré-leitura no
     boot e às 6h (30/12): sem isto, depois de todo deploy e na primeira leitura
     do dia, quem pagava a leitura inteira (~100 s) era o clique de alguém.
-    Devolve quantos cartões leu."""
+    Devolve quantos cartões leu.
+
+    O mapa das etiquetas vem junto (30/12): era lido uma vez por processo, no
+    1º clique de uma tela do Trello depois de todo deploy."""
+    try:
+        mapa_labels()
+    except Exception:
+        pass
     d = _desde_padrao()
     return len(_acoes_cru_cache(d, _paginas_para(d)) or {})
 
@@ -5609,7 +5616,14 @@ if __name__ == "__main__":
         # pode ir ao Trello.
         _acoes_cache.clear()
         _BASE_CRU.clear()
-        _n_aq = aquecer_acoes()
+        _ml_orig, _ml_n = mapa_labels, []
+        globals()["mapa_labels"] = lambda forcar=False: _ml_n.append(1) or {}
+        try:
+            _n_aq = aquecer_acoes()
+        finally:
+            globals()["mapa_labels"] = _ml_orig
+        ok("pré-leitura: o mapa das etiquetas é lido no boot junto com as ações (não no 1º clique)",
+           _ml_n == [1])
         _TRELLO_FALSO["chamadas"] = 0
         _acoes_cru_cache(_desde_padrao(), _paginas_para(_desde_padrao()))
         ok("pré-leitura: aquecer_acoes lê a chave das telas, e o clique seguinte não vai ao Trello",

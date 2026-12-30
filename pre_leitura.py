@@ -85,7 +85,7 @@ MODULOS = (
     "meta_gastos", "metas_config", "ml_ads", "nao_operacional",
     "ociosidade_ajuste", "placar_core", "produtos_grupos", "promocoes_ml", "relogio_ponto",
     "reserva_tela", "rhid_api", "saldos", "tabela_tributos", "triagem",
-    "uso_ia", "visao_faturamento",
+    "uso_ia", "visao_faturamento", "visao_geral",
 )
 
 # Verificadores que trocam a planilha por um duplo a cada cenário
@@ -223,24 +223,36 @@ class Copia:
                 continue
             if agora < e.get("tentar_em", 0.0):
                 continue                  # falhou há pouco: espera a vez dela
-            self._renovar(ch, e)
+            if self._renovar(ch, e) is None:
+                continue                  # o clique já está lendo esta chave
             n += 1
             if pausa:
                 time.sleep(pausa)
         return n
 
     def _renovar(self, ch, e):
-        a, k = e["args"]
-        geracao = self._geracao
+        """True/False: renovou ou não. None: PULOU, porque um clique já está
+        lendo esta chave (Operacional, 30/12: depois de um `.clear()` a thread
+        renovava a entrada suja AO MESMO TEMPO que o clique a relia — duas
+        leituras da mesma aba). A mesma trava do `_ler_agora`, sem esperar."""
+        with _TRAVA:
+            trava = self._travas.setdefault(ch, threading.Lock())
+        if not trava.acquire(blocking=False):
+            return None
         try:
-            v = self.fn(*a, **k)
-        except Exception as ex:
-            with _TRAVA:
-                e["erro"] = f"{type(ex).__name__}: {str(ex)[:120]}"
-                self._adiar(e, _agora())
-            return False
-        self._guardar(ch, a, k, v, geracao, fundo=True)
-        return not self._entradas.get(ch, {}).get("erro")
+            a, k = e["args"]
+            geracao = self._geracao
+            try:
+                v = self.fn(*a, **k)
+            except Exception as ex:
+                with _TRAVA:
+                    e["erro"] = f"{type(ex).__name__}: {str(ex)[:120]}"
+                    self._adiar(e, _agora())
+                return False
+            self._guardar(ch, a, k, v, geracao, fundo=True)
+            return not self._entradas.get(ch, {}).get("erro")
+        finally:
+            trava.release()
 
     def _adiar(self, e, agora):
         """A cópia anterior fica; a próxima tentativa espera, e a espera dobra."""
@@ -264,6 +276,7 @@ class Copia:
                 ok = True
             else:
                 ok = self._renovar(ch, e)
+                ok = True if ok is None else ok   # pulou: o clique já lia
         except Exception:
             return False
         with _TRAVA:
@@ -1131,5 +1144,31 @@ if __name__ == "__main__":
        "carregar_de_fora()" in _src_laco and "guardar_fora()" in _src_laco
        and _src_laco.index("carregar_de_fora()") < _src_laco.index("aquecer_todas(")
        < _src_laco.index("guardar_fora()"))
+    # UMA LEITURA POR CHAVE (Operacional, 30/12): depois de um `.clear()`, o
+    # clique relendo e a thread renovando a mesma chave liam a aba DUAS vezes.
+    # A repro dele: ler de 0,5 s; c(); c.clear(); c() numa thread; 0,1 s depois
+    # renovar_vencidas() → 3 leituras. O certo são 2, e a thread conta 0.
+    import threading as _th_t
+    import time as _tm_t
+    _n_lt = []
+
+    def _lenta():
+        _n_lt.append(1)
+        _tm_t.sleep(0.5)
+        return len(_n_lt)
+    _reg_lt = list(_REGISTRO)
+    try:
+        _c_lt = Copia(_lenta, 600)
+        _c_lt()
+        _c_lt.clear()
+        _t_lt = _th_t.Thread(target=_c_lt)
+        _t_lt.start()
+        _tm_t.sleep(0.1)
+        _ren_lt = _c_lt.renovar_vencidas()
+        _t_lt.join()
+        ok("um clique e a renovação na MESMA chave: uma leitura só (a thread pula)",
+           len(_n_lt) == 2 and _ren_lt == 0, f"{len(_n_lt)} leituras, renovou {_ren_lt}")
+    finally:
+        _REGISTRO[:] = _reg_lt
     print(f"\nfalhas: {falhas}")
     sys.exit(1 if falhas else 0)

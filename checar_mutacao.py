@@ -7759,6 +7759,35 @@ MUTACOES = [
         "def _pedidos_da_conta(",
         ["python3", "visao_faturamento.py"],
     ),
+    (
+        "o mapa das etiquetas volta a ser lido so no 1o clique depois do deploy",
+        "placar_core.py",
+        "    try:\n        mapa_labels()\n    except Exception:\n        pass\n    d = _desde_padrao()",
+        "    d = _desde_padrao()",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o Excel da Visao Geral volta a ser cache de clique (zera no deploy)",
+        "visao_geral.py",
+        "@_pre_leitura.copia(600)\ndef _planilha_lida():",
+        "def _planilha_lida():",
+        ["python3", "visao_geral.py"],
+    ),
+    (
+        "a renovacao do Excel da Visao Geral com o OneDrive fora volta a apagar a copia boa",
+        "visao_geral.py",
+        "    if avisos and not any(fora.values()):\n        raise _FalhaPlanilha(fora, avisos)\n",
+        "",
+        ["python3", "visao_geral.py"],
+    ),
+    (
+        # Operacional, 30/12: clique e thread liam a mesma aba ao mesmo tempo.
+        "a renovacao volta a ler a chave que o clique ja esta lendo",
+        "pre_leitura.py",
+        "        if not trava.acquire(blocking=False):\n            return None\n",
+        "        if not trava.acquire(blocking=False):\n            trava.acquire()\n",
+        ["python3", "pre_leitura.py"],
+    ),
 ]
 
 
