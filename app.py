@@ -2101,7 +2101,9 @@ def _navegar(paginas, param_url, padrao=None):
     # conteudo antigo some antes de a tela nova comecar a aparecer.
     espaco = st.empty()
     with espaco.container():
-        paginas[escolhido]()
+        # O TEMPO DA PÁGINA (29/12): toda tela passa por aqui; a linha
+        # PASSADA separa a página do que é comum a todas as abas.
+        cronometro.medir_pagina(paginas[escolhido])
 
 
 def _render_abas_operacao(usuario_logado):
@@ -2170,17 +2172,9 @@ def _abrir(modulo, funcao, *args, **kwargs):
             _cr.marcar(f"Carregar aba: {modulo}", _dt, "1ª abertura")
         except Exception:
             pass
-    # O TEMPO DA PÁGINA (28/12): a linha PASSADA do fim do app.py separa a
-    # página do que é comum a todas as abas. Soma o import e o desenho.
-    _t1 = _t_abrir.perf_counter()
-    try:
-        return getattr(mod, funcao)(*args, **kwargs)
-    finally:
-        try:
-            st.session_state[cronometro.CHAVE_PAGINA] = (
-                st.session_state.get(cronometro.CHAVE_PAGINA, 0.0) + _t_abrir.perf_counter() - _t1 + _dt)
-        except Exception:
-            pass
+    # O tempo da página é somado no `_navegar` (`cronometro.medir_pagina`),
+    # por onde toda tela passa — este `_abrir` é só das abas de Operação.
+    return getattr(mod, funcao)(*args, **kwargs)
 
 
 # ── O LUGAR DO CHAT COMECA VAZIO EM TODA PASSADA ──────────────────────────────
@@ -2460,27 +2454,12 @@ try:
 except Exception:
     pass
 
-# O cronômetro do bipe do Estoque (Triagem, 28/12): a linha BIPE_TEMPO no
-# log, com a passada INTEIRA (o chat incluído). Só se o Estoque já foi
-# carregado nesta vida do processo: as outras telas não pagam o import.
+# O FIM DA PASSADA (Triagem, 28/12; uma função desde 29/12): a linha
+# BIPE_TEMPO do Estoque e a linha PASSADA de toda tela, no log do Railway —
+# sem dado pessoal. `cronometro.fim_da_passada` é a MESMA que o
+# `checar_navegador` chama num Streamlit de verdade.
 try:
-    _et_crono = _sys_app.modules.get("estoque_tela")
-    if _et_crono is not None:
-        _et_crono.fechar_cronometro(st.session_state.get(cronometro.CHAVE_T0))
-except Exception:
-    pass
-
-# A LINHA DE TODA PASSADA, DE TODA ABA (Triagem, 28/12): total, página,
-# comum (o que o app.py faz em volta), gatilho e tela. É o mapa da lentidão
-# no Studio inteiro, lido no log do Railway — sem dado pessoal.
-try:
-    import time as _t_pass
-    _t0_pass = st.session_state.get(cronometro.CHAVE_T0)
-    if _t0_pass:
-        _tela_pass = _med.tela(st.query_params, st.session_state)
-        print(cronometro.linha_da_passada(
-            _t_pass.perf_counter() - _t0_pass, st.session_state.pop(cronometro.CHAVE_PAGINA, 0.0),
-            cronometro.gatilho_da_passada(st.session_state, _tela_pass), _tela_pass), flush=True)
+    cronometro.fim_da_passada(_med.tela(st.query_params, st.session_state))
 except Exception:
     pass
 

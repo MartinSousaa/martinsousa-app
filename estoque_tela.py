@@ -6847,7 +6847,7 @@ if __name__ == "__main__":
     ok("cronômetro: a página marca o bipe como DESTA passada antes de desenhar",
        _insp.getsource(pagina).index("_crono_na_pagina()") < _insp.getsource(pagina).index("_pagina_do_modo("))
     ok("cronômetro: o fim do app.py fecha a conta (a página inteira, com o chat)",
-       "_et_crono.fechar_cronometro(" in open(_os_iso.path.join(_os_iso.path.dirname(_os_iso.path.abspath(__file__)),
+       "cronometro.fim_da_passada(" in open(_os_iso.path.join(_os_iso.path.dirname(_os_iso.path.abspath(__file__)),
                                                                  "app.py"), encoding="utf-8").read())
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)
