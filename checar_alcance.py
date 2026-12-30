@@ -1415,6 +1415,55 @@ def main():
                     f"reinício do Railway. Ler sem escrever é meia navegação.")
     print("ok    toda navegação que lê a URL também a mantém em dia")
 
+    # ── A FILA EM TODO O ESTOQUE (Triagem, 29/12) ───────────────────────────
+    # A Saída ficou rápida porque grava pela fila (`E.enfileirar_movimentos`)
+    # e não espera as três idas à rede do `gravar_movimentos`. Os outros 15
+    # pontos da tela continuavam síncronos: a entrada manual, o inventário e
+    # a baixa esperavam ~1 s de planilha por clique — a Forma 1. Toda
+    # referência a `gravar_movimentos` fora de `estoque.py` (o dono dela) e
+    # fora do bloco de teste reprova, a não ser na lista abaixo, com o motivo.
+    GRAVA_SINCRONO = {
+        "estoque_tela.py:_ajustar":
+            "fecha a contagem antiga: `fechar_contagem` marca FECHADA só depois "
+            "de a planilha confirmar os ajustes — pela fila, a contagem fecharia "
+            "com os ajustes ainda no ar",
+        "estoque_tela.py:_gravar_resolucoes":
+            "resolve trocas TUDO OU NADA contra a aba de agora: os movimentos e "
+            "`atualizar_trocas` têm de passar juntos, ou nenhum",
+    }
+    _vistos_gs = set()
+    for _nome_gs in _arquivos():
+        if _nome_gs == "estoque.py":
+            continue
+        try:
+            _arv_gs = ast.parse(open(_nome_gs, encoding="utf-8").read())
+        except SyntaxError:
+            continue
+
+        def _varre_gs(no, funcao):
+            if (isinstance(no, ast.If) and isinstance(no.test, ast.Compare)
+                    and isinstance(no.test.left, ast.Name) and no.test.left.id == "__name__"):
+                return                                   # o bloco de teste
+            if isinstance(no, (ast.FunctionDef, ast.AsyncFunctionDef)) and funcao is None:
+                funcao = no.name
+            if isinstance(no, ast.Attribute) and no.attr == "gravar_movimentos":
+                _ch = f"{_nome_gs}:{funcao}"
+                if _ch in GRAVA_SINCRONO:
+                    _vistos_gs.add(_ch)
+                else:
+                    reprova(f"{_nome_gs}:{no.lineno} — `{funcao}` grava movimento "
+                            f"SÍNCRONO (`gravar_movimentos`): a tela espera ~1 s de "
+                            f"planilha por clique. Use `E.enfileirar_movimentos`, ou "
+                            f"ponha `{_ch}` em GRAVA_SINCRONO com o motivo.")
+            for _f in ast.iter_child_nodes(no):
+                _varre_gs(_f, funcao)
+        _varre_gs(_arv_gs, None)
+    for _ch in sorted(set(GRAVA_SINCRONO) - _vistos_gs):
+        reprova(f"GRAVA_SINCRONO lista `{_ch}`, que não grava mais síncrono: "
+                f"tire da lista (isenção sem dono esconde o próximo).")
+    print(f"ok    movimento do Estoque grava pela fila; síncrono só em "
+          f"{len(GRAVA_SINCRONO)} ponto(s) justificado(s)")
+
     for _m in _conferir_isentos():
         reprova(_m)
     for _m in _gemeas_do_placar():

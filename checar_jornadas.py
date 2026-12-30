@@ -39,7 +39,7 @@ import time
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 CHROMIUM = "/opt/pw-browsers/chromium"
 # Os limites da Triagem (25/12): entre um bipe e o próximo, a tela aceita em
-# menos de meio segundo. Medido pela MEDIANA dos bipes da jornada, e o pior
+# menos de meio segundo, contado do Enter (`tempo_do_bipe`). Medido pela MEDIANA dos bipes da jornada, e o pior
 # com folga de 3×: uma passada lenta isolada (o coletor de lixo, a máquina
 # carregada pela mutação) não é a rotina; dez lentas são.
 LIMITE_BIPE_S = 0.5
@@ -521,16 +521,20 @@ class Jornada:
         return g[-n:] if n > 0 else []
 
     def bipe(self, codigo, rotulo, foco_barra=True, grav_esperada=1):
-        """O leitor: 8 ms por tecla e o Enter, SEM clicar em nada antes."""
+        """O leitor: 8 ms por tecla e o Enter, SEM clicar em nada antes.
+        O tempo do bipe conta DO ENTER (`tempo_do_bipe`): a digitação é do
+        leitor, não do Studio."""
         antes, r0 = self.estado(), self.rede()
         t0 = time.perf_counter()
         self.pg.keyboard.type(codigo, delay=8)
         self.pg.keyboard.press("Enter")
+        t_enter = time.perf_counter()
         dt = self.esperar(antes, ms=8000 + int(8 * LAT_GRAVA * 1000), foco_barra=foco_barra)
-        total = (time.perf_counter() - t0) if dt is not None else None
+        t_fim = time.perf_counter() if dt is not None else None
         depois, rede = self.estado(), self.rede() - r0
-        passo = {"passo": rotulo, "s": None if total is None else round(max(total - rede, 0), 3),
-                 "s_com_rede": None if total is None else round(total, 3), "rede": round(rede, 2),
+        s, s_rede = tempo_do_bipe(t0, t_enter, t_fim, rede)
+        passo = {"passo": rotulo, "s": s, "s_com_rede": s_rede, "rede": round(rede, 2),
+                 "digitar": round(t_enter - t0, 3),
                  "foco": self.pg.evaluate(JS_FOCO), "modo": self.pg.evaluate(JS_MODO),
                  "gravacoes": depois[1] - antes[1],
                  "leituras": depois[2] - antes[2], "passadas": depois[0] - antes[0]}
@@ -1202,6 +1206,19 @@ def so_tempo(falhas):
     return bool(falhas) and all("(limite" in f or "não aceitou" in f or "não respondeu" in f for f in falhas)
 
 
+def tempo_do_bipe(t0, t_enter, t_fim, rede):
+    """(s, s_com_rede) de um bipe. Pura. Conta DO ENTER, e não da primeira
+    tecla (29/12): o Playwright digita o código a ~11 ms por tecla (0,15 s
+    nos 13 dígitos), e o leitor de verdade em ~20 ms o código inteiro. Contar
+    a digitação punha 0,13 s do leitor na conta do Studio — a Entrada passava
+    com 2 a 6% de folga e derrubou o lote da Subida em 29/12 (mediana 0,56 s,
+    com 0,15 s de digitação). `t_fim` None = a tela não aceitou."""
+    if t_fim is None:
+        return None, None
+    total = t_fim - t_enter
+    return round(max(total - rede, 0), 3), round(total, 3)
+
+
 def sem_tempo(falhas):
     """As falhas que NÃO são de tempo. Pura. «não aceitou» fica: é bipe
     perdido, não lentidão."""
@@ -1286,6 +1303,10 @@ def main(so=None):
           "saida: 2 passo(s) a tela não aceitou o bipe"]
     if sem_tempo(_f) != _f[1:]:
         _fs = _fs + ["sem_tempo() tirou mais (ou menos) que o tempo: " + str(sem_tempo(_f))]
+    # Digitou em 1,0 s, a tela respondeu 0,2 s depois do Enter, 0,05 s de rede:
+    # o bipe custou 0,15 s ao Studio. Contar da primeira tecla daria 1,15.
+    if tempo_do_bipe(10.0, 11.0, 11.2, 0.05) != (0.15, 0.2) or tempo_do_bipe(1, 2, None, 0) != (None, None):
+        _fs = _fs + ["tempo_do_bipe() não conta do Enter: " + str(tempo_do_bipe(10.0, 11.0, 11.2, 0.05))]
     print(("ok    " if not _fs else "FALHA ") + f"seletores: {len(segmentados())} segmented_control, "
           f"{len(SEGMENTADOS_PENDENTES)} de navegação ainda desmarcam (a base só desce)")
     for f in _fs + _as:

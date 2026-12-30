@@ -180,9 +180,16 @@ def esperado_do_mes(ano, mes, base_anual=None, crescimento=None):
     return (base_anual / 12.0) * INDICE_SAZONAL.get(int(mes), 1.0)
 
 
+def fracao_ate_o_dia(dia):
+    """Quanto do mês já deveria estar faturado ao fim do dia N (0 a 1).
+    UMA curva: `esperado_ate_o_dia` e a DRE (meta e ano anterior do mês
+    aberto, fase 4) leem daqui."""
+    return CURVA_DO_MES[_limitar_dia(dia)][0]
+
+
 def esperado_ate_o_dia(ano, mes, dia, base_anual=None, crescimento=None):
     """Quanto já deveria estar faturado ao fim do dia N do mês."""
-    fracao = CURVA_DO_MES[_limitar_dia(dia)][0]
+    fracao = fracao_ate_o_dia(dia)
     return esperado_do_mes(ano, mes, base_anual, crescimento) * fracao
 
 
@@ -307,6 +314,9 @@ if __name__ == "__main__":
     ok("o índice sazonal soma 12 (é uma média de 1,00)",
        abs(sum(INDICE_SAZONAL.values()) - 12) < 0.02)
     ok("a curva termina em 100%", CURVA_DO_MES[31][0] == 1.0)
+    ok("fracao_ate_o_dia: a curva do mês, limitada a 1..31 (o esperado e a DRE leem daqui)",
+       fracao_ate_o_dia(15) == CURVA_DO_MES[15][0] and fracao_ate_o_dia(40) == 1.0
+       and fracao_ate_o_dia(0) == CURVA_DO_MES[1][0])
     ok("a curva só sobe",
        all(CURVA_DO_MES[d][0] < CURVA_DO_MES[d + 1][0] for d in range(1, 31)))
     ok("o erro da projeção só diminui ao longo do mês",
