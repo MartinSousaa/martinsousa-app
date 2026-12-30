@@ -5627,10 +5627,11 @@ if __name__ == "__main__":
                for l in _mov_d.values() for a in l)
            and _cri_d == {} and "não devolveu nenhuma ação"
            in DIAGNOSTICO_POR_FILTRO.get(FILTRO_CRIACAO, {}).get("erro", ""))
-        _TRELLO_FALSO["chamadas"] = 0
-        _buscar_acoes_board(_desde_curto(30), 7, FILTRO_MOVIMENTO, campos={"fields": "type"})
-        ok("filtradas da base: campos diferentes ainda vão ao Trello (a base não tem)",
-           _TRELLO_FALSO["chamadas"] >= 1)
+        ok("filtradas da base: campos diferentes, janela sem início ou releitura sem filtro "
+           "não saem da base (vão ao Trello como antes)",
+           _filtrado_do_cru(_desde_curto(30), FILTRO_MOVIMENTO, {"fields": "type"}, False) is None
+           and _filtrado_do_cru(None, FILTRO_MOVIMENTO, CAMPOS_ACAO, False) is None
+           and _filtrado_do_cru(_desde_curto(30), FILTRO_ETIQUETAS, CAMPOS_ACAO, True) is None)
 
         # A TRAVA: o clique que chega no meio do aquecimento espera e usa o
         # resultado; nunca abre uma segunda leitura de 120 dias em paralelo.
