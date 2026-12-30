@@ -4617,8 +4617,7 @@ MUTACOES = [
     (
         'a marca do domingo na planilha volta a ser ignorada (30/10)',
         "folha_mes.py",
-        [('        marcados = [d for d in domingos.get(u, []) if d in faltas]\n',
-          '        marcados = []\n')],
+        [('    fora = {d for d in _f if d in _m}\n', '    fora = set()\n')],
         None,
         ["python3", "checar_tela.py"],
     ),
