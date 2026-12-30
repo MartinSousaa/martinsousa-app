@@ -118,7 +118,7 @@ def _aba_ponto():
         return aba
 
 
-@st.cache_data(ttl=90)
+@__import__("pre_leitura").copia(90)
 def _carregar_ponto_todos() -> list[dict]:
     """Carrega todos os registros de ponto do Google Sheets (cache de 90 s;
     invalidado na hora por _salvar_registro e _deletar_registro)."""

@@ -362,7 +362,7 @@ def _aba():
 
 # ── Leitura ────────────────────────────────────────────────────────────────────
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def carregar_todas() -> pd.DataFrame:
     """Retorna DataFrame com todos os registros de configuração de metas."""
     try:

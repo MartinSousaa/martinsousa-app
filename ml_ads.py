@@ -249,7 +249,7 @@ def guardados_de(linhas, ano):
     return fora
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@__import__("pre_leitura").copia(600)
 def guardados(ano):
     """Os meses já guardados. Cache de 10 min: a tela redesenha a cada clique."""
     return guardados_de(__import__("sheets").para_ler(_aba).get_all_records(), ano)

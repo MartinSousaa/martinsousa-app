@@ -112,7 +112,7 @@ def invalidar_token():
 
 # ── Endpoints ──────────────────────────────────────────────────────────────────
 
-@st.cache_data(ttl=300)
+@__import__("pre_leitura").copia(300)
 def get_persons() -> list[dict]:
     """
     Retorna lista de colaboradores cadastrados na RHiD.

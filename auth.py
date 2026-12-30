@@ -205,7 +205,7 @@ def _aba_usuarios():
 _ULTIMOS_USUARIOS_OK = {"df": None}
 
 
-@st.cache_data(ttl=600)
+@__import__("pre_leitura").copia(600)
 def _carregar_usuarios_sheets():
     """Carrega usuários do Sheets. Cache de 60s para não sobrecarregar a API.
 

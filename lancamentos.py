@@ -122,7 +122,7 @@ def garantir_colunas(aba):
         pass
 
 
-@st.cache_data(ttl=120)
+@__import__("pre_leitura").copia(120)
 def carregar():
     """Todos os lançamentos gravados. [] em qualquer falha."""
     try:

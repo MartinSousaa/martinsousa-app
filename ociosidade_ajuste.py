@@ -100,7 +100,7 @@ def aplicar(resultado, ano, mes, ajustes=None):
     return fora
 
 
-@st.cache_data(ttl=300)
+@__import__("pre_leitura").copia(300)
 def carregar():
     """{"AAAA-MM": {username: pct}}. Vazio em qualquer falha.
 

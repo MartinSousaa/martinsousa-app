@@ -75,6 +75,15 @@ try:
 except Exception:
     pass   # a vigia é apoio: falhar aqui não pode impedir o Studio de abrir
 
+# A PRÉ-LEITURA (29/12): a thread que lê antes do clique nasce aqui, antes de
+# qualquer st.stop(), pelo mesmo motivo da vigia — depois de um deploy com só a
+# TV aberta, a leitura das 6h e a do deploy não podem esperar alguém logar.
+try:
+    import pre_leitura as _pre_ligar
+    _pre_ligar.ligar()
+except Exception:
+    pass
+
 # Permite que Streamlit sirva .html com Content-Type correto (text/html)
 try:
     import streamlit.web.server.app_static_file_handler as _sfh
@@ -1543,6 +1552,17 @@ def _mostrar_resultado(resultado, nome_produto):
 # para passar meia hora testando na producao achando que e o teste.
 import planilha as _plan
 _plan.aviso_ambiente()
+
+# A PRÉ-LEITURA (29/12, `pre_leitura.py`): o clique lê a cópia e a cópia se
+# renova atrás. Cópia servida depois de uma renovação que FALHOU se declara
+# aqui, com a hora dela — nunca número velho como se fosse de agora.
+try:
+    import pre_leitura as _pre_l
+    _aviso_pre = _pre_l.aviso_da_tela()
+    if _aviso_pre:
+        st.caption(_aviso_pre)
+except Exception:
+    pass   # a pré-leitura é apoio: falhar aqui não pode impedir o Studio de abrir
 
 with st.sidebar:
     _lp = _logo_b64("logo_preto.png")

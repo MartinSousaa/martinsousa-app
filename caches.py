@@ -38,7 +38,10 @@ FUNCOES_FORA = (
 
 
 def _eh_cache(obj):
-    return type(obj).__name__ == "CachedFunc" and callable(getattr(obj, "clear", None))
+    # "Copia" é o `pre_leitura.copia` (29/12): a mesma leitura com cache, só
+    # que renovada em segundo plano — limpar Metas tem de sujá-la também.
+    return (type(obj).__name__ in ("CachedFunc", "Copia")
+            and callable(getattr(obj, "clear", None)))
 
 
 def limpar_metas():

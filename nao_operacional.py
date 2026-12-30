@@ -305,7 +305,7 @@ def _aba():
     return aba
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@__import__("pre_leitura").copia(600)
 def carregar():
     try:
         registros = _aba().get_all_records(value_render_option="UNFORMATTED_VALUE")
