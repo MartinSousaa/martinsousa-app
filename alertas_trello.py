@@ -99,18 +99,13 @@ def decidir(agora, rodando, no_exp, estado, espera=5, ocio_hoje=None, folga=None
                   # Quem não foi medido não entra na chave e não recebe aviso.
                   and u in ocio_hoje
                   and _pc_d.situacao_da_folga(ocio_hoje.get(u), folga)[2]):
-                _min = int((agora - datetime.fromisoformat(desde)).total_seconds() // 60)
-                # O TOTAL DO DIA NÃO VAI NO TEXTO de propósito: quem manda nele
-                # é a tela (`meu_desempenho`), que lê a apuração do mês. Dois
-                # lugares publicando o mesmo número passam a discordar — aqui
-                # vai o que esta rotina mede sozinha, os minutos do episódio.
-                _fg = int(round(float(folga)))
+                # NENHUM MINUTO NO TEXTO (dono, 30/12): a equipe vê só a meta
+                # e o "% acima", nunca o tamanho do balde, o saldo ou quanto
+                # resta. Minuto no aviso diria o tamanho do balde.
                 acoes.append({
                     "tipo": "ocio", "usuario": u, "card_id": None,
                     "texto": (f"⚠️ @{u} Ociosidade detectada e sendo contabilizada!!! "
-                              f"A folga de {_fg // 60}h{_fg % 60:02d} do dia já "
-                              f"acabou e nenhum cartão seu está EM ANDAMENTO há "
-                              f"{_min} min.")})
+                              "Nenhum cartão seu está EM ANDAMENTO.")})
                 e["avisou_ocio"] = True
         else:
             # Voltou a trabalhar, ou saiu do expediente: o episódio acabou.
@@ -200,10 +195,13 @@ def main(simular=False, agora=None, log=print):
             jan = []
         no_exp[u] = _md.no_expediente(jan, agora)
         # A MESMA CONTA DE SEMPRE (`placar_core.ociosidade_do_dia`), sobre o
-        # dia de hoje: as folgas de 10 e de 5 minutos já saem aqui dentro.
+        # dia de hoje, com as tolerâncias QUE VALEM HOJE: as de 10 e 5 min
+        # até 31/12/2026; desde 2027 zero, porque elas gastam do balde do dia
+        # (`placar_core.gracas_do_dia`) — a mesma regra da conta do mês.
         if jan and not _erro_at:
             try:
-                ocio_hoje[u] = _pc.ociosidade_do_dia(jan, ativos.get(u) or [])[0]
+                ocio_hoje[u] = _pc.ociosidade_do_dia(
+                    jan, ativos.get(u) or [], *_pc.gracas_do_dia(agora))[0]
             except Exception as e:
                 _erro_at = _erro_at or f"{type(e).__name__}: {str(e)[:100]}"
     if _erro_at:
@@ -262,8 +260,24 @@ if __name__ == "__main__":
     ok("ociosidade: passou a folga, avisa uma vez com a frase do dono",
        len(_a) == 1 and "Ociosidade detectada e sendo contabilizada!!!" in _a[0]["texto"]
        and _a[0]["card_id"] is None)
-    ok("e o aviso diz que a folga do dia acabou, com a folga configurada",
-       "folga de 1h00 do dia já acabou" in _a[0]["texto"])
+    # NENHUM MINUTO NO AVISO (dono, 30/12): minuto diria o tamanho do balde.
+    import re as _re_at
+    _sem_user = _a[0]["texto"].replace("@bia", "")
+    ok("e o aviso não traz minuto, folga nem saldo (só que está sendo contabilizada)",
+       not _re_at.search(r"\d", _sem_user)
+       and not _re_at.search(r"folga|restam|saldo|\bmin\b", _sem_user, _re_at.I))
+    # A medida do dia usa as tolerâncias QUE VALEM no dia (desde 2027, zero).
+    # Pelo AST da chamada em `main`: a única outra conta do dia fora do mês.
+    import ast as _ast_at
+    import inspect as _insp_at
+    _chamadas = [n for n in _ast_at.walk(_ast_at.parse(_insp_at.getsource(main)))
+                 if isinstance(n, _ast_at.Call)
+                 and getattr(n.func, "attr", "") == "ociosidade_do_dia"]
+    ok("o dia do aviso é medido com as tolerâncias do dia (gracas_do_dia), não as de 2026",
+       len(_chamadas) == 1 and any(
+           isinstance(a, _ast_at.Starred) and isinstance(a.value, _ast_at.Call)
+           and getattr(a.value.func, "attr", "") == "gracas_do_dia"
+           for a in _chamadas[0].args))
     _a, _e = decidir(_t(10, 20), {"bia": []}, {"bia": True}, _e, 5, _EST, 60)
     ok("ociosidade: o mesmo episódio não avisa de novo", _a == [])
     _a, _e = decidir(_t(10, 25), {"bia": [A]}, {"bia": True}, _e, 5, _EST, 60)

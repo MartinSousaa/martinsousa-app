@@ -6074,8 +6074,10 @@ MUTACOES = [
         "a linha do tempo volta a descontar a constante, e nao a folga do mes (17/12)",
         "relogio_ponto.py",
         "                ocio += max(_o - _folga_dia, 0.0)\n"
+        "                ocio_x += max(_o - _pc.balde_maxx(_folga_dia, _data), 0.0)\n"
         "                hd_reais += max(_bruto_dia - _folga_dia, 0.0)\n",
         "                ocio += max(_o - _pc.PAUSA_PESSOAL_MIN, 0.0)\n"
+        "                ocio_x += max(_o - _pc.balde_maxx(_folga_dia, _data), 0.0)\n"
         "                hd_reais += max(_bruto_dia - _pc.PAUSA_PESSOAL_MIN, 0.0)\n",
         ["python3", "relogio_ponto.py"],
     ),
@@ -6103,24 +6105,11 @@ MUTACOES = [
         '        "folga_dia": None and _pc.situacao_da_folga(\n',
         ["python3", "checar_tela.py"],
     ),
-    (
-        # A tela ja tem o cfg do mes: deixar `explicacao_metas` ir buscar a
-        # folga na planilha poe rede dentro do desenho — e o auto-teste passa a
-        # depender do container (foi assim que esta branch reprovou).
-        "a tela volta a deixar o painel buscar a folga na planilha (17/12)",
-        "meu_desempenho.py",
-        "        folga_min=_pc.folga_ocio_dia(cfg=_cfg),\n",
-        "",
-        ["python3", "checar_autoteste.py"],
-    ),
-    (
-        "o painel da meta volta a escrever '1h' fixo no lugar da folga do mes (17/12)",
-        "explicacao_metas.py",
-        "        pausa = _folga_escrita(_pc.folga_ocio_dia() if folga_min is None\n"
-        "                               else folga_min)\n",
-        "        pausa = _folga_escrita(60)\n",
-        ["python3", "explicacao_metas.py"],
-    ),
+    # 30/12: as duas entradas da folga ESCRITA no painel (o "1h" fixo e a
+    # folga buscada na planilha pelo desenho) sairam com o defeito que
+    # mediam: desde a Ociosidade 2027 o painel nao escreve folga nenhuma, e
+    # nao le mais a folga. A guarda que ficou e o contrario — minuto de volta
+    # no texto reprova (entrada da Ociosidade 2027, mais abaixo).
     (
         "o juro que o extrato ja marcou como custo fixo volta a entrar de novo no financeiro (18/12)",
         "dre.py",
@@ -7656,6 +7645,91 @@ MUTACOES = [
          ("_plan.aviso_ambiente()\n", "_plan.aviso_ambiente()\nimport estoque as _est_vigia\n_est_vigia.vigiar_fila()\n")],
         None,
         ["python3", "estoque.py"],
+    ),
+    # ── 30/12: OCIOSIDADE 2027 — O BALDE UNICO (60 min/dia, MAXX 30) ──────
+    (
+        '2027: as tolerancias de 10/5 voltam a valer depois de 01/01 (30/12)',
+        'placar_core.py',
+        '    if balde_unico(dia):\n        return 0, 0\n',
+        '    if False:\n        return 0, 0\n',
+        ['python3', 'relogio_ponto.py'],
+    ),
+    (
+        '2027: a conta do mes volta a medir o dia com as tolerancias de 2026 (30/12)',
+        'relogio_ponto.py',
+        '                _o, _det = _pc.ociosidade_do_dia(_jans, ativos,\n                                                 *_pc.gracas_do_dia(_data))\n',
+        '                _o, _det = _pc.ociosidade_do_dia(_jans, ativos)\n',
+        ['python3', 'relogio_ponto.py'],
+    ),
+    (
+        '2027: o aviso do Trello volta a medir o dia com as tolerancias de 2026 (30/12)',
+        'alertas_trello.py',
+        '                ocio_hoje[u] = _pc.ociosidade_do_dia(\n                    jan, ativos.get(u) or [], *_pc.gracas_do_dia(agora))[0]\n',
+        '                ocio_hoje[u] = _pc.ociosidade_do_dia(\n                    jan, ativos.get(u) or [])[0]\n',
+        ['python3', 'alertas_trello.py'],
+    ),
+    (
+        '2027: a MAXX volta a ter o mesmo balde da Normal (30/12)',
+        'placar_core.py',
+        '    return float(folga_min) / 2.0 if balde_unico(dia) else float(folga_min)\n',
+        '    return float(folga_min)\n',
+        ['python3', 'relogio_ponto.py'],
+    ),
+    (
+        '2027: o criterio MAXX volta a julgar a ociosidade da Normal (30/12)',
+        'analise_metas.py',
+        '                                        chave_ocio="ocio_maxx")\n',
+        '                                        chave_ocio="ocio")\n',
+        ['python3', 'analise_metas.py'],
+    ),
+    (
+        '2027: a apuracao volta a perder a ociosidade da MAXX (30/12)',
+        'analise_metas.py',
+        '                    _ocio[u]["ocio_maxx"] += o.get("ociosidade_maxx_min",\n',
+        '                    _ocio[u]["ocio_maxx"] += o.get("ociosidade_min",\n',
+        ['python3', 'analise_metas.py'],
+    ),
+    (
+        '2027: o aviso da tela volta a publicar o tempo parado do dia (30/12)',
+        'meu_desempenho.py',
+        '            "⚠️ **Ociosidade detectada e sendo contabilizada!!!** Nenhum "\n',
+        '            f"⚠️ **Ociosidade detectada e sendo contabilizada!!!** {_hm(usados)} parado. Nenhum "\n',
+        ['python3', 'meu_desempenho.py'],
+    ),
+    (
+        '2027: o painel volta a escrever as tolerancias em minutos (30/12)',
+        'explicacao_metas.py',
+        '         "Todo minuto parado conta, desde o primeiro: ao chegar, a cada troca "\n',
+        '         "Você tem 10 min ao chegar, 5 min a cada troca "\n',
+        ['python3', 'explicacao_metas.py'],
+    ),
+    (
+        '2027: o card de ociosidade da equipe volta a dizer quanto resta (30/12)',
+        'analise_metas.py',
+        '                texto_meta_ociosidade(pct_ocio, limite)\n',
+        '                texto_meta_ociosidade(pct_ocio, limite) + f" · restam {_fmt_hm(_ocio_min)}"\n',
+        ['python3', 'analise_metas.py'],
+    ),
+    (
+        '2027: o aviso do Trello volta a trazer minutos (30/12)',
+        'alertas_trello.py',
+        '                              "Nenhum cartão seu está EM ANDAMENTO.")})\n',
+        '                              f"Nenhum cartão seu está EM ANDAMENTO há {espera} min.")})\n',
+        ['python3', 'alertas_trello.py'],
+    ),
+    (
+        '2027: a ficha do trecho volta a mostrar quanto ele durou (30/12)',
+        'analise_metas.py',
+        '        f\'{b["ini"]} → {b["fim"]}</div>\']\n',
+        '        f\'{b["ini"]} → {b["fim"]} · {_fmt_hm(b["minutos"])}</div>\']\n',
+        ['python3', 'analise_metas.py'],
+    ),
+    (
+        '2027: as acoes de compensacao voltam a dizer quanto tempo parado ainda cabe (30/12)',
+        'meu_desempenho.py',
+        '                _am.texto_meta_ociosidade(_pct_o, teto_pc) + ". Mantenha um "\n',
+        '                _am.texto_meta_ociosidade(_pct_o, teto_pc) + f" ainda cabem {_hm(parado)}. Mantenha um "\n',
+        ['python3', 'meu_desempenho.py'],
     ),
 ]
 

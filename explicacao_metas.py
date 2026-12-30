@@ -204,18 +204,15 @@ def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None,
     Os numeros vem das constantes de verdade — as folgas sao lidas do
     placar_core, que e quem mede. Texto e calculo nao tem como discordar.
     """
+    # A OCIOSIDADE NAO TEM MINUTO NO TEXTO (dono, 30/12): desde 2027 o tempo
+    # parado gasta de um balde do dia, e o tamanho dele nao se publica para a
+    # equipe — ela ve a meta e o "% acima". `folga_min` fica na assinatura
+    # porque as telas ainda passam; o texto nao o usa mais.
     try:
         import placar_core as _pc
-        g_ini, g_ent = _pc.GRACA_INICIO_MIN, _pc.GRACA_ENTRE_MIN
-        # A FOLGA DO DIA e configuravel por mes: quem chama passa a do mes que
-        # esta na tela; sem ela, a do mes corrente (`placar_core`).
-        pausa = _folga_escrita(_pc.folga_ocio_dia() if folga_min is None
-                               else folga_min)
         f_ent, t_ent = _pc.FOLGA_ENTRADA_MIN, _pc.TOLERANCIA_ENTRADA_MIN
         f_alm, almoco = _pc.FOLGA_ALMOCO_MIN, _pc.ALMOCO_MINUTOS
     except Exception:
-        g_ini, g_ent, pausa = 10, 5, _folga_escrita(
-            60 if folga_min is None else folga_min)
         f_ent, t_ent, f_alm, almoco = 5, 10, 5, 60
 
     _mc_n = MIN_CONTRIB_NORMAL if mc_n is None else int(mc_n)
@@ -277,10 +274,10 @@ def _explicar_indicadores(mc_n=None, mc_x=None, ad_n=None, ad_x=None,
 
         ("⏱️", "Ociosidade", "#4A90D9",
          "Tempo do seu dia <b>sem nenhum cartão EM ANDAMENTO</b> no seu nome.",
-         f"Você tem {g_ini} min ao chegar, {g_ent} min a cada troca de cartão "
-         f"e {pausa} por dia de folga. Cartão <b>INTERROMPIDO</b> ou com "
-         f"<b>FIM DE EXPEDIENTE</b> não conta como atividade. Meta: abaixo de "
-         f"{OCIO_META_NORMAL}% ({OCIO_META_MAXX}% na MAXX)."),
+         "Todo minuto parado conta, desde o primeiro: ao chegar, a cada troca "
+         "de cartão e na volta do almoço. Cartão <b>INTERROMPIDO</b> ou com "
+         "<b>FIM DE EXPEDIENTE</b> não conta como atividade. Meta de "
+         f"ociosidade: {OCIO_META_NORMAL}% ({OCIO_META_MAXX}% na MAXX)."),
 
         ("⚡", "Tempo de execução", "#EDA100",
          "Quantos dos seus cartões ficaram dentro do tempo previsto.",
@@ -592,10 +589,20 @@ if __name__ == "__main__":
         _t60 = " ".join(_saiu)
     finally:
         globals()["st"] = _g_e
-    ok("o painel escreve a folga do mes: 90 min aparece como '90 min por dia'",
-       "90 min por dia de folga" in _t90 and "1h por dia de folga" not in _t90)
-    ok("e com 60 ele volta a escrever 1h",
-       "1h por dia de folga" in _t60)
+    # NENHUM MINUTO NA OCIOSIDADE (dono, 30/12): o bloco desenhado da
+    # ociosidade traz a meta e mais nada de numero — nem a folga, nem as
+    # tolerancias. Medido no TEXTO DESENHADO, com duas folgas diferentes.
+    import re as _re_oc
+    def _bloco_ocio(t):
+        _i = t.find("Ociosidade")
+        return t[_i:_i + 700] if _i >= 0 else ""
+    _b90, _b60 = _bloco_ocio(_t90), _bloco_ocio(_t60)
+    ok("o bloco da ociosidade traz a meta de 10% (5% na MAXX)",
+       "Meta de ociosidade: 10% (5% na MAXX)" in _b60)
+    ok("e nenhum minuto: nem folga, nem tolerancia de 10/5 (com folga 60 ou 90)",
+       _b90 and _b60
+       and not _re_oc.search(r"\d+\s*(min|h\b)|folga", _b90.split("Meta de ociosidade")[0])
+       and not _re_oc.search(r"\d+\s*(min|h\b)|folga", _b60.split("Meta de ociosidade")[0]))
 
     # ── FALTA/ATRASO NÃO JUSTIFICÁVEL (dono, 11/12) ──────────────────────────
     # "no máximo 0" não se lê. O que a pessoa precisa entender é que a
