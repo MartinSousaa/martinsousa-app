@@ -1752,6 +1752,33 @@ def _rp_sem_data(sem, agora, prog=()):
                    "programado. Pode trocar; nada muda sem confirmar a lista.")
 
 
+def _rp_confirmacao(armado, prog, sem, sel, fotos, usuario_logado):
+    """A confirmação de uma ação armada (mudar data, cancelar, programar os
+    sem data): a lista e «✅ Confirmar / Voltar». Toda saída do `_rp_bloco`
+    com algo armado passa por aqui — armado sem confirmação à vista esconde
+    o bloco «sem data» e não tem «Voltar»."""
+    ss = st.session_state
+    qual, op, q_arm = armado
+    alvo = ([r for r in prog if str(r.get("lote") or "") == op] if qual == "cancelar_op"
+            else [r for r in sem if str(r.get("lote") or "") == op] if qual == "sem_data"
+            else sel)
+    if qual in ("data", "sem_data"):
+        st.warning(f"Confirma? **{len(alvo)}** passam a reativar em **{q_arm}**. "
+                   "Confira a lista:")
+    else:
+        st.warning(f"Confirma? **{len(alvo)}** NÃO vão mais reativar (ficam desativados; "
+                   "a rotina e o «Reativar os N» não os pegam). Confira a lista:")
+    _conferir_lista([{"conta": str(r.get("conta")), "item": str(r.get("item")),
+                      "variacao": str(r.get("variacao") or ""), "acao_txt": devolve(r),
+                      "titulo": r.get("titulo"), "foto": fotos.get(_chave_r(r)[:2]) or ""}
+                     for r in alvo])
+    b1, b2 = st.columns(2)
+    b1.button("✅ Confirmar", key="anu_rp_sim", type="primary", on_click=_ao_rp_confirmar,
+              args=(alvo, "data" if qual in ("data", "sem_data") else "cancelar",
+                    str(usuario_logado or "")))
+    b2.button("Voltar", key="anu_rp_nao", on_click=lambda: ss.pop("anu_rp_armado", None))
+
+
 def _rp_bloco(mem, agora, usuario_logado):
     """📅 Reativação programada: fechado, só o título; aberto, a tabela."""
     import pandas as pd
@@ -1773,10 +1800,19 @@ def _rp_bloco(mem, agora, usuario_logado):
                                        for op, v, nv, sd in cont]), hide_index=True,
                          use_container_width=True)
         armado = ss.get("anu_rp_armado")
+        fotos = ss.get("anu_fotos") or {}
+        if armado and armado[0] == "sem_data":
+            # A confirmação nasce NO LUGAR do bloco que a pessoa clicou (30/12,
+            # navegador real: ela caía ~1.600 px abaixo, depois da lista, e o
+            # bloco «sem data» parecia ter sumido).
+            _rp_confirmacao(armado, prog, sem, [], fotos, usuario_logado)
+            return
         if sem and not armado:
             _rp_sem_data(sem, agora, prog)
-        if not prog and not (armado and armado[0] == "sem_data"):
+        if not prog:
             st.caption("Nada programado para reativar.")
+            if armado:                   # armado nunca fica escondido sem «Voltar»
+                _rp_confirmacao(armado, prog, sem, [], fotos, usuario_logado)
             return
         ops = list(dict.fromkeys(str(r.get("lote") or "") for r in prog))
         dias = sorted({f"{r['_hora']:%d/%m/%Y}" for r in prog},
@@ -1787,8 +1823,9 @@ def _rp_bloco(mem, agora, usuario_logado):
         vis = filtrar_rp(prog, ss.get("anu_rp_ops") or [], ss.get("anu_rp_dias") or [])
         if not vis:
             st.caption("Nada no filtro.")
+            if armado:                   # armado nunca fica escondido sem «Voltar»
+                _rp_confirmacao(armado, prog, sem, [], fotos, usuario_logado)
             return
-        fotos = ss.get("anu_fotos") or {}
         marc = ss.setdefault("anu_rp_marc", {})
         sig = f"{'|'.join(ss.get('anu_rp_ops') or [])}_{'|'.join(ss.get('anu_rp_dias') or [])}"
         pg, pag = _pagina(vis, f"anu_rp_pag_{sig}")
@@ -1820,25 +1857,7 @@ def _rp_bloco(mem, agora, usuario_logado):
                                on_click="ignore", type="primary",
                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         if armado:
-            qual, op, q_arm = armado
-            alvo = ([r for r in prog if str(r.get("lote") or "") == op] if qual == "cancelar_op"
-                    else [r for r in sem if str(r.get("lote") or "") == op] if qual == "sem_data"
-                    else sel)
-            if qual in ("data", "sem_data"):
-                st.warning(f"Confirma? **{len(alvo)}** passam a reativar em **{q_arm}**. "
-                           "Confira a lista:")
-            else:
-                st.warning(f"Confirma? **{len(alvo)}** NÃO vão mais reativar (ficam desativados; "
-                           "a rotina e o «Reativar os N» não os pegam). Confira a lista:")
-            _conferir_lista([{"conta": str(r.get("conta")), "item": str(r.get("item")),
-                              "variacao": str(r.get("variacao") or ""), "acao_txt": devolve(r),
-                              "titulo": r.get("titulo"), "foto": fotos.get(_chave_r(r)[:2]) or ""}
-                             for r in alvo])
-            b1, b2 = st.columns(2)
-            b1.button("✅ Confirmar", key="anu_rp_sim", type="primary", on_click=_ao_rp_confirmar,
-                      args=(alvo, "data" if qual in ("data", "sem_data") else "cancelar",
-                            str(usuario_logado or "")))
-            b2.button("Voltar", key="anu_rp_nao", on_click=lambda: ss.pop("anu_rp_armado", None))
+            _rp_confirmacao(armado, prog, sem, sel, fotos, usuario_logado)
             return
         d1, d2, d3 = st.columns([2, 2, 3])
         if not sem:                       # com «sem data», os campos de data já estão lá em cima
