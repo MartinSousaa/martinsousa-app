@@ -69,15 +69,63 @@ def desserializar(dados, chave_acao):
 
 
 # ── Drive ────────────────────────────────────────────────────────────────────
-def _achar(G):
-    if _ESTADO["file_id"]:
+_IDS = {}          # nome do arquivo -> id no Drive (um processo acha uma vez)
+
+
+def _achar(G, nome=NOME):
+    if nome == NOME and _ESTADO["file_id"]:
         return _ESTADO["file_id"]
+    if _IDS.get(nome):
+        return _IDS[nome]
     pasta = G.pasta_imagens_id()
-    q = f"name = '{NOME}' and trashed = false" + (f" and '{pasta}' in parents" if pasta else "")
+    q = f"name = '{nome}' and trashed = false" + (f" and '{pasta}' in parents" if pasta else "")
     achados = G.listar(q)
     if achados:
-        _ESTADO["file_id"] = achados[0]["id"]
-    return _ESTADO["file_id"]
+        _IDS[nome] = achados[0]["id"]
+        if nome == NOME:
+            _ESTADO["file_id"] = achados[0]["id"]
+    return _IDS.get(nome)
+
+
+def salvar_bytes(nome, dados, G=None, mimetype="application/octet-stream"):
+    """Grava `dados` no arquivo `nome` do Drive (cria uma vez, depois atualiza o
+    MESMO). Erro em texto, ou "". Serve a qualquer cópia que tenha de
+    sobreviver ao deploy (as do `pre_leitura`, 30/12)."""
+    try:
+        if G is None:
+            import gdrive as G
+        from googleapiclient.http import MediaInMemoryUpload
+        midia = MediaInMemoryUpload(dados, mimetype=mimetype)
+        fid = _achar(G, nome)
+        svc = G.service()
+        if fid:
+            svc.files().update(fileId=fid, media_body=midia, **G._SHARED).execute()
+        else:
+            corpo = {"name": nome}
+            pasta = G.pasta_imagens_id()
+            if pasta:
+                corpo["parents"] = [pasta]
+            r = svc.files().create(body=corpo, media_body=midia, fields="id", **G._SHARED).execute()
+            _IDS[nome] = r.get("id")
+            if nome == NOME:
+                _ESTADO["file_id"] = r.get("id")
+        return ""
+    except Exception as e:
+        return f"{type(e).__name__}: {str(e)[:120]}"
+
+
+def baixar_bytes(nome, G=None):
+    """(bytes, erro) do arquivo `nome` no Drive."""
+    try:
+        if G is None:
+            import gdrive as G
+        fid = _achar(G, nome)
+        if not fid:
+            return b"", "ainda não há arquivo guardado no Drive"
+        dados, erro = G.baixar(fid)
+        return (b"", f"não consegui baixar: {erro}") if erro else (dados, "")
+    except Exception as e:
+        return b"", f"{type(e).__name__}: {str(e)[:120]}"
 
 
 def carregar(chave_acao, G=None):
@@ -87,44 +135,18 @@ def carregar(chave_acao, G=None):
         if _ESTADO["tentou_carregar"]:
             return None, "já tentou neste processo"
         _ESTADO["tentou_carregar"] = True
-    try:
-        if G is None:
-            import gdrive as G
-        fid = _achar(G)
-        if not fid:
-            return None, "ainda não há base guardada no Drive"
-        dados, erro = G.baixar(fid)
-        if erro:
-            return None, f"não consegui baixar a base: {erro}"
-        base = desserializar(dados, chave_acao)
-        return (base, "") if base else (None, "a base guardada não abriu (versão ou formato)")
-    except Exception as e:
-        return None, f"{type(e).__name__}: {str(e)[:120]}"
+    dados, erro = baixar_bytes(NOME, G)
+    if erro:
+        return None, erro.replace("arquivo guardado", "base guardada")
+    base = desserializar(dados, chave_acao)
+    return (base, "") if base else (None, "a base guardada não abriu (versão ou formato)")
 
 
 def salvar(base, G=None):
     """Grava a base no Drive (cria ou atualiza o MESMO arquivo). Erro em texto, ou ""."""
-    try:
-        if G is None:
-            import gdrive as G
-        from googleapiclient.http import MediaInMemoryUpload
-        midia = MediaInMemoryUpload(serializar(base), mimetype="application/gzip")
-        fid = _achar(G)
-        svc = G.service()
-        if fid:
-            svc.files().update(fileId=fid, media_body=midia, **G._SHARED).execute()
-        else:
-            corpo = {"name": NOME}
-            pasta = G.pasta_imagens_id()
-            if pasta:
-                corpo["parents"] = [pasta]
-            r = svc.files().create(body=corpo, media_body=midia, fields="id", **G._SHARED).execute()
-            _ESTADO["file_id"] = r.get("id")
-        _ESTADO["ultimo_erro"] = ""
-        return ""
-    except Exception as e:
-        _ESTADO["ultimo_erro"] = f"{type(e).__name__}: {str(e)[:120]}"
-        return _ESTADO["ultimo_erro"]
+    erro = salvar_bytes(NOME, serializar(base), G, mimetype="application/gzip")
+    _ESTADO["ultimo_erro"] = erro
+    return erro
 
 
 def salvar_em_fundo(base, forcar=False, salva=None):

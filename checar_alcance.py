@@ -792,6 +792,8 @@ def main():
         # para todos: guardada no Drive para sobreviver ao deploy, e a leitura
         # completa das 6h roda por tras, UMA por processo.
         "base_guardada.py:_ESTADO": "o arquivo da base do Trello no Drive e a ultima gravacao: um por processo, igual para todos",
+        "base_guardada.py:_IDS": "id no Drive de cada arquivo guardado (base do Trello, copias): da empresa, achado uma vez por processo",
+        "pre_leitura.py:_FORA": "a gravacao e a carga das copias no Drive: UMA por processo, a mesma para todos (as copias ja sao de todos)",
         "placar_core.py:_COMPLETA_FUNDO": "a leitura completa das 6h do board, por tras: UMA por processo, a mesma para todos",
         "envios_do_dia.py:_ENVIO_FINAL": "envio do ML que ja saiu (shipped/delivered): nao se rele na proxima atualizacao",
         "pouco_estoque.py:_APLICANDO": "mudanca de estoque nas contas do ML e da Shopee, que sao de todos",

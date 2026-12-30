@@ -7700,6 +7700,20 @@ MUTACOES = [
         '    derivado = None\n',
         ['python3', 'placar_core.py'],
     ),
+    (
+        'as cópias da pré-leitura voltam a nascer vazias depois do deploy (o laço não carrega as de fora)',
+        'pre_leitura.py',
+        '                        carregar_de_fora()\n',
+        '',
+        ['python3', 'pre_leitura.py'],
+    ),
+    (
+        'o pickle das cópias de fora volta a ser aberto sem conferir a assinatura',
+        'pre_leitura.py',
+        '    if not hmac.compare_digest(assinatura, hmac.new(chave, corpo, hashlib.sha256).digest()):\n        return None\n',
+        '',
+        ['python3', 'pre_leitura.py'],
+    ),
 ]
 
 
