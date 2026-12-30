@@ -19,6 +19,8 @@ O `app.py` continua chamando as mesmas funções: é reserva para quem roda
 """
 import os
 import sys
+import threading
+import time
 
 # (módulo, função) que nasce com o PROCESSO, antes da primeira sessão. O
 # auto-teste da pré-leitura confere que as duas estão aqui e que o Procfile
@@ -39,6 +41,11 @@ def ligar_threads(no_boot=None):
         lista = (tuple(tuple(x.split(".", 1)) for x in env.split(",") if x)
                  if env is not None else NO_BOOT)
     import importlib
+    try:
+        from streamlit import runtime as _rt
+        no_ar = _rt.exists()
+    except Exception:
+        no_ar = False
     ligadas = []
     for mod, fn in lista:
         try:
@@ -47,12 +54,36 @@ def ligar_threads(no_boot=None):
         except Exception as e:
             print(f"servidor: {mod}.{fn} não ligou no boot "
                   f"({type(e).__name__}: {str(e)[:120]})", flush=True)
-    print(f"servidor: no boot, {', '.join(ligadas) or 'nada'}", flush=True)
+    print(f"servidor: no boot ({'runtime no ar' if no_ar else 'ANTES do runtime'}), "
+          f"{', '.join(ligadas) or 'nada'}", flush=True)
     return ligadas
 
 
-def main(argv):
+ESPERA_RUNTIME_S = 60
+
+
+def _ligar_quando_no_ar():
+    """Espera o Streamlit criar o runtime e só então liga as threads.
+
+    POR QUE ESPERAR (30/12): ligadas ANTES do `cli.main()`, elas importam os
+    módulos enquanto o Streamlit ainda não leu os `--server.*` do Procfile. Em
+    produção o primeiro deploy assim logou «An update to the [server] config
+    option section was detected» — a configuração tinha sido lida uma vez sem
+    as flags (streamlit/config.py, `server_option_changed`). Com o runtime no
+    ar, a configuração já é a final; e é segundos depois do boot, não na 1ª
+    sessão. Sem runtime em ESPERA_RUNTIME_S, liga assim mesmo e o log diz."""
+    try:
+        from streamlit import runtime as _rt
+        t0 = time.time()
+        while not _rt.exists() and time.time() - t0 < ESPERA_RUNTIME_S:
+            time.sleep(0.2)
+    except Exception:
+        pass
     ligar_threads()
+
+
+def main(argv):
+    threading.Thread(target=_ligar_quando_no_ar, daemon=True, name="boot").start()
     from streamlit.web import cli
     sys.argv = ["streamlit", "run", *argv]
     sys.exit(cli.main())

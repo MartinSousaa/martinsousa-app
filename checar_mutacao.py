@@ -7436,6 +7436,27 @@ MUTACOES = [
         ["python3", "servidor.py", "--autoteste"],
     ),
     (
+        'o servidor volta a ligar as threads antes do runtime do Streamlit (config sem as flags) (30/12)',
+        "servidor.py",
+        [('        while not _rt.exists() and time.time() - t0 < ESPERA_RUNTIME_S:\n            time.sleep(0.2)\n', '        pass\n')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
+        'pré-leitura: o log do aquecimento volta a não dizer o erro da 1ª leitura (30/12)',
+        "pre_leitura.py",
+        [('            self.erro_aquecer = f"{type(ex).__name__}: {str(ex)[:120]}"\n', '            self.erro_aquecer = ""\n')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
+        'pré-leitura: o log do aquecimento volta a não dizer o erro da renovação (30/12)',
+        "pre_leitura.py",
+        [('                    self.erro_aquecer = (self._entradas.get(ch) or {}).get("erro", "")\n', '                    pass\n')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
         'pré-leitura: o aquecimento volta a não escrever no log (30/12)',
         "pre_leitura.py",
         [('    _log(f"aqueceu {n} de', '    (f"aqueceu {n} de')],
