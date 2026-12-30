@@ -7636,6 +7636,13 @@ MUTACOES = [
         ['python3', 'demandas.py'],
     ),
     (
+        'o cache da página Demandas volta a 5 min, e o dono olha a Fila velha (30/12: «na hora»)',
+        'demandas_tela.py',
+        'CACHE_S = 60\n',
+        'CACHE_S = 300\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
         'o motivo de falha da Fila volta a ecoar o que o GitHub respondeu (token junto) (28/12)',
         'demandas.py',
         '        return None, f"O GitHub recusou a chave do retrato ({st})."\n',
