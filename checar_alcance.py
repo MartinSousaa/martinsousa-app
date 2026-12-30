@@ -788,6 +788,10 @@ def main():
         # (a sessao que pediu): o resultado so entra na tela dele.
         "pouco_estoque.py:_LEITURA": "leitura das vendas nas contas, uma por processo, com a sessao que pediu",
         "envios_do_dia.py:_LEITURA": "os pedidos a enviar: UMA leitura por processo, a mesma para todos por 5 min",
+        # A conferencia diaria das integracoes (30/12): tokens, certificados e
+        # autorizacoes sao da EMPRESA; a faixa da Home e a mesma para todo
+        # gestor, e `disparar` recusa a segunda conferencia enquanto a 1a roda.
+        "saude_integracoes.py:_LEITURA": "conferencia das integracoes da empresa: UMA por processo a cada 24 h, a mesma para todos",
         "envios_do_dia.py:_ENVIO_FINAL": "envio do ML que ja saiu (shipped/delivered): nao se rele na proxima atualizacao",
         "pouco_estoque.py:_APLICANDO": "mudanca de estoque nas contas do ML e da Shopee, que sao de todos",
         # O indice dos anuncios (17/12) e das CONTAS, igual para todos; uma
