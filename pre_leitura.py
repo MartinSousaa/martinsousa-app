@@ -85,7 +85,7 @@ MODULOS = (
     "meta_gastos", "metas_config", "ml_ads", "nao_operacional",
     "ociosidade_ajuste", "placar_core", "produtos_grupos", "promocoes_ml", "relogio_ponto",
     "reserva_tela", "rhid_api", "saldos", "tabela_tributos", "triagem",
-    "uso_ia",
+    "uso_ia", "visao_faturamento",
 )
 
 # Verificadores que trocam a planilha por um duplo a cada cenário

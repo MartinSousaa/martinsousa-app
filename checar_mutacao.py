@@ -7738,6 +7738,27 @@ MUTACOES = [
         "    resumo = somar_pedidos(lista, ids)",
         ["python3", "bling_api.py"],
     ),
+    (
+        "a planilha do Faturamento volta a ser cache de clique (zera no deploy)",
+        "visao_faturamento.py",
+        "@_pre_leitura.copia(600)\ndef _planilha_lida():",
+        "def _planilha_lida():",
+        ["python3", "visao_faturamento.py"],
+    ),
+    (
+        "a renovacao da planilha do Faturamento com o Excel fora volta a apagar a copia boa",
+        "visao_faturamento.py",
+        "    if avisos and not fora[\"base\"] and not fora[\"consolidado\"]:\n        raise _FalhaPlanilha(fora, avisos)\n",
+        "",
+        ["python3", "visao_faturamento.py"],
+    ),
+    (
+        "os pedidos do Bling do Faturamento voltam a ser cache de clique (zera no deploy)",
+        "visao_faturamento.py",
+        "@_pre_leitura.copia(1800)\ndef _pedidos_da_conta(",
+        "def _pedidos_da_conta(",
+        ["python3", "visao_faturamento.py"],
+    ),
 ]
 
 
