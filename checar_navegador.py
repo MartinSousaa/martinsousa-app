@@ -40,7 +40,7 @@ import clique
 # visto rodar num Streamlit de verdade.
 import cronometro
 cronometro.zerar()
-aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque", "Envios", "Demandas"], horizontal=True, key="home_aba")
+aba = st.radio("Home", ["Painel", "Produtos", "Metas", "Fila", "Estoque", "Envios", "Demandas", "Promoções"], horizontal=True, key="home_aba")
 if aba == "Painel":
     # O PAINEL TEM CLIQUE PRÓPRIO, como a Home de verdade (28/10). Sem isto o
     # verificador não via o defeito: a escuta nascia na caixinha do Painel,
@@ -217,6 +217,17 @@ if aba == "Demandas":
     st.session_state["dem_passadas"] = st.session_state.get("dem_passadas", 0) + 1
     st.markdown(f"DEM_PASSADAS={{st.session_state['dem_passadas']}}")
     _DMT.pagina("Léo")
+
+if aba == "Promoções":
+    # 🏷️ PROMOÇÕES (dono, 30/12): Mercado Livre e Shopee no mesmo campo. A
+    # página de verdade com as duas telas de verdade; nada vai à rede (as
+    # leituras são botões que aqui não se clicam).
+    import auth as _auP, shopee_api as _spP, promocoes_tela as _PT
+    _auP.eh_dono = lambda u: True
+    _spP.configurado = lambda: True
+    st.session_state["promo_passadas"] = st.session_state.get("promo_passadas", 0) + 1
+    st.markdown(f"PROMO_PASSADAS={{st.session_state['promo_passadas']}}")
+    _PT.pagina("Léo")
 
 # ── A URL GUARDA ONDE A PESSOA ESTA (dono, 15/12) ────────────────────────
 #
@@ -1088,6 +1099,32 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"demandas: o filtro por área com «( )» no nome deixa 1 "
                   f"linha, sem recarga nem aviso amarelo (linhas={_ln}, recargas={len(navegou) - 1})")
+            # ── 🏷️ PROMOÇÕES: O SELETOR TROCA A PLATAFORMA SEM RECARREGAR (30/12)
+            #
+            # Mede-se o EFEITO: clicar Shopee desenha as promoções da Shopee
+            # (e não as do ML), voltar desenha o ML, clicar na plataforma já
+            # escolhida não apaga a tela — e nada recarrega.
+            pg.get_by_text("Promoções", exact=True).first.click()
+            _ate(pg, "document.body.innerText.includes('Promoções — Mercado Livre')", 15000)
+            _ml0 = "Promoções — Mercado Livre" in pg.inner_text("body")
+            _seg = lambda n: pg.locator(".st-key-promo_plat button").filter(has_text=n).first
+            _seg("Shopee").click()
+            _ate(pg, "document.body.innerText.includes('Promoções — Shopee')", 15000)
+            _b = pg.inner_text("body")
+            _shp = ("Promoções — Shopee" in _b and "Ler as promoções das duas lojas" in _b
+                    and "Promoções — Mercado Livre" not in _b)
+            _seg("Shopee").click()
+            pg.wait_for_timeout(2000)
+            _b = pg.inner_text("body")
+            _fica = "Promoções — Shopee" in _b and "Session State" not in _b
+            _seg("Mercado Livre").click()
+            _ate(pg, "document.body.innerText.includes('Promoções — Mercado Livre')", 15000)
+            _volta = "Promoções — Shopee" not in pg.inner_text("body")
+            ok = _ml0 and _shp and _fica and _volta and len(navegou) == 1
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"promoções: o seletor troca Mercado Livre ↔ Shopee, "
+                  f"clicar na já escolhida não apaga, e nada recarrega (ML={_ml0}, Shopee={_shp}, "
+                  f"fica={_fica}, volta={_volta}, recargas={len(navegou) - 1})")
             # ── A RECARGA VOLTA PARA A MESMA TELA (dono, 15/12) ──────────
             #
             # O caminho do print dele: estava em Gestão > Operacional >

@@ -7657,6 +7657,47 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    (
+        'Promoções: o link salvo «aba_op=🏷️ Promoções ML» volta a cair na primeira aba (30/12)',
+        "gestao.py",
+        [('    st.markdown("## 📦 Operacional")\n    _aba_op_renomeada()\n',
+          '    st.markdown("## 📦 Operacional")\n')],
+        None,
+        ["python3", "promocoes_tela.py", "--autoteste"],
+    ),
+    (
+        'Promoções › Shopee: a leitura das promoções volta a ler pedidos e ads (30/12)',
+        "shopee_tela.py",
+        [('    return {"promocoes": S.promocoes(credencial, "ongoing", ida)}',
+          '    return {**ler_loja(credencial, de, ate, ida), "promocoes": S.promocoes(credencial, "ongoing", ida)}')],
+        None,
+        ["python3", "shopee_tela.py"],
+    ),
+    (
+        'Promoções: o seletor deixa de trocar a plataforma (sempre o ML) (30/12)',
+        "promocoes_tela.py",
+        [('    modulo, funcao = PLATAFORMAS[esc]',
+          '    modulo, funcao = PLATAFORMAS["Mercado Livre"]')],
+        None,
+        ["python3", "promocoes_tela.py", "--autoteste"],
+    ),
+    (
+        'Promoções: clicar na plataforma já escolhida volta a desmarcar e cair no ML (navegador, 30/12)',
+        "promocoes_tela.py",
+        [('                               on_change=clique.repor_selecao, args=(CHAVE, ss[CHAVE]),',
+          '                               args=(CHAVE, ss[CHAVE]),')],
+        None,
+        ["python3", "checar_navegador.py"],
+    ),
+    (
+        'Shopee: as promoções voltam a ser desenhadas na aba 🛍️ Shopee (30/12)',
+        "shopee_tela.py",
+        [('    st.caption("As promoções e os cupons das duas lojas estão em 🏷️ Promoções › Shopee.")\n',
+          '    st.caption("Promoções em andamento: 0")\n')],
+        None,
+        ["python3", "checar_tela.py"],
+    ),
+
 ]
 
 

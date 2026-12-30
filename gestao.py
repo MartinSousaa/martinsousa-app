@@ -344,13 +344,16 @@ SUBTELAS_OPERACIONAL = {
     # deveria estar no operacional" — é trabalho da equipe, não dinheiro.
     # A trava de dono continua na própria página (`gargalos_tela.pagina`).
     "🔎 Análise de Gargalos": lambda u: _abrir_tela("gargalos_tela", u),
-    # Dono, 28/10: as promoções do ML nas quatro contas, por produto.
-    "🏷️ Promoções ML": lambda u: _abrir_tela("promocoes_ml", u),
+    # Dono, 28/10: as promoções do ML nas quatro contas, por produto. Dono,
+    # 30/12: «Promoções», com Mercado Livre e Shopee dentro (as promoções e
+    # cupons da Shopee saíram da aba 🛍️ Shopee). Link antigo: `ABAS_OP_ANTIGAS`.
+    "🏷️ Promoções": lambda u: _abrir_tela("promocoes_tela", u),
     # Dono, 17/12: «Excluir anúncios ML» virou «Anúncios» — ML e Shopee num
     # lugar só: Desativação · Reativação · Exclusão (a exclusão de 19/11 é a
     # terceira sub-aba). Trava de dono na própria página.
     "📣 Anúncios": lambda u: _abrir_tela("anuncios_tela", u),
-    # Dono, 12/11: nome na Shopee × SKU, ads e promoções das duas lojas.
+    # Dono, 12/11: nome na Shopee × SKU e ads das duas lojas (as promoções
+    # estão em 🏷️ Promoções › Shopee desde 30/12).
     "🛍️ Shopee": lambda u: _abrir_tela("shopee_tela", u),
     # Dono, 01/12: a BASE DE VENDAS preenchida pelas plataformas. Etapa 1:
     # comparar com o que já foi digitado, sem gravar. Trava de dono na tela.
@@ -358,9 +361,27 @@ SUBTELAS_OPERACIONAL = {
 }
 
 
+# Aba renomeada → nome novo. Link salvo e sessão aberta na aba antiga caem na
+# nova, e não na primeira aba (que parece defeito, e ninguém avisa que é
+# renomeação). Escrito ANTES do seletor: depois dele, a chave do widget não
+# pode mais ser escrita.
+ABAS_OP_ANTIGAS = {"🏷️ Promoções ML": "🏷️ Promoções"}
+
+
+def _aba_op_renomeada():
+    ss = st.session_state
+    _u = str(st.query_params.get("aba_op", "")).strip()
+    if _u in ABAS_OP_ANTIGAS:
+        st.query_params["aba_op"] = ABAS_OP_ANTIGAS[_u]
+    for k in ("_nav_aba_op", "_nav_aba_op__widget"):
+        if ss.get(k) in ABAS_OP_ANTIGAS:
+            ss[k] = ABAS_OP_ANTIGAS[ss[k]]
+
+
 def pagina_operacional(usuario_logado=None, navegar=None):
     """O que acontece com a mercadoria: devolução e estoque (a quebra está no Estoque)."""
     st.markdown("## 📦 Operacional")
+    _aba_op_renomeada()
     if navegar is None:
         next(iter(SUBTELAS_OPERACIONAL.values()))(usuario_logado)
         return

@@ -5772,8 +5772,22 @@ def _shopee_na_tela(conta):
         # contando as pontas, e a janela é de 28 datas (shopee_api.JANELA_ADS).
         conta("Shopee: o gasto de ads aparece (30 dias = duas janelas, uma por data de início)",
               ("Ads — gasto", "R$ 20,00") in _metricas, str(_metricas))
-        conta("Shopee: o cupom que falhou e a loja sem autorização são ditos",
-              "cupons: Shopee: error_auth" in _j and "ainda não foi autorizada" in _j, _j[:300])
+        conta("Shopee: a loja sem autorização é dita, e as promoções saíram desta aba (30/12)",
+              "ainda não foi autorizada" in _j and "Promoções em andamento" not in _j
+              and "Promoções › Shopee" in _j, _j[:300])
+        # 🏷️ Promoções › Shopee (30/12): a leitura SÓ de promoções, pela cadeia
+        # real, desenhada na página nova — o cupom que falhou continua dito.
+        _txt.clear()
+        _obt = lambda l: ((None, "Shopee 2 (LG) ainda não foi autorizada") if l == "shp2"
+                          else (("1", "k", "t", "77"), ""))
+        f.session_state["shp_promo"] = {"lidas": _spt.ler_todas(30, _agora, _obt, _ida,
+                                                                ler=_spt.ler_promocoes_loja),
+                                        "quando": "30/12 16:00"}
+        _spt.pagina_promocoes("MartinSousa")
+        _jp = " ".join(_txt)
+        conta("Promoções › Shopee: o cupom que falhou e a loja sem autorização são ditos",
+              "cupons: Shopee: error_auth" in _jp and "ainda não foi autorizada" in _jp
+              and "Promoções em andamento: 0" in _jp, _jp[:300])
     except (_Rerun, _Parou):
         conta("Shopee: a tela monta", True, "")
     except Exception as e:
@@ -5790,7 +5804,7 @@ def _shopee_na_tela(conta):
 
 
 def _promocoes_ml(conta):
-    """28/10: Operacional › Promoções ML. A leitura das quatro contas já está
+    """28/10: Operacional › Promoções › Mercado Livre (era «Promoções ML»). A leitura das quatro contas já está
     na sessão (o botão é que vai à rede) e a faixa do desconto do vendedor é
     trocada — os dois são rede. O dado tem a forma da amostra real da ML1."""
     import promocoes_ml as _pm

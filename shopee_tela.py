@@ -3,7 +3,9 @@
 Três respostas, das duas lojas, dos últimos N dias:
   1. o NOME que a Shopee mostra para cada SKU, e se o SKU existe no estoque;
   2. o gasto de ads por dia, com a venda que a Shopee atribui a ele;
-  3. as promoções e cupons em andamento.
+  3. as promoções e cupons em andamento — desde 30/12 em Operacional ›
+     🏷️ Promoções › Shopee (`pagina_promocoes`), ao lado do Mercado Livre
+     (dono: «coloque Shopee e Mercado Livre dentro do mesmo campo»).
 
 Não soma faturamento: esse vem da BASE DE VENDAS (ver `shopee_api`).
 Rede só no clique do botão. Credencial buscada na thread da tela; a thread
@@ -21,14 +23,20 @@ DIAS_PADRAO = 30
 
 
 def ler_loja(credencial, de, ate, ida=None):
-    """As três leituras de uma loja. Roda em thread: não toca session_state."""
+    """Nomes e ads de uma loja (a aba 🛍️ Shopee). Roda em thread: não toca
+    session_state. As promoções têm a leitura delas: `ler_promocoes_loja`."""
     return {"pedidos": S.pedidos(credencial, de, ate, ida),
-            "ads": S.ads_diario(credencial, de, ate, ida),
-            "promocoes": S.promocoes(credencial, "ongoing", ida)}
+            "ads": S.ads_diario(credencial, de, ate, ida)}
 
 
-def ler_todas(dias=DIAS_PADRAO, agora=None, obter=None, ida=None):
-    """{loja: {"erro": str} | {pedidos, ads, promocoes}}."""
+def ler_promocoes_loja(credencial, de, ate, ida=None):
+    """Promoções e cupons em andamento de uma loja (🏷️ Promoções › Shopee)."""
+    return {"promocoes": S.promocoes(credencial, "ongoing", ida)}
+
+
+def ler_todas(dias=DIAS_PADRAO, agora=None, obter=None, ida=None, ler=None):
+    """{loja: {"erro": str} | o que `ler` devolve} — `ler_loja` por padrão."""
+    ler = ler or ler_loja
     from concurrent.futures import ThreadPoolExecutor
     if agora is None:
         import placar_core as _pc
@@ -39,7 +47,7 @@ def ler_todas(dias=DIAS_PADRAO, agora=None, obter=None, ida=None):
 
     def _uma(l):
         cred, erro = creds[l]
-        return l, ({"erro": erro} if erro else ler_loja(cred, de, agora, ida))
+        return l, ({"erro": erro} if erro else ler(cred, de, agora, ida))
 
     with ThreadPoolExecutor(max_workers=2) as ex:
         return dict(ex.map(_uma, S.LOJAS))
@@ -63,15 +71,15 @@ def avisos_da_loja(nome, v):
     if v.get("erro"):
         return [f"**{nome}**: {v['erro']}"]
     saida = []
-    p = v["pedidos"]
+    p = v.get("pedidos") or {}
     if p.get("erro"):
         saida.append(f"**{nome}** · pedidos: {p['erro']}")
     if p.get("incompleto"):
         saida.append(f"**{nome}** · pedidos INCOMPLETOS: a leitura parou antes do fim "
                      f"({p.get('pedidos', 0)} pedidos lidos).")
-    if v["ads"].get("erro"):
+    if (v.get("ads") or {}).get("erro"):
         saida.append(f"**{nome}** · ads: {v['ads']['erro']}")
-    for tipo in ("descontos", "cupons"):
+    for tipo in ("descontos", "cupons") if "promocoes" in v else ():
         r = v["promocoes"][tipo]
         if r.get("erro"):
             saida.append(f"**{nome}** · {tipo}: {r['erro']}")
@@ -125,14 +133,14 @@ def pagina(usuario_logado=None):
     if not auth.eh_dono(usuario_logado):
         st.error("Acesso restrito ao dono do Studio.")
         return
-    st.markdown("### 🛍️ Shopee — nomes, ads e promoções")
+    st.markdown("### 🛍️ Shopee — nomes e ads")
     if not S.configurado():
         st.warning(f"A Shopee ainda não está ligada: {S.FALTA_CREDENCIAL}. "
                    "Depois, autorize as duas lojas em Gestão › Registros › Shopee.")
         return
     dados = st.session_state.get("shp_dados")
     if st.button(f"🔄 Ler as duas lojas (últimos {DIAS_PADRAO} dias)", key="shp_ler"):
-        with st.spinner("Lendo pedidos, ads e promoções das duas lojas…"):
+        with st.spinner("Lendo pedidos e ads das duas lojas…"):
             lidas = ler_todas()
             estoque = skus_do_estoque()
         st.session_state["shp_dados"] = dados = {
@@ -165,6 +173,39 @@ def pagina(usuario_logado=None):
         c3.metric("ROAS", f"{venda / gasto:.1f}" if gasto else "—")
         if dias:
             st.dataframe(linhas_ads(dias), hide_index=True, use_container_width=True)
+    st.caption("As promoções e os cupons das duas lojas estão em 🏷️ Promoções › Shopee.")
+
+
+def pagina_promocoes(usuario_logado=None):
+    """🏷️ Promoções › Shopee: promoções e cupons em andamento das duas lojas.
+    Rede só no clique; a leitura é só a das promoções (`ler_promocoes_loja`)."""
+    import auth
+    import placar_core as _pc
+    if not auth.eh_dono(usuario_logado):
+        st.error("Acesso restrito ao dono do Studio.")
+        return
+    st.markdown("### 🏷️ Promoções — Shopee")
+    if not S.configurado():
+        st.warning(f"A Shopee ainda não está ligada: {S.FALTA_CREDENCIAL}. "
+                   "Depois, autorize as duas lojas em Gestão › Registros › Shopee.")
+        return
+    dados = st.session_state.get("shp_promo")
+    if st.button("🔄 Ler as promoções das duas lojas", key="shp_promo_ler"):
+        with st.spinner("Lendo promoções e cupons das duas lojas…"):
+            lidas = ler_todas(ler=ler_promocoes_loja)
+        st.session_state["shp_promo"] = dados = {
+            "lidas": lidas, "quando": _pc.agora_br().strftime("%d/%m %H:%M")}
+    if not dados:
+        st.caption("Promoções e cupons em andamento nas duas lojas — a leitura vai à Shopee no clique.")
+        return
+    st.caption(f"Lido em {dados['quando']}.")
+    for loja, v in dados["lidas"].items():
+        nome = S.NOME_DA_LOJA[loja]
+        st.markdown(f"#### {nome}")
+        for a in avisos_da_loja(nome, v):
+            st.warning(a)
+        if v.get("erro"):
+            continue
         promo = linhas_promocoes(v["promocoes"])
         st.markdown(f"**Promoções em andamento: {len(promo)}**")
         if promo:
@@ -214,7 +255,17 @@ if __name__ == "__main__":
     lidas = ler_todas(30, AGORA, obter, ida)
     ok("credencial buscada na thread da tela", _thr and all(_thr))
     ok("loja sem autorização volta com o erro dela", lidas["shp2"] == {"erro": "Shopee 2 (LG) ainda não foi autorizada"})
-    ok("e a outra traz as três leituras", set(lidas["shp1"]) == {"pedidos", "ads", "promocoes"})
+    ok("e a outra traz nomes e ads — as promoções têm a leitura delas (30/12)",
+       set(lidas["shp1"]) == {"pedidos", "ads"})
+    _cam = []
+    _ida_c = lambda m, c, p, corpo=None: (_cam.append(c), ida(m, c, p, corpo))[1]
+    lidas_p = ler_todas(30, AGORA, obter, _ida_c, ler=ler_promocoes_loja)
+    ok("🏷️ Promoções › Shopee lê SÓ promoções e cupons: nenhum pedido, nenhum ads",
+       set(lidas_p["shp1"]) == {"promocoes"} and _cam
+       and not any("order" in c or "performance" in c for c in _cam)
+       and lidas_p["shp2"] == {"erro": "Shopee 2 (LG) ainda não foi autorizada"})
+    ok("os avisos da leitura só de promoções não quebram sem pedidos/ads",
+       avisos_da_loja("L", lidas_p["shp1"]) == [])
     ok("o aviso da loja sem autorização é dito",
        avisos_da_loja("Shopee 2 (LG)", lidas["shp2"]) == ["**Shopee 2 (LG)**: Shopee 2 (LG) ainda não foi autorizada"])
     ponte = S.nomes_por_sku(lidas["shp1"]["pedidos"]["itens"], {"PR-2"})
@@ -236,7 +287,7 @@ if __name__ == "__main__":
                                                         "no_estoque": None}])[0]["SKU"].startswith("⚠️"))
     la = linhas_ads(lidas["shp1"]["ads"]["dias"])
     ok("ads em reais, com ROAS", la[0]["Gasto"] == "R$ 10,00" and la[0]["ROAS"] == "4.5")
-    lpr = linhas_promocoes(lidas["shp1"]["promocoes"])
+    lpr = linhas_promocoes(lidas_p["shp1"]["promocoes"])
     ok("desconto e cupom na mesma tabela",
        [l["Tipo"] for l in lpr] == ["Desconto", "Cupom"] and "10%" in lpr[1]["Detalhe"]
        and "3/100" in lpr[1]["Detalhe"])
