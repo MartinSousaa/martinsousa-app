@@ -247,7 +247,7 @@ def _abrir(nome, colunas):
 @__import__("pre_leitura").copia(600)
 def carregar():
     try:
-        registros = _abrir(ABA_MOVIMENTOS, COLUNAS).get_all_records(
+        registros = __import__("sheets").para_ler(_abrir, ABA_MOVIMENTOS, COLUNAS).get_all_records(
             value_render_option="UNFORMATTED_VALUE")
     except Exception:
         return pd.DataFrame(columns=COLUNAS)
@@ -265,7 +265,7 @@ def carregar():
 def carregar_params():
     p = parametros_padrao()
     try:
-        registros = _abrir(ABA_PARAMS, ["chave", "valor"]).get_all_records(
+        registros = __import__("sheets").para_ler(_abrir, ABA_PARAMS, ['chave', 'valor']).get_all_records(
             value_render_option="UNFORMATTED_VALUE")
     except Exception:
         return p

@@ -197,7 +197,7 @@ def _aba():
 @__import__("pre_leitura").copia(600)
 def carregar():
     try:
-        registros = _aba().get_all_records(value_render_option="UNFORMATTED_VALUE")
+        registros = __import__("sheets").para_ler(_aba).get_all_records(value_render_option="UNFORMATTED_VALUE")
     except Exception:
         return pd.DataFrame(columns=COLUNAS)
     df = pd.DataFrame(registros)

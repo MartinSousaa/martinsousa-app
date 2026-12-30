@@ -133,7 +133,7 @@ def ler():
     pode derrubar a apuração, e apuração sem ele mostra o critério como não
     medido, que não reprova ninguém."""
     try:
-        return [normalizar(r) for r in _aba().get_all_records()]
+        return [normalizar(r) for r in __import__("sheets").para_ler(_aba).get_all_records()]
     except Exception:
         return []
 
@@ -251,7 +251,7 @@ if __name__ == "__main__":
        all("_aba(" not in _insp.getsource(f)
            for f in (do_mes, contar_do_periodo, normalizar, rotulo,
                      vale_no_mes, _novo_id))
-       and "_aba(" in _insp.getsource(ler))
+       and ("_aba(" in _insp.getsource(ler) or "para_ler(_aba)" in _insp.getsource(ler)))
 
     print(f"falhas: {falhas}")
     raise SystemExit(1 if falhas else 0)

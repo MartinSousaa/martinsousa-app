@@ -751,7 +751,7 @@ def _aba():
 
 
 def memoria():
-    return _aba().get_all_records(value_render_option="UNFORMATTED_VALUE")
+    return __import__("sheets").para_ler(_aba).get_all_records(value_render_option="UNFORMATTED_VALUE")
 
 
 def anotar(linhas):

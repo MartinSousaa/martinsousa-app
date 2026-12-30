@@ -447,7 +447,7 @@ def _aba():
 
 
 def ler_aba():
-    vals = _aba().get_all_values()
+    vals = __import__("sheets").para_ler(_aba).get_all_values()
     # A aba vai até P (P1 = dia da completa): toda linha vem com 16 células.
     return [(list(r) + [""] * len(COLUNAS))[:len(COLUNAS)] for r in vals[1:] if any(r)]
 
@@ -1151,5 +1151,22 @@ if __name__ == "__main__":
                            2: ({}, {"model": [{"stock_info_v2": {"shopee_stock": [{"stock": 5}]}}]})})
        == "Full Shopee: chaves do stock_info_v2 — seller_stock com estoque em 1, "
           "shopee_stock com estoque em 1, summary_info com estoque em 1")
+    # LER DUAS VEZES, ABRIR A ABA UMA (29/12, `sheets.para_ler`): a tela e o
+    # `pausar_anuncios` releem o índice; cada releitura ia 1× ao worksheet.
+    import sheets as _sh_ix
+    _ab_ix, _orig_ab_ix = [], _aba
+
+    class _WsIx:
+        def get_all_values(self):
+            return [list(COLUNAS), ["ml1", "MLB1"] + [""] * (len(COLUNAS) - 2)]
+    _aba = lambda: (_ab_ix.append(1), _WsIx())[1]
+    try:
+        _sh_ix._ABAS_LEITURA.clear()
+        _l1, _l2 = ler_aba(), ler_aba()
+    finally:
+        _aba = _orig_ab_ix
+        _sh_ix._ABAS_LEITURA.clear()
+    ok(f"ler_aba: duas leituras, UMA abertura da aba ({len(_ab_ix)}), e a linha lida nas duas",
+       len(_ab_ix) == 1 and _l1 == _l2 and _l1 and _l1[0][:2] == ["ml1", "MLB1"])
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)

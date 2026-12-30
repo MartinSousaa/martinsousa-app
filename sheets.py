@@ -207,8 +207,13 @@ TTL_ABA_LEITURA_S = 1800
 _ABAS_LEITURA = {}
 
 
-def para_ler(abrir, agora=None):
-    """A aba que `abrir()` devolve, guardada por processo para LEITURA."""
+def para_ler(abrir, *args, agora=None):
+    """A aba que `abrir(*args)` devolve, guardada por processo para LEITURA.
+    `args` (29/12): o `_aba(nome)` e o `_abrir(nome, colunas)` — cada aba
+    é uma entrada. O `_aba` que arruma o cabeçalho (29/12, a auditoria do
+    Testador) também passa por aqui: a arrumação roda na 1ª leitura do
+    processo e em toda ESCRITA, que chama o `_aba()` direto; ler de novo não
+    precisa dela."""
     import time
     t = (agora or time.monotonic)()
     # A entrada só vale para o MESMO `abrir` e a MESMA função `planilha`
@@ -218,60 +223,69 @@ def para_ler(abrir, agora=None):
     # `planilha` NÃO é chamada aqui: chamar levaria o auto-teste à planilha
     # de verdade (`checar_autoteste`, 28/12).
     chave = f"{getattr(abrir, '__module__', '')}.{getattr(abrir, '__qualname__', '')}"
+    if args:
+        chave += "|" + repr(args)
     e = _ABAS_LEITURA.get(chave)
     if (e is not None and e[2] is abrir and e[3] is planilha
             and t - e[0] < TTL_ABA_LEITURA_S):
         return e[1]
-    aba = abrir()
+    aba = abrir(*args)
     _ABAS_LEITURA[chave] = (t, aba, abrir, planilha)
     return aba
 
 
-def abas_sem_para_ler(raiz="."):
-    """[arquivo:linha] de leitor com `cache_data` que chama `_aba().get_all_*`
-    quando o `_aba` do módulo é SIMPLES: sem `cache_resource` e sem nada além
-    de abrir a aba (ou criá-la, no ramo de aba inexistente). Por AST."""
+# O que ainda abre a aba a cada leitura, por arquivo:função — a base SÓ DESCE.
+# estoque.py é do Operacional (`_ler`, 1 worksheet por aba, 3 por
+# `carregar_agora`): ele liga junto com a pré-leitura do estoque.
+SEM_PARA_LER_PENDENTES = {"estoque.py:_ler"}
+
+
+def leitores_sem_para_ler(raiz="."):
+    """[(arquivo, função, linha)] de TODA função que lê `X(...).get_all_*`
+    quando `X` é uma função do módulo que chama `.worksheet(` (sem
+    `cache_resource`): com ou sem argumento, com ou sem arrumação de
+    cabeçalho, com ou sem cache (29/12, a auditoria do Testador: a guarda de
+    28/12 só via `_aba()` sem argumento, sem cabeçalho e com `cache_data`, e
+    11 leitores seguiam com 2 idas ao Google por leitura). Por AST."""
     import ast
     import os
-    ef = {"row_values", "update", "add_cols", "update_cell", "append_row",
-          "append_rows", "garantir_colunas", "resize", "batch_update",
-          "col_values", "insert_row"}
     fora = []
     for nome in sorted(os.listdir(raiz)):
-        if not nome.endswith(".py") or nome.startswith("checar_") or nome in ("estoque.py",):
+        if not nome.endswith(".py") or nome.startswith("checar_"):
             continue
         try:
             arv = ast.parse(open(os.path.join(raiz, nome), encoding="utf-8").read())
         except Exception:
             continue
-        simples = set()
+        abridores = set()
         for n in arv.body:
-            if isinstance(n, ast.FunctionDef) and n.name.startswith("_aba") and not n.args.args:
-                if any("cache_resource" in ast.unparse(d) for d in n.decorator_list):
-                    continue
-                corpo = ast.parse(ast.unparse(n))
-                for t in ast.walk(corpo):
-                    if isinstance(t, ast.Try):
-                        t.handlers = []
-                chamadas = {c.func.attr for c in ast.walk(corpo)
-                            if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)}
-                chamadas |= {c.func.id for c in ast.walk(corpo)
-                             if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
-                if "worksheet" in chamadas and not (chamadas & ef):
-                    simples.add(n.name)
+            if (isinstance(n, ast.FunctionDef)
+                    and not any("cache_resource" in ast.unparse(d) for d in n.decorator_list)
+                    and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                            and c.func.attr == "worksheet" for c in ast.walk(n))):
+                abridores.add(n.name)
+        if not abridores:
+            continue
         for n in ast.walk(arv):
-            if not (isinstance(n, ast.FunctionDef)
-                    and any(("cache_data" in ast.unparse(d) or "pre_leitura" in ast.unparse(d))
-                            for d in n.decorator_list)):
+            if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for c in ast.walk(n):
                 if (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
                         and c.func.attr in ("get_all_records", "get_all_values")
                         and isinstance(c.func.value, ast.Call)
                         and isinstance(c.func.value.func, ast.Name)
-                        and c.func.value.func.id in simples):
-                    fora.append(f"{nome}:{c.lineno}")
+                        and c.func.value.func.id in abridores):
+                    fora.append((nome, n.name, c.lineno))
     return fora
+
+
+def abas_sem_para_ler(raiz="."):
+    """(fora, pendentes_resolvidos): os leitores sem `para_ler` que não estão
+    na base, e os da base que já foram resolvidos (têm de sair dela)."""
+    achados = leitores_sem_para_ler(raiz)
+    nomes = {f"{a}:{f}" for a, f, _l in achados}
+    fora = [f"{a}:{l} ({f})" for a, f, l in achados if f"{a}:{f}" not in SEM_PARA_LER_PENDENTES]
+    return fora, sorted(SEM_PARA_LER_PENDENTES - nomes)
 
 
 # ── Conferência ──────────────────────────────────────────────────────────────
@@ -446,8 +460,121 @@ if __name__ == "__main__":
     # um `_aba()` simples (sem cache_resource, sem nada além de abrir/criar)
     # tem de passar por `para_ler`. Os `_aba` que ARRUMAM o cabeçalho a cada
     # chamada ficam de fora de propósito (a arrumação acontece na leitura).
-    _faltam = abas_sem_para_ler(_raiz_s)
-    ok(f"todo leitor com cache de aba simples passa por para_ler: {_faltam}", not _faltam)
+    _faltam, _resolvidos = abas_sem_para_ler(_raiz_s)
+    ok(f"todo leitor de aba passa por para_ler (com argumento, com cabeçalho, com ou sem cache): {_faltam}",
+       not _faltam)
+    ok(f"a base SEM_PARA_LER_PENDENTES só desce — já resolvidos, tirar dela: {_resolvidos}", not _resolvidos)
+    # A guarda VÊ os três formatos que a de 28/12 não via (o código, não a frase).
+    import tempfile as _tf_s
+    with _tf_s.TemporaryDirectory() as _d_s:
+        open(_os_s.path.join(_d_s, "x_t.py"), "w", encoding="utf-8").write(
+            "def _aba():\n    a = pl.worksheet('x')\n    a.row_values(1)\n    return a\n"
+            "def _abrir(n, c):\n    return pl.worksheet(n)\n"
+            "def ler():\n    return _aba().get_all_records()\n"
+            "def ler2():\n    return _abrir('a', []).get_all_values()\n"
+            "def ok_():\n    return para_ler(_abrir, 'a', []).get_all_values()\n")
+        _v = {f for _a, f, _l in leitores_sem_para_ler(_d_s)}
+    ok(f"a guarda vê _aba com cabeçalho, _abrir com argumento e leitor sem cache: {_v}",
+       _v == {"ler", "ler2"})
+    # COM ARGUMENTO: cada aba é uma entrada; a mesma aba, uma abertura.
+    _ab_arg = []
+
+    def _abrir_arg(nome, cols):
+        _ab_arg.append(nome)
+        return "ABA " + nome
+    _ABAS_LEITURA.clear()
+    _r1 = para_ler(_abrir_arg, "A", ["c"])
+    para_ler(_abrir_arg, "A", ["c"])
+    _r2 = para_ler(_abrir_arg, "B", ["c"])
+    _ABAS_LEITURA.clear()
+    ok(f"para_ler com argumento: A duas vezes e B uma = 2 aberturas, cada uma a sua aba ({_ab_arg})",
+       _ab_arg == ["A", "B"] and _r1 == "ABA A" and _r2 == "ABA B")
+
+    # A CADEIA REAL DOS 24 (29/12, pedido da Triagem): uma planilha FALSA que
+    # conta as idas ao Google, e os leitores de verdade, com os argumentos que
+    # as telas passam. A 2ª leitura vencida (o cache do dado jogado fora) não
+    # pode abrir a aba nem reler o cabeçalho: 0 idas.
+    class _WsConta:
+        def __init__(self, cont):
+            self.cont = cont
+
+        def row_values(self, *a, **k):
+            self.cont.append("row_values")
+            return []
+
+        def get_all_records(self, *a, **k):
+            return []
+
+        def get_all_values(self, *a, **k):
+            return []
+
+        def __getattr__(self, nome):          # update, add_cols, append_row…
+            def _f(*a, **k):
+                self.cont.append(nome)
+            return _f
+
+    class _PlConta:
+        def __init__(self):
+            self.cont = []
+
+        def worksheet(self, nome):
+            self.cont.append("worksheet")
+            return _WsConta(self.cont)
+
+        def add_worksheet(self, **k):
+            self.cont.append("add_worksheet")
+            return _WsConta(self.cont)
+    import importlib as _il_s
+    try:
+        import pre_leitura as _pre_s
+        _pre_deslig = _pre_s.DESLIGADA["v"]
+        _pre_s.DESLIGADA["v"] = True          # cada chamada é uma leitura vencida
+    except Exception:
+        _pre_s = None
+    _LEITORES_S = [("ajustes", "carregar", ()), ("assinaturas", "carregar", ()),
+                   ("bling_api", "_ler_da_planilha", ("bling1",)),
+                   ("colaboradores", "carregar", ()), ("colaboradores", "carregar_taxas", ()),
+                   ("custo_fixo", "carregar", ("custo_fixo",)), ("devolucoes", "_do_studio", ()),
+                   ("folha_mes", "ajustes_do_mes", (2026, 12)),
+                   ("folha_mes", "domingos_marcados", (2026, 12)),
+                   ("folha_salarial", "carregar", ()), ("headcount", "carregar", ()),
+                   ("headcount", "carregar_params", ()), ("holerite", "assinaturas", (2026, 12)),
+                   ("indice_anuncios", "ler_aba", ()), ("lancamentos", "carregar", ()),
+                   ("lancamentos", "carregar_ou_erro", ()), ("nao_operacional", "carregar", ()),
+                   ("ocorrencias", "ler", ()), ("pausar_anuncios", "memoria", ()),
+                   ("pouco_estoque", "ler_estado", ()), ("pouco_estoque", "ler_log", ()),
+                   ("promocoes_auto", "carregar_regras", ()), ("promocoes_auto", "carregar_vistos", ()),
+                   ("promocoes_auto", "carregar_log", ())]
+    _segunda_s, _primeira_s = {}, {}
+    # Os leitores chamam `sheets.planilha()` pelo módulo IMPORTADO, que não é
+    # este `__main__`: a troca e o registro das abas são os DELE.
+    _shm = _il_s.import_module("sheets")
+    _orig_pl_c = _shm.planilha
+    try:
+        for _m_s, _f_s, _a_s in _LEITORES_S:
+            _fn_s = getattr(_il_s.import_module(_m_s), _f_s)
+            _pl_c = _PlConta()
+            _shm.planilha = lambda _p=_pl_c: _p
+            _shm._ABAS_LEITURA.clear()
+            for _vez in (1, 2):
+                if hasattr(_fn_s, "clear"):
+                    _fn_s.clear()
+                _n0 = len(_pl_c.cont)
+                try:
+                    _fn_s(*_a_s)
+                except Exception:
+                    pass
+                (_primeira_s if _vez == 1 else _segunda_s)[f"{_m_s}.{_f_s}"] = _pl_c.cont[_n0:]
+    finally:
+        _shm.planilha = _orig_pl_c
+        _shm._ABAS_LEITURA.clear()
+        if _pre_s is not None:
+            _pre_s.DESLIGADA["v"] = _pre_deslig
+    _abriu_s = [k for k, v in _primeira_s.items() if "worksheet" not in v]
+    ok(f"os 24 leitores reais: a 1ª leitura abre a aba (a planilha falsa foi alcançada): {_abriu_s}",
+       not _abriu_s)
+    _idas_s = {k: v for k, v in _segunda_s.items() if v}
+    ok(f"os 24 leitores reais: a 2ª leitura vencida vai 0 vezes ao Google: {_idas_s}", not _idas_s)
 
     print("\nfalhas:", falhas)
     sys.exit(1 if falhas else 0)
