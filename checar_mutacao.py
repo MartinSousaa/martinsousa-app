@@ -7401,6 +7401,27 @@ MUTACOES = [
         ["python3", "pre_leitura.py"],
     ),
     (
+        'pré-leitura: o aquecimento volta a não escrever no log (30/12)',
+        "pre_leitura.py",
+        [('    _log(f"aqueceu {n} de', '    (f"aqueceu {n} de')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
+        'pré-leitura: a 1ª falha de uma cópia volta a não chegar ao log (30/12)',
+        "pre_leitura.py",
+        [('        if e["falhas"] == 1:\n', '        if False:\n')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
+        'pré-leitura: renovação que falha no aquecimento volta a contar como aquecida (30/12)',
+        "pre_leitura.py",
+        [('                ok = self._renovar(ch, e)\n', '                ok = self._renovar(ch, e) or True\n')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
         'limpar Metas volta a não sujar a cópia renovada (29/12)',
         "caches.py",
         [('    return (type(obj).__name__ in ("CachedFunc", "Copia")', '    return (type(obj).__name__ in ("CachedFunc",)')],
