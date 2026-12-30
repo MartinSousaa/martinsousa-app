@@ -831,7 +831,6 @@ def main():
         "pre_leitura.py:_REGISTRO": "as leituras com copia (uma por funcao decorada), iguais para todos",
         "bling_api.py:_CACHE": "token do Bling, da conta e nao da pessoa",
         "bling_api.py:_CANAIS_CACHE": "canais de venda da conta",
-        "bling_api.py:_MES_CACHE": "faturamento do mes, com chave de mes",
         "bling_api.py:_SITUACOES_CACHE": "situacoes de pedido da conta",
         "imagem.py:_DESCRICAO_CACHE": "descricao de visao, com chave do produto",
         # A COPY CORRIGIDA TEM DE SER DO PROCESSO, e nao da sessao: quem a

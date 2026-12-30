@@ -78,7 +78,7 @@ PAUSA_S = 1.5
 # do primeiro clique o que nenhuma tela importou ainda. O auto-teste reprova
 # módulo que usa `@copia` e não está aqui, e nome aqui que não usa.
 MODULOS = (
-    "abonos", "ajustes", "assinaturas", "atividades", "auth", "cheques",
+    "abonos", "ajustes", "assinaturas", "atividades", "auth", "bling_api", "cheques",
     "colaboradores", "colunas_config", "comprovantes", "consulta_anuncio",
     "custo_fixo", "custo_real", "equipe_config", "fatura_ml", "favorecidos",
     "financeiro", "folha_salarial", "headcount", "lancamentos", "lembretes",
