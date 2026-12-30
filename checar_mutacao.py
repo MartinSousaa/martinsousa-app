@@ -3902,8 +3902,8 @@ MUTACOES = [
     (
         "a leitura completa das 6h deixa de acontecer",
         "placar_core.py",
-        '    if base["completa_em"] < _ultima_leitura_completa_devida(agora_dt):\n        return None, "leitura completa das 6h"\n',
-        "",
+        '    if base["completa_em"] < _ultima_leitura_completa_devida(agora_dt):\n',
+        '    if False:\n',
         ["python3", "placar_core.py"],
     ),
     (
@@ -7661,8 +7661,8 @@ MUTACOES = [
     (
         'o clique no meio do aquecimento volta a abrir uma 2ª leitura de 120 dias do Trello (sem a trava)',
         'placar_core.py',
-        '    with _TRAVA_CRU:\n',
-        '    if True:\n',
+        '    with _TRAVA_CRU:\n        # Quem esperou a trava',
+        '    if True:\n        # Quem esperou a trava',
         ['python3', 'placar_core.py'],
     ),
     (
@@ -7689,7 +7689,7 @@ MUTACOES = [
     (
         'a base guardada volta a criar um arquivo novo a cada gravação (o Drive acumula cópias)',
         'base_guardada.py',
-        '        fid = _achar(G)\n        svc = G.service()\n',
+        '        fid = _achar(G, nome)\n        svc = G.service()\n',
         '        fid = None\n        svc = G.service()\n',
         ['python3', 'base_guardada.py'],
     ),
