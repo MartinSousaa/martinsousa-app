@@ -7657,6 +7657,27 @@ MUTACOES = [
         None,
         ["python3", "estoque.py"],
     ),
+    (
+        'Reativacao: a confirmacao do «Programar os sem data» volta a nascer depois da lista, fora da tela (30/12)',
+        "anuncios_tela.py",
+        [('        if armado and armado[0] == "sem_data":\n'
+          '            # A confirmação nasce NO LUGAR do bloco',
+          '        if False:\n'
+          '            # A confirmação nasce NO LUGAR do bloco')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
+    (
+        'Reativacao: com o filtro vazio, o armado volta a ficar escondido sem «Voltar» (30/12)',
+        "anuncios_tela.py",
+        [('            st.caption("Nada no filtro.")\n'
+          '            if armado:                   # armado nunca fica escondido sem «Voltar»\n',
+          '            st.caption("Nada no filtro.")\n'
+          '            if False:\n')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
+
 ]
 
 
