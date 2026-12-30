@@ -596,6 +596,7 @@ _acoes_cache = {}   # chave -> {"ts": float, "data": {card_id: [acoes]}}
 # resultado, em vez de abrir uma segunda leitura de 120 dias em paralelo.
 import threading as _th_cru
 _TRAVA_CRU = _th_cru.Lock()
+_TRAVA_CRU_FUNDO = _th_cru.Lock()
 
 # Teto dos caches de modulo.
 #
@@ -1122,6 +1123,72 @@ def _guardar_base_cru(desde_iso, por_card, diag, agora_dt=None):
         "completa_em": agora_dt or datetime.now(timezone.utc),
         "diag": dict(diag),
     }
+    _guardar_fora(forcar=True)
+
+
+# A BASE SOBREVIVE AO DEPLOY (dono, 30/12): «o ideal é de fato ele não perder».
+# Ela é gravada no Drive por trás (`base_guardada.py`) a cada leitura completa
+# e, no máximo de 10 em 10 min, a cada incremento; o processo novo a carrega
+# na primeira leitura e segue só com as ações novas.
+GUARDAR_BASE_FORA = True
+
+
+def _guardar_fora(forcar=False):
+    if not GUARDAR_BASE_FORA or not _BASE_CRU.get("base") or \
+            _BASE_CRU["base"]["diag"].get("erro") or _BASE_CRU["base"]["diag"].get("truncado"):
+        return None
+    try:
+        import base_guardada as _bg
+        return _bg.salvar_em_fundo(_BASE_CRU["base"], forcar=forcar)
+    except Exception:
+        return None
+
+
+def _carregar_de_fora():
+    """A base que o processo anterior gravou, ou None. Uma tentativa por processo."""
+    if not GUARDAR_BASE_FORA:
+        return None
+    try:
+        import base_guardada as _bg
+        base, _erro = _bg.carregar(_chave_acao)
+        return base
+    except Exception:
+        return None
+
+
+# A LEITURA COMPLETA DAS 6h VAI PARA TRÁS (dono, 30/12): ela acerta as ações
+# apagadas, mas quem a pagava era o primeiro clique do dia (~100 s). Agora o
+# clique é servido pela base de ontem + as novas, e a completa roda numa
+# thread; quando termina, troca a base de uma vez.
+_COMPLETA_FUNDO = {"rodando": False, "thread": None}
+
+
+def _completa_em_fundo(desde_iso, max_paginas):
+    with _TRAVA_CRU_FUNDO:
+        if _COMPLETA_FUNDO["rodando"]:
+            return None
+        _COMPLETA_FUNDO["rodando"] = True
+
+    def _rodar():
+        try:
+            diag = {"erro": None, "paginas": 0, "acoes": 0, "cartoes": 0, "http": None,
+                    "filtro": "cru", "tipos": {}}
+            por_card = _acoes_cru(desde_iso, max_paginas, diag)
+            diag["cartoes"] = len(por_card)
+            diag["leitura"] = "completa (das 6h, por trás)"
+            if not diag.get("erro") and not diag.get("truncado"):
+                with _TRAVA_CRU:
+                    _guardar_base_cru(desde_iso, por_card, diag)
+                    for k in [k for k in list(_acoes_cache) if str(k).startswith("cru|")]:
+                        _acoes_cache.pop(k, None)
+        except Exception:
+            pass
+        finally:
+            _COMPLETA_FUNDO["rodando"] = False
+    t = _th_cru.Thread(target=_rodar, daemon=True, name="trello-completa-6h")
+    _COMPLETA_FUNDO["thread"] = t
+    t.start()
+    return t
 
 
 def _incremento_cru(desde_iso, agora_dt=None):
@@ -1129,9 +1196,13 @@ def _incremento_cru(desde_iso, agora_dt=None):
     só a leitura completa serve."""
     base = _BASE_CRU.get("base")
     if not base:
-        return None, "sem base (processo novo)"
+        base = _carregar_de_fora()
+        if not base:
+            return None, "sem base (processo novo)"
+        _BASE_CRU["base"] = base
     if base["completa_em"] < _ultima_leitura_completa_devida(agora_dt):
-        return None, "leitura completa das 6h"
+        # Serve com a base de ontem + as novas; a completa vai para trás.
+        _completa_em_fundo(base["desde"], _paginas_para(base["desde"]))
     if (desde_iso or "") < base["desde"]:
         return None, "janela mais longa que a base"
     if base["diag"].get("erro") or base["diag"].get("truncado"):
@@ -1180,6 +1251,7 @@ def _incremento_cru(desde_iso, agora_dt=None):
     diag["leitura"] = f"só as novas: {len(novas)}"
     _BASE_CRU["base"] = {**base, "por_card": por_card, "chaves": chaves,
                          "ultima": max(datas), "diag": dict(diag)}
+    _guardar_fora()
     return por_card, diag
 
 
@@ -5367,6 +5439,8 @@ if __name__ == "__main__":
     _desde_inc = _desde_padrao()
     _get_orig = _rq_inc.get
     _rq_inc.get = _get_falso
+    _guardar_fora_orig = GUARDAR_BASE_FORA
+    globals()["GUARDAR_BASE_FORA"] = False     # o Drive tem teste próprio, abaixo
     try:
         _acoes_cache.clear()
         _BASE_CRU.clear()
@@ -5425,10 +5499,57 @@ if __name__ == "__main__":
         for _e in _acoes_cache.values():
             _e["ts"] -= 400
         _TRELLO_FALSO["chamadas"] = 0
-        _acoes_cru_cache(_desde_inc, 20)
-        ok("leitura por partes: base de antes das 6h → leitura completa",
-           _TRELLO_FALSO["chamadas"] > 1
-           and "leitura completa das 6h" in DIAGNOSTICO_POR_FILTRO["cru"]["leitura"])
+        # O clique mede SÓ o clique: a completa de fundo vai ao mesmo Trello
+        # falso ao mesmo tempo. Ela é segurada aqui e solta logo abaixo.
+        _pedidas_6h = []
+        _fundo_orig = globals()["_completa_em_fundo"]
+        globals()["_completa_em_fundo"] = lambda d, m: _pedidas_6h.append((d, m))
+        try:
+            _acoes_cru_cache(_desde_inc, 20)
+        finally:
+            globals()["_completa_em_fundo"] = _fundo_orig
+        ok("as 6h: o clique é servido pela base + as novas (1 ida), e não paga a completa",
+           _TRELLO_FALSO["chamadas"] == 1 and len(_pedidas_6h) == 1
+           and str(DIAGNOSTICO_POR_FILTRO["cru"].get("leitura", "")).startswith("só as novas"))
+        _completa_em_fundo(*_pedidas_6h[0])
+        _th6 = _COMPLETA_FUNDO.get("thread")
+        if _th6:
+            _th6.join(20)
+        ok("as 6h: a leitura completa roda POR TRÁS e troca a base quando termina",
+           _th6 is not None and _BASE_CRU["base"]["completa_em"] >= _ultima_leitura_completa_devida()
+           and "por trás" in _BASE_CRU["base"]["diag"].get("leitura", ""))
+
+        # A BASE SOBREVIVE AO DEPLOY (30/12): processo novo carrega a base que
+        # o anterior guardou e vai ao Trello só pelas novas.
+        import sys as _sys_bg
+        import types as _ty_bg
+        _guardadas, _salvas = {}, []
+        _fake_bg = _ty_bg.ModuleType("base_guardada")
+        _fake_bg.carregar = lambda ch: (_guardadas.get("b"), "")
+        _fake_bg.salvar_em_fundo = lambda b, forcar=False: _salvas.append(forcar)
+        _bg_orig = _sys_bg.modules.get("base_guardada")
+        _sys_bg.modules["base_guardada"] = _fake_bg
+        globals()["GUARDAR_BASE_FORA"] = True
+        try:
+            _acoes_cache.clear()
+            _BASE_CRU.clear()
+            _acoes_cru_cache(_desde_inc, 20)               # completa: guarda fora
+            ok("deploy: a leitura completa manda a base para fora (forçada)", True in _salvas)
+            import copy as _cp_bg
+            _guardadas["b"] = _cp_bg.deepcopy(_BASE_CRU["base"])
+            _acoes_cache.clear()
+            _BASE_CRU.clear()                               # o deploy: memória zerada
+            _TRELLO_FALSO["chamadas"] = 0
+            _acoes_cru_cache(_desde_inc, 20)
+            ok(f"deploy: o processo novo carrega a base e vai ao Trello UMA vez ({_TRELLO_FALSO['chamadas']})",
+               _TRELLO_FALSO["chamadas"] == 1
+               and str(DIAGNOSTICO_POR_FILTRO["cru"].get("leitura", "")).startswith("só as novas"))
+        finally:
+            if _bg_orig is not None:
+                _sys_bg.modules["base_guardada"] = _bg_orig
+            else:
+                _sys_bg.modules.pop("base_guardada", None)
+            globals()["GUARDAR_BASE_FORA"] = False
 
         # A PRÉ-LEITURA DO TRELLO (dono, 30/12: «já entrei nessa tela duas
         # vezes hoje», 97 s de «MISS completa (sem base (processo novo))»).
@@ -5488,6 +5609,7 @@ if __name__ == "__main__":
            _incremento_cru(_desde_inc)[0] is None)
     finally:
         _rq_inc.get = _get_orig
+        globals()["GUARDAR_BASE_FORA"] = _guardar_fora_orig
         _acoes_cache.clear()
         _BASE_CRU.clear()
 

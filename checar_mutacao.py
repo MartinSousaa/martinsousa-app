@@ -7672,6 +7672,27 @@ MUTACOES = [
         '',
         ['python3', 'pre_leitura.py'],
     ),
+    (
+        'deploy: o processo novo volta a não carregar a base guardada e relê 120 dias do Trello no clique',
+        'placar_core.py',
+        '        base = _carregar_de_fora()\n',
+        '        base = None\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'a leitura completa das 6h volta para dentro do primeiro clique do dia (~100 s)',
+        'placar_core.py',
+        '        _completa_em_fundo(base["desde"], _paginas_para(base["desde"]))\n',
+        '        return None, "leitura completa das 6h"\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'a base guardada volta a criar um arquivo novo a cada gravação (o Drive acumula cópias)',
+        'base_guardada.py',
+        '        fid = _achar(G)\n        svc = G.service()\n',
+        '        fid = None\n        svc = G.service()\n',
+        ['python3', 'base_guardada.py'],
+    ),
 ]
 
 
