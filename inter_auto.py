@@ -304,7 +304,8 @@ if __name__ == "__main__" and "--autoteste" in sys.argv:
                               "Procfile"), encoding="utf-8").read()
     ok("o Procfile sobe a busca automática junto com o Studio",
        "python inter_auto.py &" in _proc
-       and _proc.index("python inter_auto.py &") < _proc.index("streamlit run"))
+       # 30/12: o Studio sobe por `servidor.py` (pré-leitura no boot)
+       and _proc.index("python inter_auto.py &") < _proc.index("python servidor.py app.py"))
 
     print(f"\nfalhas: {falhas}")
     sys.exit(1 if falhas else 0)

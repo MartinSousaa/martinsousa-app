@@ -75,7 +75,10 @@ try:
 except Exception:
     pass   # a vigia é apoio: falhar aqui não pode impedir o Studio de abrir
 
-# A PRÉ-LEITURA (29/12): a thread que lê antes do clique nasce aqui, antes de
+# A PRÉ-LEITURA (29/12): em produção ela e a vigia nascem no BOOT, pelo
+# `servidor.py` (Procfile, 30/12) — este script só roda quando alguém abre uma
+# sessão. A chamada daqui é reserva para `streamlit run app.py` sem o Procfile,
+# e não abre segunda thread. Ela nasce aqui, antes de
 # qualquer st.stop(), pelo mesmo motivo da vigia — depois de um deploy com só a
 # TV aberta, a leitura das 6h e a do deploy não podem esperar alguém logar.
 try:
