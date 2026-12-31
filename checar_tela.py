@@ -5585,7 +5585,18 @@ def _meu_desempenho(conta):
         for _k in ("markdown", "error", "warning", "success", "caption", "info"):
             setattr(f2, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
         _md.st = f2
-        _md.pagina("Beatriz")
+        # O PEDIDO DE ABONO NO MESMO DUPLO DA TELA (31/12): estas passadas usam
+        # o dia de HOJE, e no último dia do mês o `_quadro_de_fechamento` abre
+        # o pedido — que é desenhado pelo `analise_metas`. Com o `st` dele num
+        # duplo antigo, as passadas f2 e f3 registravam a mesma chave no MESMO
+        # registro (`pab_d_beatriz51` «repetida»), alarme falso que só o dia
+        # 31 mostra. Uma passada, um duplo, como em produção.
+        _g_am_st2 = _am_md.st
+        _am_md.st = f2
+        try:
+            _md.pagina("Beatriz")
+        finally:
+            _am_md.st = _g_am_st2
         _j2 = " ".join(_txt)
         # A FOLGA DO DIA (dono, 17/12): sem ociosidade somada hoje, o aviso é
         # DISCRETO — o vermelho era o alarme falso de quem parou 5 minutos.
@@ -5612,7 +5623,12 @@ def _meu_desempenho(conta):
         for _k in ("markdown", "error", "warning", "success", "caption", "info"):
             setattr(f3, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
         _md.st = f3
-        _md.pagina("Beatriz")
+        _g_am_st3 = _am_md.st
+        _am_md.st = f3                        # o pedido no duplo DESTA passada (31/12)
+        try:
+            _md.pagina("Beatriz")
+        finally:
+            _am_md.st = _g_am_st3
         _j3 = " ".join(_txt)
         conta("Meu desempenho: estourada a folga do dia, volta a frase do dono",
               "Ociosidade detectada e sendo contabilizada" in _j3
