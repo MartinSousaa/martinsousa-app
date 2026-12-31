@@ -358,7 +358,7 @@ def planilha(res):
 
 
 def bloco(st):
-    """O expander na tela 🏷️ Promoções ML. Rede só no clique."""
+    """O expander na tela 🏷️ Promoções › Mercado Livre. Rede só no clique."""
     import placar_core as _pc
     with st.expander("📜 Promoções dos últimos 90 dias — baixar planilha"):
         st.caption("O ML não guarda promoção encerrada. A planilha junta: vendas com "
