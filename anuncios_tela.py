@@ -2549,6 +2549,56 @@ if __name__ == "__main__":
     ok("programada: filtro por operação e por dia",
        len(filtrar_rp(_prg, [_op], [])) == 2 and [r["item"] for r in filtrar_rp(_prg, [], ["02/01/2027"])]
        == ["22912345678"] and filtrar_rp(_prg, ["outra"], []) == [])
+    # A CONFIRMAÇÃO À VISTA (30/12, navegador real: «Programar os sem data»
+    # escondia o bloco e a confirmação nascia ~1.600 px abaixo, depois da
+    # lista — o dono via só a tabela e os filtros). O `_rp_bloco` DE VERDADE,
+    # com a memória dos escritores reais, num duplo que grava a ORDEM do que
+    # se desenha: armado o «sem data», «Confirma?» vem antes dos filtros e da
+    # lista; e com o filtro vazio, nada armado fica sem «Voltar».
+    class _StRp:
+        def __init__(s):
+            s.session_state, s.ordem = {}, []
+        def __getattr__(s, nome):
+            def _f(*a, **k):
+                s.ordem.append((nome, str(a[0]) if a else str(k.get("label", ""))))
+                if nome == "columns":
+                    n = a[0] if isinstance(a[0], int) else len(a[0])
+                    return [s] * n
+                if nome == "selectbox":
+                    return list(a[1])[0] if len(a) > 1 and list(a[1]) else None
+                if nome == "multiselect":
+                    return []
+                if nome in ("date_input", "time_input"):
+                    return s.session_state.get(k.get("key"))
+                return False
+            return _f
+        def expander(s, *a, **k):
+            s.ordem.append(("expander", str(a[0])))
+            return contextlib.nullcontext()
+    import contextlib
+    _st_real, _ed_real = st, _editor_por_id
+    _drp = _StRp()
+    try:
+        globals()["st"] = _drp
+        globals()["_editor_por_id"] = lambda *a, **k: _drp.ordem.append(("editor", "lista"))
+        _drp.session_state["anu_rp_armado"] = ("sem_data", "Shopee desativação fim de ano 2026",
+                                               "01/01/2027 15:00")
+        _rp_bloco(_msd, _ag, "Léo")
+        _o = [n for n, _ in _drp.ordem]
+        _ic = next((i for i, (n, t) in enumerate(_drp.ordem) if n == "warning" and t.startswith("Confirma?")), None)
+        _lim = min([i for i, n in enumerate(_o) if n in ("multiselect", "editor")] or [len(_o)])
+        ok("reativação: armado o «sem data», a confirmação nasce NO LUGAR do bloco — antes dos filtros e da lista",
+           _ic is not None and _ic < _lim and "Voltar" in [t for n, t in _drp.ordem if n == "button"])
+        _drp.ordem.clear()
+        _drp.session_state.pop("anu_rp_armado")
+        _drp.session_state["anu_rp_ops"] = ["operação que não existe"]
+        _drp.session_state["anu_rp_armado"] = ("cancelar_op", _op, "")
+        _rp_bloco(_msd, _ag, "Léo")
+        ok("reativação: com o filtro vazio, o armado ainda mostra «Confirma?» e «Voltar» (nunca preso escondido)",
+           any(n == "warning" and t.startswith("Confirma?") for n, t in _drp.ordem)
+           and "Voltar" in [t for n, t in _drp.ordem if n == "button"])
+    finally:
+        globals()["st"], globals()["_editor_por_id"] = _st_real, _ed_real
     # POUCO ESTOQUE (21/12): a Reativação tira o anúncio de grupo ativo, e
     # TRAVA sem o estado. Memória pela função que grava (linha_da_memoria).
     import pouco_estoque as _pe

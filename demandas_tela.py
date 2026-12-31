@@ -5,7 +5,8 @@ Tabela e por área, e o rodapé. O dado e as contas vêm de `demandas` (puro);
 aqui fica só o desenho e o cache.
 
 REDE NO DESENHO: a leitura do GitHub passa SEMPRE pelo `_ler_com_cache`
-(5 min, igual para todos — só o dono abre). Cada tecla no filtro redesenha a
+(60 s, igual para todos — só o dono abre; 30/12: o Estagiário grava a cada
+mudança e o dono quer «na hora»). Cada tecla no filtro redesenha a
 página e lê do cache, nunca da rede. E a falha não derruba a página: vira o
 aviso de onde o dado viria e o que falta.
 
@@ -19,7 +20,7 @@ import streamlit as st
 
 import demandas as D
 
-CACHE_S = 300
+CACHE_S = 60
 
 
 @st.cache_data(ttl=CACHE_S, show_spinner=False)
@@ -38,7 +39,7 @@ def _hoje():
 def _sem_dado(motivo):
     st.info(
         "**De onde vem esta página.** A Fila de demandas é uma planilha do Claude, "
-        "que o Studio não lê. O Analista grava uma cópia dela, a cada 2 horas, no "
+        "que o Studio não lê. O Estagiário grava uma cópia dela, a cada mudança, no "
         f"arquivo `{D.CAMINHO}` do repositório privado do retrato, e o Studio lê "
         "de lá.\n\n"
         f"**O que falta agora:** {motivo}\n\n"
@@ -69,7 +70,7 @@ def pagina(usuario_logado=None):
         pass
     st.caption(
         (f"Fila gravada pelo Analista em {gerado_d:%d/%m às %H:%M}. " if gerado_d else "")
-        + f"O Studio lê de novo a cada {CACHE_S // 60} minutos.")
+        + f"O Studio lê de novo a cada {CACHE_S} segundos.")
 
     st.markdown(D.cartoes_html(cl), unsafe_allow_html=True)
 
