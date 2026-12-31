@@ -33,6 +33,9 @@ EXCECOES = {
     ("relogio_ponto.py", "_secao_paradas"): (
         "a coluna do motivo tem campo + legenda «Parada de Xh» embaixo; alinhar pela "
         "base deixaria o botão na altura da legenda. Precisa de desenho próprio"),
+    ("extratos_tela.py", "_perguntar"): (
+        "dentro do st.form da Fila, com vertical_alignment o Salvar deixa de receber o "
+        "clique no navegador de verdade (checar_navegador, 31/12). Precisa de desenho próprio"),
 }
 
 

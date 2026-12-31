@@ -1348,7 +1348,9 @@ def _perguntar(fila, _fv, usuario_logado):
     } for i, r in zip(fila, _rep)])
 
     with st.form("ext_fila_form"):
-        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+        # SEM vertical_alignment (31/12): com "bottom" o Salvar do formulário
+        # deixa de receber o clique no navegador (checar_navegador, fila).
+        c1, c2 = st.columns([3, 1])
         _massa = c1.selectbox(
             "Finalidade para TODOS os marcados", [ESCOLHA] + _opcoes,
             key="ext_fila_massa", accept_new_options=True,
