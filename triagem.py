@@ -905,7 +905,7 @@ def pagina_triagem(usuario_logado):
         _blocos_var = []
         for _n_var, _vid_var in enumerate(_ids_var, 1):
             with st.container(border=True):
-                _c_nome_v, _c_del_v = st.columns([5, 2])
+                _c_nome_v, _c_del_v = st.columns([5, 2], vertical_alignment="bottom")
                 _c_nome_v.text_input(
                     f"Nome da variação {_n_var}",
                     key=f"triagem_var_nome_{_vid_var}",

@@ -352,7 +352,7 @@ def secao(usuario_logado):
     st.fragment(_progresso, run_every="2s" if vivo else None)()
     # 1. Busca + filtro.
     st.caption(LEGENDA)
-    c1, c2 = st.columns([3, 1])
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
     c1.text_input("Buscar o produto", key="pe_busca",
                   placeholder="nome do produto, SKU ou nº do anúncio (ex.: gato da sorte)")
     c2.button("🔎 Buscar", key="pe_buscar", on_click=_ao_buscar)
@@ -509,7 +509,7 @@ def _acompanhamento(quem):
         st.dataframe(pd.DataFrame([{k: r.get(k) for k in ("quando", "acao", "conta", "item", "variacao",
                                                           "pedido", "qtd", "de", "para", "resultado")}
                                    for r in evs[-200:]]), hide_index=True)
-    g1, g2, g3, g4 = st.columns([1, 1, 1, 1])
+    g1, g2, g3, g4 = st.columns([1, 1, 1, 1], vertical_alignment="bottom")
     g1.number_input("Físico novo", min_value=0, step=1, key="pe_novo_fisico", value=None)
     g2.button("Ajustar físico", key="pe_ajustar", on_click=_ao_ajustar, args=(quem,),
               help="Grava o físico novo e refaz a divisão AGORA (também retoma o grupo parado)")
