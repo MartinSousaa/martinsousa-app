@@ -96,8 +96,10 @@ if _TELA == "estoque":
             def __init__(s):
                 s.db, s.falhar_uma, s.chamadas = None, False, 0
             def worksheet(s, nome):
+                if nome == _E.ABA_CONTADOS:
+                    return _AbaCt(s)
                 if nome != _E.ABA_MOV:
-                    raise RuntimeError(f"jornada: a aba «{{nome}}» não tem duplo — só a de movimentos")
+                    raise RuntimeError(f"jornada: a aba «{{nome}}» não tem duplo — só movimentos e contados")
                 return s
             def add_worksheet(s, **k):
                 raise RuntimeError("jornada: a fila tentou criar aba")
@@ -120,6 +122,24 @@ if _TELA == "estoque":
                 if _dono and {{str(x.get("id")) for x in novas}} & set(_dono.get("ids_fila") or ()):
                     s.falhar_uma = False
                     raise TimeoutError("jornada: a planilha gravou e a resposta não voltou")
+        class _AbaCt:
+            """A aba dos CONTADOS (31/12), lenta como a dos movimentos: o
+            Inventário grava o contado pela fila, e a jornada mede a rajada
+            com a planilha lenta nas DUAS abas."""
+            def __init__(s, pai):
+                s.pai, s.col_count = pai, len(_E.COL_CONTADOS)
+            def row_values(s, i):
+                return list(_E.COL_CONTADOS)
+            def add_cols(s, n):
+                pass
+            def update(s, **k):
+                pass
+            def col_values(s, i):
+                c = _E.COL_CONTADOS[i - 1]
+                return [c] + [str(x.get(c, "")) for x in s.pai.db["ct"]]
+            def append_rows(s, valores, **k):
+                _t.sleep(_num("latf", "JN_LAT_FILA", 1.0))
+                s.pai.db["ct"].extend(_E.linhas_para_dicts([list(_E.COL_CONTADOS)] + valores, _E.COL_CONTADOS))
         return _Aba()
 
     _p0, _m0, _eans = _base()
@@ -210,7 +230,15 @@ if _TELA == "estoque":
     _E.compras = lambda: []
     _E.trocas = _E.trocas_agora = lambda: []
     _E.gravar_trocas = lambda l: _grav("gravar_trocas")
-    _E.contagem = lambda: (list(_db["cg"]), list(_db["ct"]))
+    # O contado da fila já aparece (31/12), como no `estoque.contagem` de verdade.
+    _E.contagem = lambda: (list(_db["cg"]), _E.com_pendentes_de(_E.ABA_CONTADOS, list(_db["ct"])))
+    if not hasattr(_E, "_ENF_CT_JN"):
+        _E._ENF_CT_JN = _E.enfileirar_contado
+    def _enfileirar_ct(*a):
+        _db["grav"] += 1
+        _db.setdefault("gn", []).append("enfileirar_contado")
+        return _E._ENF_CT_JN(*a)
+    _E.enfileirar_contado = _enfileirar_ct
     _E.abrir_contagem = lambda q, w: _db["cg"].append({{"id": "C1", "aberta_em": w, "aberta_por": q,
                                                        "fechada_em": ""}}) or "C1"
     _E.gravar_contado = lambda c, pid, qt, onde, q, w: _db["ct"].append(
@@ -347,6 +375,13 @@ if _TELA == "estoque":
     _lin = sum(1 for x in (_db.get("plan") or []) if str(x.get("produto_id")) == _pid_s)
     st.markdown(f"JN_SALDO={{_sal}}; JN_PLAN={{_plan_sal}}; JN_LINHAS={{_lin}}; "
                 f"JN_FILA={{len(_E._FILA)}}; JN_VISTOS={{','.join(map(str, _db['saldos_vistos'][-40:]))}};")
+    # O INVENTÁRIO (31/12): o que a aba dos contados recebeu (pelo EAN, na
+    # ordem) e o que está aberto agora — a rajada confere os dois.
+    _ean_de = {{str(x["id"]): str(x.get("ean")) for x in _db["p"]}}
+    _ct_ord = [f'{{_ean_de.get(str(c.get("produto_id")), "?")}}:{{c.get("qtd")}}' for c in _db["ct"]]
+    _ab = st.session_state.get("est_ct") or {{}}
+    st.markdown(f"JN_CT={{','.join(_ct_ord)}}; JN_CT_ABERTO={{_ean_de.get(str(_ab.get('pid')), '')}}:"
+                f"{{st.session_state.get('est_ct_q', '')}};")
 '''
 
 # O que o navegador lê. Uma linha cada, para o relatório citar.
@@ -873,6 +908,45 @@ def jornada_inventario(pg, navegou, eans):
     return j.fechar()
 
 
+JS_CT = ("(() => { const t = document.body.innerText; const a = t.match(/JN_CT=([^;]*);/); "
+         "const b = t.match(/JN_CT_ABERTO=([^;]*);/); const f = t.match(/JN_FILA=(\\d+);/); "
+         "return [a ? a[1] : '', b ? b[1] : '', f ? +f[1] : -1]; })()")
+
+
+def jornada_inventario_rajada(pg, navegou, eans, n=5, intervalo_ms=600):
+    """O achado ALTO do Testador (31/12): no Inventário, os bipes que chegam
+    enquanto ele troca de produto SUMIAM e o Confirmar corrigia o físico
+    para MENOS. A×5, B×5, A×5, B×5, um bipe a cada 0,6 s, com a planilha
+    lenta nas duas abas (movimentos e contados): a aba dos contados tem de
+    receber A:5, B:5, A:5, e o aberto tem de ser B com 5."""
+    j = Jornada(pg, f"Inventário: rajada A×{n}, B×{n}, A×{n}, B×{n} a cada {intervalo_ms / 1000:.1f} s", navegou)
+    _ir_modo(j, "📱 Inventário")
+    pg.wait_for_timeout(800)
+    a, b = eans[62], eans[63]
+    t0 = time.perf_counter()
+    for cod in [a] * n + [b] * n + [a] * n + [b] * n:
+        pg.keyboard.type(cod, delay=8)
+        pg.keyboard.press("Enter")
+        pg.wait_for_timeout(intervalo_ms)
+    esperado = [f"{a}:{n}", f"{b}:{n}", f"{a}:{n}"]
+    fim = time.perf_counter() + 20 + 4 * 2 * LAT_GRAVA
+    ct = pg.evaluate(JS_CT)
+    while time.perf_counter() < fim and (pg.evaluate(JS_RODANDO) or ct[0].split(",") != esperado
+                                         or ct[2] != 0):
+        pg.wait_for_timeout(200)
+        ct = pg.evaluate(JS_CT)
+    j.passos.append({"passo": "rajada do inventário", "s_com_rede": round(time.perf_counter() - t0, 2),
+                     "contados": ct[0], "aberto": ct[1], "fila": ct[2], "foco": pg.evaluate(JS_FOCO)})
+    if ct[0].split(",") != esperado:
+        j.falhas.append(f"a aba dos contados recebeu {ct[0] or 'nada'}; a rajada pede {','.join(esperado)} "
+                        "— bipe perdido na troca de produto")
+    if ct[1] != f"{b}:{n}":
+        j.falhas.append(f"o produto aberto ficou {ct[1] or 'nada'}; a rajada pede {b}:{n}")
+    if not pg.evaluate(JS_FOCO_BARRA):
+        j.falhas.append(f"depois da rajada o cursor ficou em «{pg.evaluate(JS_FOCO)}», não na barra")
+    return j.fechar()
+
+
 def jornada_ean(pg, navegou, eans):
     """Incluir EAN num produto: no Inventário, abre o editor, clica no campo
     «Incluir outro código de barras» e BIPA nele. O código tem de ficar NO
@@ -1125,6 +1199,7 @@ def jornada_seletor(pg, navegou):
 
 
 JORNADAS_ESTOQUE = ("saida", "rajada", "trocas", "desconhecido", "clique_no_meio", "entrada", "inventario",
+                    "inventario_rajada",
                     "ean", "modo_ativo", "fila_timeout")
 JORNADAS = JORNADAS_ESTOQUE + ("anuncios", "extratos", "envios", "seletor")
 URL_DA_JORNADA = {"ean": "&saldo=80", "fila_timeout": "&falha=timeout"}    # o saldo do produto A que a jornada bipa
@@ -1268,6 +1343,8 @@ def _rodar_uma(nav, nome, porta, eans, pasta, _ET):
             return jornada_modo_ativo(pg, navegou, eans)
         if nome == "inventario":
             return jornada_inventario(pg, navegou, eans)
+        if nome == "inventario_rajada":
+            return jornada_inventario_rajada(pg, navegou, eans)
         if nome == "extratos":
             return jornada_extratos(pg, navegou, pasta)
         if nome == "seletor":

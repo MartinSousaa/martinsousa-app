@@ -51,7 +51,9 @@ ORIGENS = (VAREJO, ATACADO)
 ABA_CONTAGENS = "estoque_contagens"
 COL_CONTAGENS = ["id", "aberta_em", "aberta_por", "fechada_em", "fechada_por"]
 ABA_CONTADOS = "estoque_contados"
-COL_CONTADOS = ["contagem", "produto_id", "qtd", "onde", "quem", "quando"]
+# `id` (31/12): o contado vai pela FILA, e o reenvio depois de um timeout
+# confere pelo id o que a planilha já tem — a coluna entra no fim da aba.
+COL_CONTADOS = ["contagem", "produto_id", "qtd", "onde", "quem", "quando", "id"]
 AJUSTE_CONTAGEM = "contagem"
 
 ABA_COMPRAS = "estoque_compras"
@@ -1535,7 +1537,14 @@ try:
     trocas = _st.cache_data(ttl=120, show_spinner=False)(_trocas_sem_cache)
     # 20 s, e não 2 min: com várias pessoas contando, o fechamento precisa
     # ver o que o celular do outro acabou de gravar.
-    contagem = _st.cache_data(ttl=20, show_spinner=False)(_contagem_sem_cache)
+    _contagem_cache = _st.cache_data(ttl=20, show_spinner=False)(_contagem_sem_cache)
+
+    def contagem():
+        # O contado que ainda está na FILA (31/12) já aparece: «quem está
+        # inventariando» e o «já inventariado em outro lugar» não esperam a planilha.
+        cg, ct = _contagem_cache()
+        return cg, com_pendentes_de(ABA_CONTADOS, ct)
+    contagem.clear = _contagem_cache.clear
     skus = _st.cache_data(ttl=120, show_spinner=False)(_skus_sem_cache)
     # Dez minutos, o mesmo TTL do download (`controle_ms.TTL_SEG`): sem cache
     # o Painel abriria o .xlsx de 12 MB a cada tecla.
@@ -1547,7 +1556,10 @@ except Exception:          # fora do Streamlit (auto-teste)
     carregar.clear = lambda: None
     compras = _compras_sem_cache
     trocas = _trocas_sem_cache
-    contagem = _contagem_sem_cache
+    def contagem():
+        cg, ct = _contagem_sem_cache()
+        return cg, com_pendentes_de(ABA_CONTADOS, ct)
+    contagem.clear = lambda: None
     skus = _skus_sem_cache
 
 
@@ -1862,15 +1874,40 @@ def _normalizar_mov(linhas):
     return linhas_para_dicts([COL_MOV] + [[str(l.get(c, "")) for c in COL_MOV] for l in linhas], COL_MOV)
 
 
+def _aba_da_entrada(e):
+    """A aba de uma entrada da fila. As de antes de 31/12 não dizem: movimento."""
+    return e.get("aba") or ABA_MOV
+
+
+_COLUNAS_DA_FILA = {ABA_MOV: COL_MOV, ABA_CONTADOS: COL_CONTADOS}
+
+
 def enfileirar_movimentos(linhas):
     """Grava movimentos SEM esperar a planilha. Volta na hora; o gravador manda.
 
     Disco que não grava cai no caminho de antes (`gravar_movimentos`,
     síncrono): mais lento, mas nunca uma saída que só existe na memória."""
+    return _enfileirar(ABA_MOV, linhas)
+
+
+def enfileirar_contado(contagem_id, produto_id, qtd, onde, quem, quando):
+    """O registro do que foi contado, PELA FILA (Triagem, 31/12: o Inventário
+    gravava o contado dentro do callback do bipe, e os bipes que chegavam
+    nessa espera sumiam). Mesma linha de `gravar_contado`, com `id`."""
+    return _enfileirar(ABA_CONTADOS, [{"contagem": contagem_id, "produto_id": produto_id,
+                                       "qtd": str(int(qtd)), "onde": onde, "quem": quem,
+                                       "quando": quando, "id": _id("C")}])
+
+
+def _enfileirar(aba, linhas):
     if not linhas:
         return 0
     retomar_fila()
-    entrada = {"linhas": _normalizar_mov(linhas), "tentativas": 0, "desde": _time.time()}
+    cols = _COLUNAS_DA_FILA[aba]
+    norm = linhas_para_dicts([cols] + [[str(l.get(c, "")) for c in cols] for l in linhas], cols)
+    entrada = {"linhas": norm, "tentativas": 0, "desde": _time.time()}
+    if aba != ABA_MOV:
+        entrada["aba"] = aba
     with _TRAVA_FILA:
         _FILA.append(entrada)
         try:
@@ -1880,7 +1917,7 @@ def enfileirar_movimentos(linhas):
             _FILA.remove(entrada)
             no_disco = False
     if not no_disco:
-        return gravar_movimentos(linhas)
+        return _anexar(aba, cols, linhas)
     _garantir_gravador()
     _ACORDA_FILA.set()
     return len(linhas)
@@ -1888,8 +1925,14 @@ def enfileirar_movimentos(linhas):
 
 def com_pendentes(movs):
     """Os movimentos + os que ainda estão na fila, sem repetir (pelo `id`)."""
+    return com_pendentes_de(ABA_MOV, movs)
+
+
+def com_pendentes_de(aba, linhas_lidas):
+    """As linhas lidas de `aba` + as da fila para ela, sem repetir (pelo `id`)."""
+    movs = linhas_lidas
     with _TRAVA_FILA:
-        pend = [l for e in _FILA for l in e["linhas"]]
+        pend = [l for e in _FILA if _aba_da_entrada(e) == aba for l in e["linhas"]]
     if not pend:
         return movs
     ja = {str(m.get("id", "")).strip() for m in movs}
@@ -1904,7 +1947,8 @@ def com_pendentes(movs):
 
 def lote_na_fila(lote):
     with _TRAVA_FILA:
-        return any(str(l.get("lote")) == str(lote) for e in _FILA for l in e["linhas"])
+        return any(str(l.get("lote")) == str(lote) for e in _FILA
+                   if _aba_da_entrada(e) == ABA_MOV for l in e["linhas"])
 
 
 def fila_situacao():
@@ -1930,8 +1974,10 @@ def _enviar_da_fila(lote):
             continue
         _ids.add(k)
         linhas.append(l)
-    a = _aba(ABA_MOV, COL_MOV)
-    cab = _cabecalho_gravavel(a, COL_MOV)
+    aba = _aba_da_entrada(lote[0])
+    cols = _COLUNAS_DA_FILA[aba]
+    a = _aba(aba, cols)
+    cab = _cabecalho_gravavel(a, cols)
     todas = list(linhas)
     if conferir:
         ja = {str(x).strip() for x in a.col_values(cab.index("id") + 1)}
@@ -1947,8 +1993,10 @@ def _enviar_da_fila(lote):
     # saldo por até 2 min, e a pessoa bipava de novo. Não dobra: a soma
     # confere pelo id (`com_anexadas`).
     if todas:
-        _registrar_anexadas(ABA_MOV, cab, COL_MOV,
+        _registrar_anexadas(aba, cab, cols,
                             [[str(l.get(c, "")) for c in cab] for l in todas], instante)
+        if aba != ABA_MOV:
+            _limpar_cache_de(aba)      # a contagem relê: o contado aparece na próxima leitura
     with _TRAVA_FILA:
         for e in lote:
             if e in _FILA:
@@ -1961,10 +2009,21 @@ def _enviar_da_fila(lote):
 
 
 def esvaziar_fila():
-    """Manda tudo o que está na fila, agora. Erro sobe. Quantas linhas foram."""
-    with _TRAVA_FILA:
-        lote = list(_FILA)
-    return _enviar_da_fila(lote) if lote else 0
+    """Manda tudo o que está na fila, agora. Erro sobe. Quantas linhas foram.
+    Uma gravação por ABA, na ordem da fila: as primeiras entradas da mesma
+    aba vão juntas; a seguinte, de outra aba, vai na volta seguinte."""
+    total = 0
+    while True:
+        with _TRAVA_FILA:
+            if not _FILA:
+                return total
+            aba = _aba_da_entrada(_FILA[0])
+            lote = []
+            for e in _FILA:
+                if _aba_da_entrada(e) != aba:
+                    break
+                lote.append(e)
+        total += _enviar_da_fila(lote)
 
 
 def _gravador():
@@ -2048,7 +2107,7 @@ def fechar_contagem(contagem_id, quem, quando):
 def gravar_contado(contagem_id, produto_id, qtd, onde, quem, quando):
     return _anexar(ABA_CONTADOS, COL_CONTADOS, [{"contagem": contagem_id, "produto_id": produto_id,
                                                  "qtd": str(int(qtd)), "onde": onde, "quem": quem,
-                                                 "quando": quando}])
+                                                 "quando": quando, "id": _id("C")}])
 
 
 def gravar_sku(linha):
@@ -2327,7 +2386,8 @@ if __name__ == "__main__":
     ok("abrir_contagem / fechar_contagem / gravar_contado: grava, acha a linha (D2, E2) e a quantidade inteira",
        _cid.startswith("C") and _fz == 2
        and [c["range"] for c in _abg.celulas] == ["D2", "E2"]
-       and _abd.anexado == [[_cid, "P1", "3", "Prateleira B", "my", "11/11/2026 09:00"]])
+       and _abd.anexado[0][:6] == [_cid, "P1", "3", "Prateleira B", "my", "11/11/2026 09:00"]
+       and _abd.anexado[0][6].startswith("C"))
     ok("marcar_comprado: grava produto, quando e quem, e marcados_de lê de volta",
        _abc.anexado == [["P9", "11/11/2026 16:00", "renan"]]
        and marcados_de([dict(zip(COL_COMPRAS, _abc.anexado[0]))]) == {"P9": "11/11/2026 16:00"})
@@ -3436,5 +3496,69 @@ if __name__ == "__main__":
          globals()["ESPERA_FILA_S"], globals()["ESPERAS_REENVIO_FILA"]) = _orig_f
         _FILA.clear()
         _ANEXADAS.clear()
+    # ── O CONTADO PELA FILA (Triagem/Testador, 31/12) ──────────────────────
+    # A fila de verdade (`_enfileirar`, `esvaziar_fila`, `_enviar_da_fila`),
+    # só a aba é um duplo: movimento e contado alternados vão cada um à SUA
+    # aba, na ordem; o contado pendente já aparece em `contagem()`; e o
+    # reenvio depois de um timeout em que o Google gravou não duplica.
+    class _AbaFc:
+        def __init__(self, cab):
+            self.vals, self.col_count, self.falhar = [list(cab)], len(cab) + 3, 0
+        def row_values(self, i):
+            return list(self.vals[i - 1])
+        def update(self, **k):
+            self.vals[0] = list(k["values"][0])
+        def add_cols(self, n):
+            self.col_count += n
+        def col_values(self, i):
+            return [r[i - 1] if len(r) >= i else "" for r in self.vals]
+        def append_rows(self, linhas, value_input_option="RAW"):
+            self.vals += [list(l) for l in linhas]
+            if self.falhar:
+                self.falhar -= 1
+                raise TimeoutError("o Google gravou e a resposta não voltou")
+    _abas_fc = {ABA_MOV: _AbaFc(COL_MOV), ABA_CONTADOS: _AbaFc(COL_CONTADOS[:-1])}   # aba velha, sem `id`
+    _o_fc = (globals()["_aba"], globals().get("_contagem_cache"), globals()["_garantir_gravador"])
+    try:
+        globals()["_aba"] = lambda nome, colunas: _abas_fc[nome]
+        globals()["_contagem_cache"] = lambda: ([], linhas_para_dicts(_abas_fc[ABA_CONTADOS].vals, COL_CONTADOS))
+        globals()["_garantir_gravador"] = lambda: None       # quem manda é o teste
+        with _TRAVA_FILA:
+            _FILA.clear()
+        _pfc = {"id": "PFC1"}
+        enfileirar_movimentos([{"id": "MFC1", "lote": "L1", "tipo": "saida", "produto_id": "PFC1", "qtd": "-1"}])
+        enfileirar_contado(INVENTARIO, "PFC1", 5, "Prateleira B", "my", "31/12/2026 09:00")
+        enfileirar_movimentos([{"id": "MFC2", "lote": "L2", "tipo": "saida", "produto_id": "PFC1", "qtd": "-1"}])
+        enfileirar_contado(INVENTARIO, "PFC2", 4, "Prateleira B", "my", "31/12/2026 09:01")
+        _pend_ct = [c["qtd"] for c in contagem()[1]]
+        _abas_fc[ABA_CONTADOS].falhar = 1                    # o 1º envio do contado: timeout com gravação
+        _n_env = 0
+        for _ in range(6):
+            try:
+                _n_env += esvaziar_fila()
+                break
+            except TimeoutError:
+                continue
+        with _TRAVA_FILA:
+            _sobrou = len(_FILA)
+        _mv_ids = [r[COL_MOV.index("id")] for r in _abas_fc[ABA_MOV].vals[1:]]
+        _cab_ct = _abas_fc[ABA_CONTADOS].vals[0]
+        _ct_rows = [dict(zip(_cab_ct, r)) for r in _abas_fc[ABA_CONTADOS].vals[1:]]
+        _depois_ct = [c["qtd"] for c in contagem()[1]]
+    finally:
+        globals()["_aba"], globals()["_contagem_cache"], globals()["_garantir_gravador"] = _o_fc
+        with _TRAVA_FILA:
+            _FILA.clear()
+        with _TRAVA_ANEXO:
+            _ANEXADAS.clear()
+    ok(f"contado na fila: já aparece em contagem() antes da planilha ({_pend_ct})", _pend_ct == ["5", "4"])
+    ok(f"contado na fila: movimento e contado vão cada um à SUA aba, na ordem ({_mv_ids}, "
+       f"{[c['qtd'] for c in _ct_rows]}), e a fila esvazia ({_sobrou})",
+       _mv_ids == ["MFC1", "MFC2"] and [c["produto_id"] for c in _ct_rows] == ["PFC1", "PFC2"] and _sobrou == 0)
+    ok(f"contado na fila: a aba velha ganha a coluna `id` no fim, e o reenvio depois do timeout NÃO duplica "
+       f"({_cab_ct[-1]!r}, {len(_ct_rows)} linhas)",
+       _cab_ct[-1] == "id" and len(_ct_rows) == 2 and all(c["id"].startswith("C") for c in _ct_rows))
+    ok(f"contado na fila: depois de gravado, aparece UMA vez ({_depois_ct})", _depois_ct == ["5", "4"])
+
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

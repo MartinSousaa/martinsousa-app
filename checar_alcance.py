@@ -1468,6 +1468,46 @@ def main():
     print(f"ok    movimento do Estoque grava pela fila; síncrono só em "
           f"{len(GRAVA_SINCRONO)} ponto(s) justificado(s)")
 
+    # ── O CALLBACK DO BIPE NÃO VAI À REDE (Triagem/Testador, 31/12) ─────────
+    # No Inventário, a troca de produto fazia `carregar_agora` e gravava o
+    # contado DENTRO do callback do bipe: a passada esperava ~1,5 s de
+    # planilha e os bipes da rajada que chegavam nela SUMIAM (5,4,4 e 4 no
+    # lugar de 5). Por AST: de cada porta de entrada do bipe, toda função do
+    # estoque_tela que ela alcança — e nenhuma pode chamar E.<rede>.
+    _PORTAS_DO_BIPE = ("_ao_bipar", "_escolheu", "_despachar", "_bipe_na_saida", "_bipe_na_contagem",
+                       "_contar", "_bipe_no_kit")
+    _REDE_DO_ESTOQUE = {
+        "carregar_agora", "gravar_movimentos", "gravar_produtos", "gravar_contado", "gravar_codigo",
+        "gravar_trocas", "gravar_sku", "atualizar_produtos", "atualizar_codigos", "atualizar_trocas",
+        "trocas_agora", "abrir_contagem", "fechar_contagem", "marcar_comprado", "salvar_foto",
+        "esvaziar_fila"}
+    _arv_bp = ast.parse(open("estoque_tela.py", encoding="utf-8").read())
+    _fn_bp = {n.name: n for n in _arv_bp.body if isinstance(n, ast.FunctionDef)}
+    for _porta in _PORTAS_DO_BIPE:
+        if _porta not in _fn_bp:
+            reprova(f"estoque_tela.py — a porta do bipe `{_porta}` não existe mais: "
+                    f"atualize _PORTAS_DO_BIPE (guarda sem porta não vê o bipe).")
+            continue
+        _vistos_bp, _pilha_bp = set(), [(_porta, [_porta])]
+        while _pilha_bp:
+            _f_bp, _cam_bp = _pilha_bp.pop()
+            if _f_bp in _vistos_bp or _f_bp not in _fn_bp:
+                continue
+            _vistos_bp.add(_f_bp)
+            for _n_bp in ast.walk(_fn_bp[_f_bp]):
+                if not isinstance(_n_bp, ast.Call):
+                    continue
+                _fu = _n_bp.func
+                if isinstance(_fu, ast.Name) and _fu.id in _fn_bp:
+                    _pilha_bp.append((_fu.id, _cam_bp + [_fu.id]))
+                elif (isinstance(_fu, ast.Attribute) and isinstance(_fu.value, ast.Name)
+                      and _fu.value.id == "E" and _fu.attr in _REDE_DO_ESTOQUE):
+                    reprova(f"estoque_tela.py:{_n_bp.lineno} — o callback do bipe vai à rede: "
+                            f"{' > '.join(_cam_bp)} chama E.{_fu.attr}. A passada espera a "
+                            f"planilha e o bipe que chega nela some. Use a fila "
+                            f"(E.enfileirar_movimentos / E.enfileirar_contado) e E.carregar().")
+    print(f"ok    {len(_PORTAS_DO_BIPE)} porta(s) do bipe sem ida à rede")
+
     for _m in _conferir_isentos():
         reprova(_m)
     for _m in _gemeas_do_placar():

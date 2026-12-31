@@ -4773,7 +4773,15 @@ def _gravar_contado():
         return
     qv, qa = ss.get("est_ct_q"), ss.get("est_ct_qa")
     try:
-        prods, movs, _c = E.carregar_agora()      # o saldo de AGORA: a diferença é contra ele
+        # SEM REDE NO CALLBACK DO BIPE (Triagem/Testador, 31/12): este é o
+        # callback da troca de produto no Inventário. Com `carregar_agora` e
+        # o contado gravado aqui, a passada esperava ~1,5 s de planilha e os
+        # bipes da rajada que chegavam nela SUMIAM (5,4,4 e 4 no lugar de 5).
+        # O saldo é o do PROCESSO — a leitura + o que este Studio acabou de
+        # gravar + o que está na fila (`com_anexadas`/`com_pendentes`):
+        # todo bipe daqui entra; só edição à mão na planilha nos últimos
+        # 2 min fica de fora.
+        prods, movs, _c = E.carregar()
         p = next((x for x in prods if x["id"] == atual["pid"]), None)
         if p is None:
             _avisar("Não achei o produto no estoque — bipe de novo.", True)
@@ -4788,7 +4796,7 @@ def _gravar_contado():
             return
         linhas = E.linhas_de_inventario(p, qv, qa, so, quem, quando, onde)
         E.enfileirar_movimentos(linhas)
-        E.gravar_contado(E.INVENTARIO, p["id"], int(qv or 0) + int(qa or 0), onde, quem, quando)
+        E.enfileirar_contado(E.INVENTARIO, p["id"], int(qv or 0) + int(qa or 0), onde, quem, quando)
         antes = (int(so.get((p["id"], E.FISICO, E.VAREJO), 0)), int(so.get((p["id"], E.FISICO, E.ATACADO), 0)))
         _avisar(f"✓ Inventário de «{E.nome_completo(p)}»: varejo {antes[0]} → {int(qv or 0)} · "
                 f"atacado {antes[1]} → {int(qa or 0)}"
@@ -4800,6 +4808,12 @@ def _gravar_contado():
 
 
 def _ajustar(cid, quem):
+    # O FECHAMENTO ESPERA A FILA (31/12): ele lê o contado e grava o ajuste
+    # SÍNCRONO; com contado ou movimento ainda na fila, fecharia contra uma
+    # planilha que não tem tudo.
+    if E.fila_situacao().get("bipes"):
+        _avisar("Ainda há lançamento indo para a planilha — espere o aviso sumir e feche de novo.", True)
+        return
     try:
         prods, movs, _c = E.carregar()
         _cs, contados = E.contagem()
@@ -6603,11 +6617,11 @@ if __name__ == "__main__":
              + E.linhas_de_entrada([(_pinv[0], 4)], "t", "x", origem=E.ATACADO)
              + E.linhas_de_entrada([(_patac[0], 6)], "t", "x", origem=E.ATACADO))
     _gm, _gc, _avi = [], [], []
-    _orig_inv = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _avisar, st.session_state)
+    _orig_inv = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.enfileirar_contado, _avisar, st.session_state)
     try:
         E.carregar = E.carregar_agora = lambda: (_pinv + _patac, _minv + _gm, [])
         E.gravar_movimentos = lambda l: _gm.extend(l); E.enfileirar_movimentos = E.gravar_movimentos
-        E.gravar_contado = lambda c, pid, q, onde, quem, w: _gc.append((c, pid, q, onde, quem))
+        E.enfileirar_contado = lambda c, pid, q, onde, quem, w: _gc.append((c, pid, q, onde, quem))
         globals()["_avisar"] = lambda m, e=False: _avi.append((m, e))
         st.session_state = {"est_quem": "myrella", "est_ct_onde": "Prateleira  B"}
         for _ in range(3):
@@ -6616,7 +6630,7 @@ if __name__ == "__main__":
         _contar(_patac[0]["id"])            # bipou outro: o anterior é confirmado
         _iv_at = (st.session_state["est_ct_q"], st.session_state["est_ct_qa"])
     finally:
-        (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _, st.session_state) = _orig_inv
+        (E.carregar, E.carregar_agora, E.gravar_movimentos, E.enfileirar_contado, _, st.session_state) = _orig_inv
         E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _orig_inv[4]
     _so_iv = E.saldos_por_origem(_minv + _gm)
@@ -6644,11 +6658,11 @@ if __name__ == "__main__":
     _mng = E.linhas_de_entrada([(_png[0], 5)], "t", "x", origem=E.ATACADO)
     _mng += E.linhas_de_saida([(_png[0], 7)], E.VENDA, "t", "x", movs=_mng)
     _gmn, _avn = [], []
-    _orig_ng = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _avisar, st.session_state)
+    _orig_ng = (E.carregar, E.carregar_agora, E.gravar_movimentos, E.enfileirar_contado, _avisar, st.session_state)
     try:
         E.carregar = E.carregar_agora = lambda: (_png, _mng + _gmn, [])
         E.gravar_movimentos = lambda l: _gmn.extend(l); E.enfileirar_movimentos = E.gravar_movimentos
-        E.gravar_contado = lambda *a: None
+        E.enfileirar_contado = lambda *a: None
         globals()["_avisar"] = lambda m, e=False: _avn.append((m, e))
         st.session_state = {"est_quem": "myrella", "est_ct_onde": "Prateleira B"}
         _contar(_png[0]["id"])
@@ -6662,9 +6676,33 @@ if __name__ == "__main__":
         _gravar_contado()
         _ng_barrou = len(_gmn) == _n_antes and _avn[-1][1] and "não pode ser negativo" in _avn[-1][0]
     finally:
-        (E.carregar, E.carregar_agora, E.gravar_movimentos, E.gravar_contado, _, st.session_state) = _orig_ng
+        (E.carregar, E.carregar_agora, E.gravar_movimentos, E.enfileirar_contado, _, st.session_state) = _orig_ng
         E.enfileirar_movimentos = _ENF_REAL
         globals()["_avisar"] = _orig_ng[4]
+    # O FECHAMENTO ESPERA A FILA (31/12): `_ajustar` com um lançamento
+    # ainda na fila não grava nada; com a fila vazia, fecha.
+    _fech_g, _av_fe = [], []
+    _o_fe = (E.fila_situacao, E.carregar, E.contagem, E.fechamento, E.gravar_movimentos,
+             E.linhas_de_ajuste, E.fechar_contagem, globals()["_avisar"])
+    try:
+        E.carregar = lambda: ([], [], [])
+        E.contagem = lambda: ([], [])
+        E.fechamento = lambda *a: {"diferenca": 0, "bateu": 0}
+        E.linhas_de_ajuste = lambda *a, **k: []
+        E.gravar_movimentos = lambda l: _fech_g.append("mov")
+        E.fechar_contagem = lambda *a: _fech_g.append("fechou")
+        globals()["_avisar"] = lambda m, e=False: _av_fe.append((m, e))
+        E.fila_situacao = lambda: {"bipes": 2, "erro": "", "espera_s": 0}
+        _ajustar("C1", "leo")
+        _fe_com_fila = list(_fech_g)
+        E.fila_situacao = lambda: {"bipes": 0, "erro": "", "espera_s": 0}
+        _ajustar("C1", "leo")
+    finally:
+        (E.fila_situacao, E.carregar, E.contagem, E.fechamento, E.gravar_movimentos,
+         E.linhas_de_ajuste, E.fechar_contagem, globals()["_avisar"]) = _o_fe
+    ok(f"inventário: a contagem antiga NÃO fecha com lançamento na fila, e fecha com a fila vazia "
+       f"({_fe_com_fila} → {_fech_g})",
+       _fe_com_fila == [] and _av_fe[0][1] and _fech_g == ["mov", "fechou"])
     _src_ng = _insp.getsource(_tela_contar)
     ok("inventário com físico NEGATIVO: o lado não contado nasce -2, os campos aceitam, e ele fica -2",
        _ng_ini == (-2, 1) and _ng_ok == (-2, 1)
