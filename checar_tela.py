@@ -5561,6 +5561,13 @@ def _meu_desempenho(conta):
         for _k in ("markdown", "error", "warning", "success", "caption", "info"):
             setattr(f2, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
         _md.st = f2
+        # CADA `pagina` É UMA PASSADA (31/12). O pedido de abono do quadro do
+        # último dia é desenhado pelo `st` do `analise_metas`, que não é o f2:
+        # é o duplo de antes, com as chaves da passada anterior. Em produção
+        # cada passada tem o seu registro; aqui, no último dia de um mês de
+        # verdade (o relógio desta passada é o real), as duas chamadas davam
+        # `pab_d_beatriz51` repetida — alarme falso que só aparecia no dia 31.
+        getattr(_am_md.st, "_chaves", {}).clear()
         _md.pagina("Beatriz")
         _j2 = " ".join(_txt)
         # A FOLGA DO DIA (dono, 17/12): sem ociosidade somada hoje, o aviso é
@@ -5588,6 +5595,7 @@ def _meu_desempenho(conta):
         for _k in ("markdown", "error", "warning", "success", "caption", "info"):
             setattr(f3, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
         _md.st = f3
+        getattr(_am_md.st, "_chaves", {}).clear()  # uma passada, um registro
         _md.pagina("Beatriz")
         _j3 = " ".join(_txt)
         conta("Meu desempenho: estourada a folga do dia, volta a frase do dono",
