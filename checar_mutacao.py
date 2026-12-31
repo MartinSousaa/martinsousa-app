@@ -7759,12 +7759,27 @@ MUTACOES = [
         ["python3", "clique.py"],
     ),
     (
+        'Troca de tela: o _navegar volta a deixar o resto da tela anterior à vista (30/12)',
+        "app.py",
+        [('        if _trocou:\n            import clique as _clq_nav\n',
+          '        if False:\n            import clique as _clq_nav\n')],
+        None,
+        ["python3", "clique.py"],
+    ),
+    (
         'Shopee: as promoções voltam a ser desenhadas na aba 🛍️ Shopee (30/12)',
         "shopee_tela.py",
         [('    st.caption("As promoções e os cupons das duas lojas estão em 🏷️ Promoções › Shopee.")\n',
           '    st.caption("Promoções em andamento: 0")\n')],
         None,
         ["python3", "checar_tela.py"],
+    ),
+    (
+        'Troca de tela: a regra só apaga o resto em vez de esconder (navegador, 30/12)',
+        "clique.py",
+        [("                  '{display:none}</style>')", "                  '{opacity:.33}</style>')")],
+        None,
+        ["python3", "checar_navegador.py"],
     ),
     (
         'Reativacao: a confirmacao do «Programar os sem data» volta a nascer depois da lista, fora da tela (30/12)',

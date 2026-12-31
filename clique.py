@@ -65,6 +65,25 @@ def repor_selecao(chave, antes):
         st.session_state[chave] = antes
 
 
+# O RESTO DA TELA ANTERIOR (dono, 30/12: «a parte de cima já mostrava a
+# Apuração e a de baixo ainda o Operacional»). Na passada da troca, o
+# Streamlit deixa os elementos da tela velha marcados `data-stale="true"`
+# (apagados) até o fim da passada nova — numa tela de 78 s, 78 s de duas
+# telas juntas. O `st.empty()` do `_navegar` NÃO limpava isso (medido no
+# Chromium: 29 de 29 linhas antigas visíveis). Esta regra, escrita só na
+# passada da TROCA, esconde o resto; nas passadas seguintes ela não é
+# escrita, e um clique na mesma tela não pisca nada.
+ESCONDER_RESTO = ('<style>[data-testid="stMain"] [data-stale="true"]'
+                  '{display:none}</style>')
+
+
+def esconder_resto_da_tela_anterior(st_mod=None):
+    """Chamar ANTES de desenhar a tela nova, e só na passada em que ela mudou."""
+    if st_mod is None:
+        import streamlit as st_mod
+    st_mod.markdown(ESCONDER_RESTO, unsafe_allow_html=True)
+
+
 def ident(grupo, chave):
     """O id do alvo: só letras e números, o que vira classe CSS sem susto. Pura."""
     return grupo + hashlib.md5(str(chave).encode("utf-8")).hexdigest()[:10]
@@ -206,5 +225,20 @@ if __name__ == "__main__":
             _st_s.session_state = _o_ss
     ok("repor_selecao: clique no marcado (vazio) volta ao de antes; troca de verdade fica",
        _r1 == "⬆ Saída" and _r2 == "📊 Estoque cadastrado")
+    # O RESTO DA TELA ANTERIOR (30/12): o `_navegar` do app chama a regra na
+    # passada da TROCA, antes de desenhar a página — e só nela. (O efeito no
+    # navegador mede o `checar_navegador`.)
+    _arv_n = _ast_s.parse(open(os.path.join(_raiz, "app.py"), encoding="utf-8").read())
+    _fn_n = next(n for n in _ast_s.walk(_arv_n) if isinstance(n, _ast_s.FunctionDef) and n.name == "_navegar")
+    _src_n = _ast_s.unparse(_fn_n)
+    ok("o _navegar esconde o resto da tela anterior só na troca, antes de desenhar a nova",
+       "esconder_resto_da_tela_anterior" in _src_n
+       and _src_n.index("esconder_resto_da_tela_anterior") < _src_n.index("medir_pagina")
+       and "if _trocou" in _src_n)
+    _md_n = []
+    esconder_resto_da_tela_anterior(type("S", (), {"markdown": lambda *a, **k: _md_n.append((a, k))}))
+    ok("a regra esconde SÓ o que o Streamlit marcou como resto, e só na área da página",
+       _md_n and '[data-testid="stMain"] [data-stale="true"]' in _md_n[0][0][0]
+       and "display:none" in _md_n[0][0][0] and _md_n[0][1].get("unsafe_allow_html") is True)
     print("\nfalhas:", falhas)
     raise SystemExit(1 if falhas else 0)

@@ -2086,6 +2086,9 @@ def _navegar(paginas, param_url, padrao=None):
         st.session_state[estado] = escolhido
     if str(st.query_params.get(param_url, "")) != escolhido:
         st.query_params[param_url] = escolhido
+    # A tela mudou nesta passada? `chave_url` guarda a que foi desenhada na
+    # passada anterior (lida ANTES de ser escrita logo abaixo).
+    _trocou = st.session_state.get(chave_url) not in (None, escolhido)
     st.session_state[chave_url] = escolhido
 
     # Agora sim da para dizer em que tela a pessoa esta: no topo do script o
@@ -2097,13 +2100,17 @@ def _navegar(paginas, param_url, padrao=None):
 
     # A tela nova e desenhada DENTRO de um st.empty().
     #
-    # Sem ele, o Streamlit so descarta os elementos da aba anterior quando o
-    # script termina. Uma tela que leva 5s para montar ficava 5s com o painel
-    # velho desenhado embaixo do novo — dois paineis na tela ao mesmo tempo.
-    # O st.empty() zera aquela posicao no instante em que e criado, entao o
-    # conteudo antigo some antes de a tela nova comecar a aparecer.
+    # O st.empty() SOZINHO NAO LIMPAVA (30/12, medido no Chromium: 29 de 29
+    # linhas da tela velha visiveis durante a troca; o dono viu a Apuração em
+    # cima e o Operacional apagado embaixo por 78 s). O Streamlit so descarta
+    # os elementos da aba anterior quando o script termina, e ate la eles
+    # ficam marcados `data-stale`. Na passada da TROCA, e so nela, a regra de
+    # `clique.esconder_resto_da_tela_anterior` os esconde.
     espaco = st.empty()
     with espaco.container():
+        if _trocou:
+            import clique as _clq_nav
+            _clq_nav.esconder_resto_da_tela_anterior()
         # O TEMPO DA PÁGINA (29/12): toda tela passa por aqui; a linha
         # PASSADA separa a página do que é comum a todas as abas.
         cronometro.medir_pagina(paginas[escolhido])
