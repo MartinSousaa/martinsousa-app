@@ -1438,7 +1438,12 @@ def _aba(nome, colunas):
 
 
 def _ler(nome, colunas):
-    return linhas_para_dicts(_aba(nome, colunas).get_all_values(), colunas)
+    # A aba guardada para LEITURA (`sheets.para_ler`, 30/12): `_aba` abria a
+    # aba no Google a cada leitura — 3 idas a mais por `carregar_agora`. A
+    # ESCRITA (`_anexar`, o gravador da fila) continua no `_aba`: ela lê o
+    # `col_count`, e uma aba guardada traria o de antes.
+    import sheets as _sh
+    return linhas_para_dicts(_sh.para_ler(_aba, nome, colunas).get_all_values(), colunas)
 
 
 def _carregar_sem_cache():
@@ -1528,13 +1533,27 @@ def _skus_sem_cache():
 
 try:
     import streamlit as _st
-    _carregar_cache = _st.cache_data(ttl=120, show_spinner=False)(_carregar_lido)
+    # A PRÉ-LEITURA (Triagem, 30/12: o pior bipe do dia eram as primeiras
+    # leituras, ~1 s cada — e toda leitura depois de 2 min parado chegava
+    # fria). `pre_leitura.copia` é a mesma validade de 120 s, mas quem RENOVA
+    # é a thread do servidor, no fundo: o clique acha a cópia pronta. As
+    # camadas de cima continuam as de sempre — `com_anexadas` e
+    # `com_pendentes`, em `carregar` — e o `.clear()` (`_limpar_cache`,
+    # `carregar_agora`) suja a cópia: a próxima leitura vai à planilha.
+    @__import__("pre_leitura").copia(120)
+    def _carregar_cache():
+        return _carregar_lido()
 
     def carregar():
         return _carregar_somado(_carregar_cache())
     carregar.clear = _carregar_cache.clear
-    compras = _st.cache_data(ttl=120, show_spinner=False)(_compras_sem_cache)
-    trocas = _st.cache_data(ttl=120, show_spinner=False)(_trocas_sem_cache)
+    @__import__("pre_leitura").copia(120)
+    def compras():
+        return _compras_sem_cache()
+
+    @__import__("pre_leitura").copia(120)
+    def trocas():
+        return _trocas_sem_cache()
     # 20 s, e não 2 min: com várias pessoas contando, o fechamento precisa
     # ver o que o celular do outro acabou de gravar.
     _contagem_cache = _st.cache_data(ttl=20, show_spinner=False)(_contagem_sem_cache)
@@ -1545,7 +1564,10 @@ try:
         cg, ct = _contagem_cache()
         return cg, com_pendentes_de(ABA_CONTADOS, ct)
     contagem.clear = _contagem_cache.clear
-    skus = _st.cache_data(ttl=120, show_spinner=False)(_skus_sem_cache)
+
+    @__import__("pre_leitura").copia(120)
+    def skus():
+        return _skus_sem_cache()
     # Dez minutos, o mesmo TTL do download (`controle_ms.TTL_SEG`): sem cache
     # o Painel abriria o .xlsx de 12 MB a cada tecla.
     tabela_de_sku_da_planilha = _st.cache_data(ttl=600, show_spinner=False)(_tabela_de_sku_sem_cache)
@@ -2061,8 +2083,9 @@ def vigiar_fila(a_cada=None):
     ninguém no Estoque, o bipe de um Studio que caiu esperava. Esta thread
     adota as órfãs sozinha, logo ao nascer e de VIGIA_A_CADA_S em
     VIGIA_A_CADA_S. Uma por processo; chamá-la de novo não abre outra. Quem a
-    liga é o `app.py` (o servidor do Studio), e não o `import`: os testes
-    importam este módulo e não podem adotar fila alheia."""
+    liga é o BOOT do servidor (`servidor.py`, 30/12; o `app.py` chama de
+    novo, sem abrir outra), e não o `import`: os testes importam este módulo
+    e não podem adotar fila alheia."""
     with _TRAVA_FILA:
         v = _FILA_ESTADO.get("vigia")
         if v is not None and v.is_alive():
@@ -2223,6 +2246,7 @@ def salvar_foto(dados, nome):
 
 
 if __name__ == "__main__":
+    _aba_real, _ler_real = _aba, _ler         # a pré-leitura pela cadeia usa os de verdade
     # A FILA DESTE TESTE É SÓ DELE (26/12): com a fila do disco, os testes em
     # paralelo (a mutação, as jornadas) comiam o bipe um do outro.
     import tempfile as _tf_iso, os as _os_iso
@@ -3563,6 +3587,71 @@ if __name__ == "__main__":
        f"({_cab_ct[-1]!r}, {len(_ct_rows)} linhas)",
        _cab_ct[-1] == "id" and len(_ct_rows) == 2 and all(c["id"].startswith("C") for c in _ct_rows))
     ok(f"contado na fila: depois de gravado, aparece UMA vez ({_depois_ct})", _depois_ct == ["5", "4"])
+    # ── A PRÉ-LEITURA PELA CADEIA (30/12) ──────────────────────────────────
+    # A cópia de VERDADE (`pre_leitura.copia`), o `_aba`/`_ler` de verdade e o
+    # `sheets.para_ler` de verdade; só a planilha é um duplo que conta as idas
+    # à rede. O relógio da cópia anda à mão.
+    import sheets as _sh_pl, pre_leitura as _pl_t
+    class _WsPl:
+        def __init__(self, cab):
+            self.vals, self.col_count = [list(cab)], len(cab) + 5
+        def get_all_values(self):
+            _idas_pl.append("ler"); return [list(v) for v in self.vals]
+        def row_values(self, i):
+            return list(self.vals[i - 1])
+        def append_rows(self, linhas, value_input_option="RAW"):
+            self.vals += [list(l) for l in linhas]
+        def update(self, **k):
+            pass
+    _abas_pl = {ABA_PRODUTOS: _WsPl(COL_PRODUTOS), ABA_MOV: _WsPl(COL_MOV), ABA_CODIGOS: _WsPl(COL_CODIGOS)}
+    _idas_pl = []
+    class _PlPl:
+        def worksheet(self, nome):
+            _idas_pl.append("abrir"); return _abas_pl[nome]
+    _eh_copia = isinstance(_carregar_cache, _pl_t.Copia)
+    ok("pré-leitura: a leitura do `carregar` é uma cópia da pré-leitura (a thread do servidor renova)",
+       _eh_copia)
+    if not _eh_copia:                                  # a cadeia abaixo não tem o que medir
+        print("\n" + f"{falhas} FALHA(S)")
+        raise SystemExit(1)
+    _orig_pl = (_sh_pl.planilha, _pl_t._agora, globals()["_aba"], globals()["_ler"])
+    _relogio = {"t": 1_000_000.0}
+    try:
+        globals()["_aba"], globals()["_ler"] = _aba_real, _ler_real
+        _sh_pl.planilha = lambda: _PlPl()
+        _pl_t._agora = lambda: _relogio["t"]
+        _carregar_cache._entradas.clear()
+        with _TRAVA_ANEXO:
+            _ANEXADAS.clear()
+        _cr = lambda: _carregar_somado(_carregar_cache())
+        _cr()
+        _i1 = list(_idas_pl); _idas_pl.clear()
+        _cr()
+        _i2 = list(_idas_pl); _idas_pl.clear()
+        _limpar_cache(); _cr()                         # o carregar_agora
+        _i3 = list(_idas_pl); _idas_pl.clear()
+        _anexar(ABA_MOV, COL_MOV, [{"id": "PL1", "lote": "L", "tipo": "saida", "produto_id": "P1", "qtd": "-1"}])
+        _idas_pl.clear()
+        _m_dep = [x["id"] for x in _cr()[1]]
+        _i4 = list(_idas_pl); _idas_pl.clear()
+        _relogio["t"] += 200                           # a validade venceu; a thread renova no fundo
+        _n_ren = _carregar_cache.renovar_vencidas(agora=_relogio["t"])
+        _i5 = list(_idas_pl); _idas_pl.clear()
+        _m_ren = [x["id"] for x in _cr()[1]]
+        _i6 = list(_idas_pl); _idas_pl.clear()
+    finally:
+        _sh_pl.planilha, _pl_t._agora, globals()["_aba"], globals()["_ler"] = _orig_pl
+        _carregar_cache._entradas.clear()
+        with _TRAVA_ANEXO:
+            _ANEXADAS.clear()
+    ok(f"pré-leitura: a 1ª leitura abre e lê as 3 abas ({_i1})", _i1.count("abrir") == 3 and _i1.count("ler") == 3)
+    ok(f"pré-leitura: dentro da validade, a cópia serve SEM rede ({_i2})", _i2 == [])
+    ok(f"pré-leitura: o carregar_agora relê as 3 abas SEM reabri-las — sheets.para_ler ({_i3})",
+       _i3.count("ler") == 3 and "abrir" not in _i3)
+    ok(f"pré-leitura: o gravado aparece sem reler ({_m_dep}, {_i4})", _m_dep == ["PL1"] and _i4 == [])
+    ok(f"pré-leitura: vencida, a RENOVAÇÃO lê no fundo ({_n_ren}, {_i5}) e o clique acha pronta ({_i6})",
+       _n_ren == 1 and _i5.count("ler") == 3 and _i6 == [])
+    ok(f"pré-leitura: depois da renovação o gravado aparece UMA vez ({_m_ren})", _m_ren == ["PL1"])
 
     print("\n" + ("TUDO OK" if not falhas else f"{falhas} FALHA(S)"))
     raise SystemExit(1 if falhas else 0)

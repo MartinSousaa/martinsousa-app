@@ -80,7 +80,7 @@ PAUSA_S = 1.5
 MODULOS = (
     "abonos", "ajustes", "assinaturas", "atividades", "auth", "cheques",
     "colaboradores", "colunas_config", "comprovantes", "consulta_anuncio",
-    "custo_fixo", "custo_real", "equipe_config", "fatura_ml", "favorecidos",
+    "custo_fixo", "estoque", "custo_real", "equipe_config", "fatura_ml", "favorecidos",
     "financeiro", "folha_salarial", "headcount", "lancamentos", "lembretes",
     "meta_gastos", "metas_config", "ml_ads", "nao_operacional",
     "ociosidade_ajuste", "produtos_grupos", "promocoes_ml", "relogio_ponto",
