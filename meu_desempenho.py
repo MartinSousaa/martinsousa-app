@@ -893,7 +893,7 @@ def exemplo(hoje=None):
     extra = _fm.aplicar_ajustes(f, valor, None)
     res["dinheiro"] = {"folha": f, "metas": linhas, "pct_metas": pct,
                        "metas_valor": valor, **extra,
-                       "faltas": pp["faltas"], "domingo_nas": [],
+                       "faltas": pp["faltas"], "domingo_nas": [], "dsr_aviso": "",
                        "devidas_min": pp["devidas_min"],
                        "horas_do_mes_min": pp["horas_do_mes_min"],
                        "pendencias": pp["pendencias"], "dias": pp["dias"],

@@ -1099,6 +1099,24 @@ def main():
             falhas += not ok
             print(("ok    " if ok else "FALHA ") + f"demandas: o filtro por área com «( )» no nome deixa 1 "
                   f"linha, sem recarga nem aviso amarelo (linhas={_ln}, recargas={len(navegou) - 1})")
+            # SAIR DE DEMANDAS TROCA A TELA (dono, 29/12, Processo #): com
+            # Demandas aberta, o clique em Operacional trocou no servidor e o
+            # navegador continuou mostrando Demandas. Aqui se sai dela pelo
+            # seletor e se exige que ela SUMA da tela, sem recarga.
+            pg.get_by_text("Painel", exact=True).first.click()
+            _ate(pg, "!document.body.innerText.includes('DEM_PASSADAS=')", 15000)
+            pg.wait_for_timeout(1500)
+            _b = pg.inner_text("body")
+            ok = ("DEM_PASSADAS=" not in _b and "Em desenvolvimento" not in _b
+                  and "Parado com você" not in _b and len(navegou) == 1)
+            falhas += not ok
+            print(("ok    " if ok else "FALHA ") + f"demandas: sair dela para outra aba troca a tela "
+                  f"no navegador, sem recarga (sumiu={'DEM_PASSADAS=' not in _b}, "
+                  f"recargas={len(navegou) - 1})")
+            # Volta às Demandas para medir a troca a partir de uma tela cheia.
+            pg.get_by_text("Demandas", exact=True).first.click()
+            _ate(pg, "document.body.innerText.includes('DEM_PASSADAS=')", 15000)
+            pg.wait_for_timeout(1500)
             # ── O RESTO DA TELA ANTERIOR SOME NA TROCA (dono, 30/12) ─────
             #
             # Das Demandas (21 linhas) para uma tela de 4 s: no meio da troca,

@@ -258,13 +258,19 @@ class Copia:
         quente: quem chega às 8h acha a cópia das 6h renovada, e não fria."""
         ch = pickle.dumps(((), []))
         e = self._entradas.get(ch)
+        self.erro_aquecer = ""
         try:
             if e is None:
                 self._ler_agora(ch, (), {})
                 ok = True
             else:
                 ok = self._renovar(ch, e)
-        except Exception:
+                if not ok:
+                    self.erro_aquecer = (self._entradas.get(ch) or {}).get("erro", "")
+        except Exception as ex:
+            # O motivo vai ao log do aquecimento (30/12): «1 falharam:
+            # relogio_ponto._carregar_ponto_todos», sem o erro, não dizia o quê.
+            self.erro_aquecer = f"{type(ex).__name__}: {str(ex)[:120]}"
             return False
         with _TRAVA:
             e = self._entradas.get(ch)
@@ -326,7 +332,7 @@ def aquecer_todas(pausa=0.0):
         if c.aquecer():
             n += 1
         else:
-            falhas.append(c.nome)
+            falhas.append(f"{c.nome} ({getattr(c, 'erro_aquecer', '') or 'sem motivo'})")
         if pausa:
             time.sleep(pausa)
     # A prova de que a thread aqueceu: sem esta linha o log do deploy não
@@ -726,6 +732,9 @@ if __name__ == "__main__":
         ok("e ela conta quem aqueceu e quem falhou, pelo nome",
            bool(_aq) and _aq[0].startswith("aqueceu 1 de 2") and "_ruim_t" in _aq[0],
            str(_aq))
+        ok("e diz POR QUE falhou (o erro da 1ª leitura), com o nome real intacto",
+           bool(_aq) and "_ruim_t (ConnectionError: APIError 503 Porta 2 Relógio + Jóias)" in _aq[0],
+           str(_aq))
         # a renovação que falha dentro do aquecer conta como falha
         _linhas_log.clear()
         _relogio[0] += 301
@@ -737,6 +746,8 @@ if __name__ == "__main__":
         _aq = [l for l in _linhas_log if l.startswith("aqueceu")]
         ok("renovação que falha no aquecimento entra como falha",
            bool(_aq) and _aq[0].startswith("aqueceu 0 de 2"), str(_linhas_log))
+        ok("e o motivo da renovação também vai na linha",
+           bool(_aq) and "_boa_t (ConnectionError: Google fora)" in _aq[0], str(_aq))
         _nao = [l for l in _linhas_log if "não renovou" in l]
         ok("a 1ª falha de uma cópia vai ao log, com o erro e a hora da cópia",
            len(_nao) == 1 and "Google fora" in _nao[0] and "_boa_t" in _nao[0], str(_linhas_log))
@@ -817,6 +828,8 @@ if __name__ == "__main__":
         ok("o servidor de verdade subiu (health 200)", _no_ar, _saida[-300:])
         ok("processo novo, nenhuma sessão aberta: o log diz «aqueceu 1 de 1»",
            "pré-leitura: aqueceu 1 de 1" in _saida, _saida[-400:])
+        ok("as threads ligam com o runtime do Streamlit já no ar (config com as flags)",
+           "servidor: no boot (runtime no ar)" in _saida, _saida[-400:])
 
     # 13. as guardas do repositório
     _raiz_t = os.path.dirname(os.path.abspath(__file__))

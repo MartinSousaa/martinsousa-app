@@ -4617,8 +4617,7 @@ MUTACOES = [
     (
         'a marca do domingo na planilha volta a ser ignorada (30/10)',
         "folha_mes.py",
-        [('        marcados = [d for d in domingos.get(u, []) if d in faltas]\n',
-          '        marcados = []\n')],
+        [('    fora = {d for d in _f if d in _m}\n', '    fora = set()\n')],
         None,
         ["python3", "checar_tela.py"],
     ),
@@ -7436,6 +7435,27 @@ MUTACOES = [
         ["python3", "servidor.py", "--autoteste"],
     ),
     (
+        'o servidor volta a ligar as threads antes do runtime do Streamlit (config sem as flags) (30/12)',
+        "servidor.py",
+        [('        while not _rt.exists() and time.time() - t0 < ESPERA_RUNTIME_S:\n            time.sleep(0.2)\n', '        pass\n')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
+        'pré-leitura: o log do aquecimento volta a não dizer o erro da 1ª leitura (30/12)',
+        "pre_leitura.py",
+        [('            self.erro_aquecer = f"{type(ex).__name__}: {str(ex)[:120]}"\n', '            self.erro_aquecer = ""\n')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
+        'pré-leitura: o log do aquecimento volta a não dizer o erro da renovação (30/12)',
+        "pre_leitura.py",
+        [('                    self.erro_aquecer = (self._entradas.get(ch) or {}).get("erro", "")\n', '                    pass\n')],
+        None,
+        ["python3", "pre_leitura.py"],
+    ),
+    (
         'pré-leitura: o aquecimento volta a não escrever no log (30/12)',
         "pre_leitura.py",
         [('    _log(f"aqueceu {n} de', '    (f"aqueceu {n} de')],
@@ -7615,6 +7635,13 @@ MUTACOES = [
         ['python3', 'demandas.py'],
     ),
     (
+        'o cache da página Demandas volta a 5 min, e o dono olha a Fila velha (30/12: «na hora»)',
+        'demandas_tela.py',
+        'CACHE_S = 60\n',
+        'CACHE_S = 300\n',
+        ['python3', 'demandas.py'],
+    ),
+    (
         'o motivo de falha da Fila volta a ecoar o que o GitHub respondeu (token junto) (28/12)',
         'demandas.py',
         '        return None, f"O GitHub recusou a chave do retrato ({st})."\n',
@@ -7672,7 +7699,101 @@ MUTACOES = [
         None,
         ["python3", "checar_navegador.py"],
     ),
+    (
+        'Reativacao: a confirmacao do «Programar os sem data» volta a nascer depois da lista, fora da tela (30/12)',
+        "anuncios_tela.py",
+        [('        if armado and armado[0] == "sem_data":\n'
+          '            # A confirmação nasce NO LUGAR do bloco',
+          '        if False:\n'
+          '            # A confirmação nasce NO LUGAR do bloco')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
+    (
+        'Reativacao: com o filtro vazio, o armado volta a ficar escondido sem «Voltar» (30/12)',
+        "anuncios_tela.py",
+        [('            st.caption("Nada no filtro.")\n'
+          '            if armado:                   # armado nunca fica escondido sem «Voltar»\n',
+          '            st.caption("Nada no filtro.")\n'
+          '            if False:\n')],
+        None,
+        ["python3", "anuncios_tela.py"],
+    ),
 
+    (
+        'DSR 2027: o domingo automático volta a descontar no dia de atestado aprovado (30/12)',
+        "folha_mes.py",
+        [('            if _ab.dia_abonado(dia, username, abonos_lista) or _ab.dia_coletivo(dia, abonos_lista):\n',
+          '            if _ab.dia_coletivo(dia, abonos_lista):\n')],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'DSR 2027: o domingo automático volta a descontar no dia em que o escritório inteiro parou (30/12)',
+        "folha_mes.py",
+        [('            if _ab.dia_abonado(dia, username, abonos_lista) or _ab.dia_coletivo(dia, abonos_lista):\n',
+          '            if _ab.dia_abonado(dia, username, abonos_lista):\n')],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'DSR 2027: o automático alcança dezembro/2026 — a régua de um mês que passou muda (30/12)',
+        "folha_mes.py",
+        [('            if not domingo_automatico(d) or d in _n:\n', '            if d in _n:\n')],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'DSR 2027: o automático some — a falta de 2027 volta a depender da marca (30/12)',
+        "folha_mes.py",
+        [('            fora.add(d)\n    return sorted(fora)\n', '            pass\n    return sorted(fora)\n')],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'DSR 2027: a desmarcada do dono volta a descontar (30/12)',
+        "folha_mes.py",
+        [('            if not domingo_automatico(d) or d in _n:\n', '            if not domingo_automatico(d):\n')],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'DSR 2027: sem ler os abonos, o automático desconta às cegas (30/12)',
+        "folha_mes.py",
+        [('            _ab_lido[0] = _ab.carregar() or False\n', '            _ab_lido[0] = _ab.carregar() or []\n'),
+         ('        return _ab_lido[0] or None\n', '        return _ab_lido[0] if _ab_lido[0] is not False else []\n')],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'dia_coletivo: a meia parada da equipe volta a contar como dia sem expediente (30/12)',
+        "abonos.py",
+        [('                and (a["tipo"] == TIPO_PERIODO or (a["inicio"], a["fim"]) == DIA_INTEIRO)):\n',
+          '                ):\n')],
+        None,
+        ["python3", "abonos.py"],
+    ),
+    (
+        'DSR 2027: a caixa desmarcada na tela deixa de gravar o «não desconta» (30/12)',
+        "folha_tela.py",
+        [('        if not m and _fm.domingo_automatico(dt):\n', '        if False:\n')],
+        None,
+        ["python3", "folha_tela.py"],
+    ),
+    (
+        'DSR 2027: a aba antiga de 5 colunas deixa de ganhar a coluna «descontar» (30/12)',
+        "folha_mes.py",
+        [('        a.add_cols(len(COLUNAS_DOMINGO) - a.col_count)\n', '        pass\n')],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'DSR 2027: sem os abonos, a aba do dono deixa de avisar que o domingo automático não foi descontado (30/12)',
+        "folha_tela.py",
+        [('            st.warning(_av)\n', '            pass\n')],
+        None,
+        ["python3", "checar_tela.py"],
+    ),
 ]
 
 
