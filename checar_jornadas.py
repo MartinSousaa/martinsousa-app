@@ -1046,32 +1046,55 @@ JS_ORDEM = ("(() => { const f = [...document.querySelectorAll('iframe')].find(x 
             "(x.srcdoc || '').includes('ORDEM DE SEPARAÇÃO')); return f ? f.srcdoc : ''; })()")
 
 
+def _esperar_ordem(pg, cond, ms=10000):
+    """A ordem da tela quando `cond(ordem)` vale, ou a última vista em `ms`.
+    ESPERA O CONTEÚDO, e não um tempo fixo (30/12): com 300 ms a jornada lia
+    a ordem no meio da passada sob a carga da mutação, e «mudou ou não» dava
+    qualquer resposta — a guarda pegava o defeito do filtro só às vezes."""
+    t_fim = _time_ord.time() + ms / 1000
+    o = pg.evaluate(JS_ORDEM)
+    while not cond(o) and _time_ord.time() < t_fim:
+        pg.wait_for_timeout(150)
+        o = pg.evaluate(JS_ORDEM)
+    return o
+
+
+import time as _time_ord
+SEC_FLEX, SEC_DEMAIS = "<h2>⚡ Flex —", "<h2>📦 Demais envios —"
+
+
 def jornada_envios(pg, navegou):
     """Envios do dia: «🖨 Gerar ordem de separação» com 800 pedidos na tela,
     depois só o Flex e gerar de novo. A ordem abre em < 1 s, traz o pior
     nome real, respeita o filtro, e nada recarrega."""
     j = Jornada(pg, "Envios do dia: gerar a ordem de separação", navegou)
     p = j.clique(pg.get_by_role("button", name="🖨 Gerar ordem de separação"), "clique gerar ordem")
-    pg.wait_for_timeout(300)
-    o = pg.evaluate(JS_ORDEM)
+    o = _esperar_ordem(pg, bool)
     _cobrar_clique(j, "gerar ordem", p["s"])
     if not o:
         j.falhas.append("a ordem de separação não abriu")
     elif NOME_REAL not in o:
         j.falhas.append(f"a ordem não traz o pior nome real «{NOME_REAL}»")
+    # O CONTEÚDO (30/12): com «Todas», a folha tem as duas seções — a leitura
+    # da jornada tem Flex e demais nas duas plataformas.
+    if o and not (SEC_FLEX in o and SEC_DEMAIS in o):
+        j.falhas.append("com «Todas», a ordem não trouxe as seções Flex E Demais envios")
     # 1 (Testador, 25/12): mudar o filtro com a ordem aberta — a ordem velha
     # (com a Shopee e os «demais») não pode ficar pronta para imprimir.
     j.clique(pg.locator(".st-key-ev_mod label").filter(has_text="Flex").first, "filtro só Flex")
-    pg.wait_for_timeout(300)
-    o_velha = pg.evaluate(JS_ORDEM)
+    o_velha = _esperar_ordem(pg, lambda x: x != o)
     if o_velha and o_velha == o:
         j.falhas.append("mudou o filtro para o Flex e a ordem VELHA continuou na tela, pronta para imprimir")
     p2 = j.clique(pg.get_by_role("button", name="🖨 Gerar ordem de separação"), "clique gerar ordem só Flex")
-    pg.wait_for_timeout(300)
-    o2 = pg.evaluate(JS_ORDEM)
+    o2 = _esperar_ordem(pg, lambda x: bool(x) and SEC_DEMAIS not in x)
     _cobrar_clique(j, "gerar ordem só Flex", p2["s"])
-    if not o2 or o2 == o:
-        j.falhas.append("filtrar só o Flex não mudou a ordem de separação")
+    # A ordem do Flex é SÓ Flex: nenhuma seção «Demais envios», e a do Flex
+    # presente. É isto que o defeito (a ordem ignorando o filtro) quebra.
+    if not o2:
+        j.falhas.append("filtrar só o Flex: a ordem de separação não abriu")
+    elif SEC_DEMAIS in o2 or SEC_FLEX not in o2:
+        j.falhas.append("filtrar só o Flex: a ordem trouxe a seção «📦 Demais envios» (ignorou o filtro)"
+                        if SEC_DEMAIS in o2 else "filtrar só o Flex: a ordem veio sem a seção Flex")
     # 2: o Excel baixado com o Flex não pode ser o que se salva depois de
     # trocar o filtro.
     j.clique(pg.get_by_role("button", name="⬇ Baixar Excel"), "clique baixar Excel (Flex)")
