@@ -1071,7 +1071,8 @@ def _pontualidade_do_periodo(dados, membros):
                  # incluso), somados no período, da RHiD.
                  "min_trab": 0.0, "min_abono": 0.0, "pend": []}
              for u in membros}
-    _ocio = {u: {"disp": 0.0, "cards": 0.0, "ocio": 0.0} for u in membros}
+    _ocio = {u: {"disp": 0.0, "cards": 0.0, "ocio": 0.0, "ocio_maxx": 0.0}
+             for u in membros}
     _tem_ponto = False
     _diags_pont = []
     _erro_pont = None
@@ -1122,6 +1123,10 @@ def _pontualidade_do_periodo(dados, membros):
                     # 10 e 5 minutos e a hora pessoal do dia. Recalcular aqui
                     # por disp menos cards jogaria fora tudo isso.
                     _ocio[u]["ocio"]  += o["ociosidade_min"]
+                    # A regua MAXX tem o balde dela (2027: a metade). Mes sem
+                    # o campo (reserva, duplo antigo) cai na mesma conta.
+                    _ocio[u]["ocio_maxx"] += o.get("ociosidade_maxx_min",
+                                                   o["ociosidade_min"])
                     # O detalhe viaja junto: sem ele, a pessoa vê o percentual
                     # e não tem como conferir de onde saiu.
                     _ocio[u].setdefault("buracos", []).extend(o.get("buracos") or [])
@@ -1176,16 +1181,31 @@ def horas_devidas_min(dados, cfg=None, hoje=None):
     return dias * jornada
 
 
+def texto_meta_ociosidade(pct, limite):
+    """O que a equipe le sobre a ociosidade (dono, 30/12): a meta e, quando
+    passa, o "% acima". Nunca minutos, saldo nem "restam". Pura."""
+    _lim = f"{limite:g}".replace(".", ",")
+    txt = f"Meta de ociosidade: {_lim}%"
+    if pct is not None and pct > float(limite):
+        txt += f" · {pct:.1f}% acima".replace(".", ",")
+    return txt
+
+
 def _criterios_individuais(username, pts, o, p, _tem_ponto, _advs, _cfg_mes,
                            _medias_exec, ocio_lim, tol_lim, atr_lim, adv_lim,
                            meta_pts, devidas_min=None,
-                           faltas_nj=None, faltas_nj_lim=None):
-    """[(rotulo, ok|None)] — None e "nao da para medir"."""
+                           faltas_nj=None, faltas_nj_lim=None,
+                           chave_ocio="ocio"):
+    """[(rotulo, ok|None)] — None e "nao da para medir".
+
+    `chave_ocio`: qual ociosidade se julga. A MAXX passa "ocio_maxx" — desde
+    2027 ela tem o balde da metade (`placar_core.balde_maxx`), entao a mesma
+    pessoa tem duas ociosidades, uma por regua."""
     fora = [(f"pontuação ({_n_br(pts)} de {_n_br(meta_pts)} pts)",
              meta_pts > 0 and pts >= meta_pts)]
 
     if _tem_ponto and o["disp"] > 0:
-        _pc_o = o.get("ocio", 0.0) / o["disp"] * 100
+        _pc_o = o.get(chave_ocio, o.get("ocio", 0.0)) / o["disp"] * 100
         fora.append((f"ociosidade ({_pc_o:.0f}%, máx {ocio_lim}%)",
                      _pc_o <= ocio_lim))
     else:
@@ -1318,7 +1338,8 @@ def apuracao_bonus(dados, membros, pont=None, ocio=None, tem_ponto=None,
                                         medias_exec, OCIO_META_MAXX,
                                         max_tol_mx, max_atr_mx, max_adv_x,
                                         meta_ind_maxx, devidas, _nj,
-                                        max_nj_x if _nj is not None else None)
+                                        max_nj_x if _nj is not None else None,
+                                        chave_ocio="ocio_maxx")
         ind = meta_ind > 0 and not [r for r, ok in crit_n if ok is False]
         ind_maxx = (meta_ind_maxx > 0
                     and not [r for r, ok in crit_x if ok is False])
@@ -1766,13 +1787,16 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
                 cor=cor
             ), unsafe_allow_html=True)
 
-        def _it_ociosidade(limite):
+        def _it_ociosidade(limite, chave="ocio"):
             rotulo = f"⏱️ Ociosidade abaixo de {limite}%"
             if not (_tem_ponto and o["disp"] > 0):
                 st.markdown(_meta_ind_item(rotulo, 100, "", aguardando=True),
                             unsafe_allow_html=True)
                 return
-            _ocio_min = o.get("ocio", 0.0)
+            # A MAXX julga a ociosidade DELA (balde da metade, 2027): a
+            # mesma de `_criterios_individuais`, senao a barra e o criterio
+            # discordam.
+            _ocio_min = o.get(chave, o.get("ocio", 0.0))
             pct_ocio = _ocio_min / o["disp"] * 100
             _ajustado = bool(o.get("ajustado"))
             # Escala proporcional em vez de queda de 4 pontos por ponto: com a
@@ -1781,17 +1805,12 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
             barra = 100 if pct_ocio <= limite else limite / pct_ocio * 100
             cor = ("#1BAF7A" if pct_ocio <= limite
                    else "#EDA100" if pct_ocio <= limite * 2 else "#E34948")
-            # O teto em HORAS, que e o numero que da para administrar: 10% de
-            # 154h (22 dias de 7h cobradas) sao 15h24 no mes. Percentual sozinho
-            # nao diz quanto ainda sobra.
-            _teto_min = o["disp"] * limite / 100
-            _resta = _teto_min - _ocio_min
+            # SO A META E O "% ACIMA" (dono, 30/12): nunca minutos, saldo nem
+            # "restam". Minuto permitido ou restante diria o tamanho do balde
+            # do dia — e e justamente isso que a equipe nao deve administrar.
             st.markdown(_meta_ind_item(
                 rotulo, barra,
-                f"{_fmt_hm(_ocio_min)} ocioso de {_fmt_hm(_teto_min)} permitidas"
-                + (f" · restam {_fmt_hm(_resta)}" if _resta >= 0
-                   else f" · {_fmt_hm(-_resta)} acima do limite")
-                + f" · {o['disp']/60:.0f}h cobradas no mês"
+                texto_meta_ociosidade(pct_ocio, limite)
                 + (" · valor acordado com a equipe" if _ajustado else ""),
                 cor=cor, valor_texto=f"{pct_ocio:.1f}%"
             ), unsafe_allow_html=True)
@@ -1809,12 +1828,8 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
                         st.info("Este mês está com o valor acordado com a "
                                 "equipe. Os trechos abaixo são os medidos.")
                     st.caption(
-                        f"Trecho é tempo dentro do seu expediente sem nenhum "
-                        f"cartão EM ANDAMENTO no seu nome. Já vêm descontados "
-                        f"{_pc.GRACA_INICIO_MIN} min no começo do dia, "
-                        f"{_pc.GRACA_ENTRE_MIN} min a cada troca de cartão e "
-                        f"{_pc.folga_ocio_dia(cfg=_cfg_mes):.0f} min de folga "
-                        f"por dia."
+                        "Trecho é tempo dentro do seu expediente sem nenhum "
+                        "cartão EM ANDAMENTO no seu nome."
                     )
                     import pandas as _pd_b
                     st.dataframe(
@@ -1823,8 +1838,6 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
                                     if hasattr(b["data"], "strftime")
                                     else str(b["data"])),
                             "de": b["ini"], "até": b["fim"],
-                            "contou": _fmt_hm(b["minutos"]),
-                            "folga já descontada": f"{b['folga']} min",
                         } for b in _bur]),
                         use_container_width=True, hide_index=True)
 
@@ -1968,7 +1981,7 @@ def _secao_meta_individual(dados, membros_ativos, usuario_logado=None, eh_master
         st.markdown(_titulo_grupo_meta("Meta MAXX", "#EDA100"),
                     unsafe_allow_html=True)
         _it_pontuacao("⭐ Pontuação", maxx_total.get(username, 0), "#EDA100")
-        _it_ociosidade(OCIO_META_MAXX)
+        _it_ociosidade(OCIO_META_MAXX, chave="ocio_maxx")
         _it_horas()
         _it_contagem(f"🕐 Tolerâncias de pontualidade ({max_tol_mx}/mês)",
                      p["tol"], max_tol_mx, _det_tol)
@@ -3982,17 +3995,15 @@ def _ficha_exec(e, tot, cx_pct, cy_pct, cor, esq, estado=None):
 
 def _ficha_ocio(b, cx_pct, cy_pct, esq):
     """A ficha de um trecho ocioso, no mesmo molde da ficha do cartão."""
-    _bruto = b["_m_fim"] - b["_m_ini"]
     linhas = [
         f'<div style="font-size:11px;font-weight:700;color:#e8e6e1;'
         f'margin-bottom:2px;">💤 Ociosidade</div>',
         f'<div style="font-size:9px;color:#9aa09c;">nenhum cartão EM ANDAMENTO '
         f'dentro do expediente batido</div>',
+        # SO O TRECHO, sem minuto (dono, 30/12): nem a duracao, nem o que
+        # "contou", nem a folga — a linha do tempo e tela da equipe.
         f'<div style="font-size:10px;color:{COR_OCIO};margin-top:3px;">'
-        f'{b["ini"]} → {b["fim"]} · {_fmt_hm(_bruto)} sem cartão</div>',
-        f'<div style="font-size:9px;font-weight:700;color:{COR_OCIO};margin-top:2px;">'
-        f'contou {_fmt_hm(b["minutos"])} · folga de {b["folga"]} min já descontada'
-        f'</div>']
+        f'{b["ini"]} → {b["fim"]}</div>']
     lado = (f'right:{100 - cx_pct:.2f}%;margin-right:8px;' if esq
             else f'left:{cx_pct:.2f}%;margin-left:8px;')
     return (
@@ -4181,8 +4192,7 @@ def _chart_linha_do_tempo(dados, username, ponto=None):
                 f'<rect x="{bx:.1f}" y="{y_topo:.1f}" width="{blarg:.1f}" '
                 f'height="{alt:.1f}" rx="2" fill="url(#ltd-ocio)" '
                 f'stroke="{COR_OCIO}" stroke-width="1" stroke-dasharray="3,2">'
-                f'<title>Ociosidade · {b["ini"]} → {b["fim"]} · contou '
-                f'{_fmt_hm(b["minutos"])} (folga de {b["folga"]} min descontada)'
+                f'<title>Ociosidade · {b["ini"]} → {b["fim"]}'
                 f'</title></rect>')
             cx_pct = (bx + blarg / 2) / W * 100
             cy_pct = (y_topo + alt / 2) / H * 100
@@ -4319,16 +4329,13 @@ def _chart_linha_do_tempo(dados, username, ponto=None):
         f'<span>média por cartão <b style="color:#4A90D9;">'
         f'{_fmt_hm(media_geral)}</b></span>'
         f'<span>média diária <b style="color:#4A90D9;">{_fmt_hm(media_dia)}</b></span>'
-        + (f'<span style="color:{COR_OCIO};">💤 ociosidade '
-           f'<b>{_fmt_hm(ocio_min)}</b> em {n_ocio} trecho(s)</span>'
+        + (f'<span style="color:{COR_OCIO};">💤 tempo parado em '
+           f'<b>{n_ocio}</b> trecho(s)</span>'
            if n_ocio else "")
         + (f'<span style="color:#7A8B99;">busca de demanda '
            f'<b>{_fmt_hm(min_analise)}</b> em {n_analise} trecho(s) · '
            f'fora da média</span>' if n_analise else "")
         + '</div>')
-    # A folga do dia vem da configuracao do mes que este grafico desenha, e nao
-    # da constante: `folga_ocio_dia` e quem responde (placar_core).
-    _folga_lt = _pc.folga_ocio_dia(cfg=((dados[-1].get("cfg") or {}) if dados else {}))
     leg = (f'<div style="font-size:9px;color:var(--ms-texto-sec);margin-top:3px;">'
            f'cor do bloco = estado do cartão no dia · '
            f'<span style="color:{COR_ANDAMENTO};font-weight:700;">■</span> '
@@ -4341,10 +4348,10 @@ def _chart_linha_do_tempo(dados, username, ponto=None):
            f'de demanda · fundo escuro = fora do expediente ou fim de semana · '
            f'passe o mouse num bloco para ver o cartão'
            + (f'<br><span style="color:{COR_OCIO};font-weight:700;">▨</span> '
-              f'ociosidade: expediente batido sem cartão EM ANDAMENTO, já sem a '
-              f'folga de {_pc.GRACA_INICIO_MIN} min no início e {_pc.GRACA_ENTRE_MIN} '
-              f'min entre cartões · a folga de {_folga_lt:.0f} min '
-              f'do dia e o abono da RHiD saem do total, e não de um trecho'
+              # Sem minuto nenhum (dono, 30/12): o tamanho do balde do dia
+              # nao se publica para a equipe.
+              f'tempo parado: expediente batido sem cartão EM ANDAMENTO · '
+              f'o abono da RHiD sai do total, e não de um trecho'
               if n_ocio else "")
            + f'<br>as três linhas embaixo contam CARTÕES, nas mesmas cores, e '
            f'cada cartão entra em uma só: a do estado em que ele fechou o dia'
@@ -7831,6 +7838,49 @@ if __name__ == "__main__":
     ok("abono e atestado contam como horas trabalhadas",
        _bh["ana"]["ind"] is True)
     ok("faltou hora: a meta individual não bate", _bh["bia"]["ind"] is False)
+    # OCIOSIDADE 2027 (dono, 30/12): a MAXX julga a ociosidade DELA, medida
+    # com o balde da metade. Pela cadeia: `_pontualidade_do_periodo` lê o
+    # `ociosidade_maxx_min` de `get_ociosidade_mes` (forma de relogio_ponto) e
+    # a apuração julga cada régua com a sua. 40 de 1000 = 4% (passa nos 10%);
+    # 80 de 1000 = 8% (não passa nos 5% da MAXX).
+    _g_rp27 = (_rp.get_pontualidade_mes, _rp.get_ociosidade_mes)
+    try:
+        _rp.get_pontualidade_mes = (
+            lambda a, m, com_diagnostico=False: ({"ana": dict(_p_rh)}, {}))
+        _rp.get_ociosidade_mes = lambda *a, **k: {"ana": {
+            "horas_disp_min": 1000.0, "tempo_cards_min": 0.0,
+            "ociosidade_min": 40.0, "ociosidade_maxx_min": 80.0, "buracos": []}}
+        _oc27 = _pontualidade_do_periodo([{"filtro_mes": (2027, 1)}], ["ana"])[1]
+    finally:
+        _rp.get_pontualidade_mes, _rp.get_ociosidade_mes = _g_rp27
+    globals()["horas_devidas_min"] = lambda d, c=None, h=None: _dev
+    try:
+        _b27 = apuracao_bonus(_dset, _m, {"ana": _P(_dev, 0), "bia": _P(_dev, 0)},
+                              {"ana": _oc27["ana"], "bia": _O["bia"]}, True, {})
+    finally:
+        globals()["horas_devidas_min"] = _g_dev
+    _oc_n = [v for r, v in _b27["ana"]["crit_n"] if r.startswith("ociosidade")]
+    _oc_x = [v for r, v in _b27["ana"]["crit_x"] if r.startswith("ociosidade")]
+    ok("2027: a ociosidade da MAXX chega do relogio_ponto à apuração",
+       _oc27["ana"].get("ocio_maxx") == 80.0 and _oc27["ana"]["ocio"] == 40.0)
+    ok("2027: a mesma pessoa passa na Normal (4% ≤ 10%) e não na MAXX (8% > 5%)",
+       _oc_n == [True] and _oc_x == [False])
+    # O card de ociosidade da tela individual (equipe) não formata minuto:
+    # pelo BLOCO da função interna, e não pelo arquivo (Forma 2).
+    import inspect as _insp_27
+    _src_ind = _insp_27.getsource(_secao_meta_individual)
+    _i27 = _src_ind.index("def _it_ociosidade")
+    # Sem as linhas de comentario: o comentario que PROIBE o "restam" nao
+    # pode ser o que reprova (a guarda que se encontra a si mesma).
+    _bloco_oc = "\n".join(
+        l for l in _src_ind[_i27:_src_ind.index("\n        def ", _i27 + 10)].splitlines()
+        if not l.strip().startswith("#"))
+    ok("o card de ociosidade da equipe não formata minuto nem «restam»",
+       "_fmt_hm(" not in _bloco_oc and "restam" not in _bloco_oc
+       and "permitidas" not in _bloco_oc and "texto_meta_ociosidade(" in _bloco_oc)
+    ok("texto da meta: só a meta e o «% acima», sem minuto",
+       texto_meta_ociosidade(4.0, 10) == "Meta de ociosidade: 10%"
+       and texto_meta_ociosidade(12.34, 10) == "Meta de ociosidade: 10% · 12,3% acima")
     # O BANCO COMPENSA (dono, 04/12): abaixo de 100%, o banco positivo do mês
     # anterior cobre — se der, bate; se não der, não bate.
     globals()["horas_devidas_min"] = lambda d, c=None, h=None: _dev
@@ -7909,7 +7959,12 @@ if __name__ == "__main__":
         _rp._pontualidade_rhid, _rp.calcular_resumo_mes, _pc.abonos_do_dia = _g_o
     ok("linha do tempo: o trecho ocioso medido aparece, com a ficha do cartão",
        "url(#ltd-ocio)" in _ho and "10:00 → 11:00" in _ho
-       and "💤 Ociosidade" in _ho and f"contou {_fmt_hm(55.0)}" in _ho)
+       and "💤 Ociosidade" in _ho)
+    # SEM MINUTO NA FICHA (dono, 30/12): nem a duracao, nem o que contou, nem
+    # a folga. O trecho medido de 55 min nao pode aparecer em lugar nenhum.
+    ok("linha do tempo: a ficha do trecho não traz minuto, «contou» nem folga",
+       _fmt_hm(55.0) not in _ho and "contou" not in _ho
+       and "folga de" not in _ho and "sem cartão</div>" not in _ho)
     ok("linha do tempo: a folga do começo do dia (5 min < 10) não vira trecho",
        "09:00 → 09:05" not in _ho)
     ok("linha do tempo: sem o ponto (tela da equipe), nenhum trecho ocioso",

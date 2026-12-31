@@ -1258,7 +1258,9 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
         _abono_mes = (via_rhid.get(u, {}) or {}).get("abono_min") or {}
         if _janelas_mes and u in intervalos_por_user:
             ativos = intervalos_por_user.get(u) or []
-            ocio, hd_reais = 0.0, 0.0
+            # `ocio_x`: a mesma conta na regua MAXX, com o balde dela
+            # (`placar_core.balde_maxx`: a metade, desde 2027).
+            ocio, ocio_x, hd_reais = 0.0, 0.0, 0.0
             # Os buracos, dia a dia, guardados em vez de descartados.
             #
             # `ociosidade_do_dia` sempre devolveu o detalhe de CADA trecho
@@ -1294,7 +1296,10 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
                     _jans = _abm.descontar(_jans, _ab)
                     if not _jans:
                         continue
-                _o, _det = _pc.ociosidade_do_dia(_jans, ativos)
+                # As tolerancias de 10 e 5 min valem ate 31/12/2026; desde
+                # 2027 elas gastam do balde (`placar_core.gracas_do_dia`).
+                _o, _det = _pc.ociosidade_do_dia(_jans, ativos,
+                                                 *_pc.gracas_do_dia(_data))
                 for _b in _det:
                     buracos.append({
                         "data": _data,
@@ -1307,6 +1312,7 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
                 # A hora pessoal do dia sai dos DOIS lados: do tempo ocioso e do
                 # tempo cobrado. Das 8h no relogio, 7h sao de atividade.
                 ocio += max(_o - _folga_dia, 0.0)
+                ocio_x += max(_o - _pc.balde_maxx(_folga_dia, _data), 0.0)
                 hd_reais += max(_bruto_dia - _folga_dia, 0.0)
                 # Hora abonada na RHiD sai daqui tambem, e SO daqui.
                 #
@@ -1323,6 +1329,7 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
                 if _abo_dia > 0:
                     _abo_dia = min(_abo_dia, _bruto_dia)
                     ocio = max(ocio - _abo_dia, 0.0)
+                    ocio_x = max(ocio_x - _abo_dia, 0.0)
                     hd_reais = max(hd_reais - _abo_dia, 0.0)
             if hd_reais > 0:
                 hd = hd_reais
@@ -1339,11 +1346,17 @@ def get_ociosidade_mes(ano: int, mes: int, tempo_cards_por_user: dict,
             # numa tela e cobrada na outra.
             hd = max(hd - sum(float(v or 0) for v in _abono_mes.values()), 0)
             ocio = max(hd - tc, 0)
+            # Sem linha do tempo nao ha dia a dia para medir o balde da
+            # MAXX: a regua e a mesma subtracao de totais.
+            ocio_x = ocio
         pct  = (ocio / hd * 100) if hd > 0 else 0
         resultado[u] = {
             "horas_disp_min": hd,
             "tempo_cards_min": tc,
             "ociosidade_min": ocio,
+            # A ociosidade na regua MAXX (balde proprio, 2027). Antes de
+            # 2027 o balde e o mesmo, e este numero e igual ao de cima.
+            "ociosidade_maxx_min": ocio_x,
             # Do maior para o menor: quem abre quer ver primeiro o dia que
             # pesou, não o de três minutos. TODOS, sem teto: a linha do tempo
             # individual desenha cada um (27/10), e o expander dizia "60
@@ -2723,6 +2736,52 @@ if __name__ == "__main__":
     ok("ociosidade_de_hoje soma o dia pedido a partir dos trechos reais",
        abs(_pc.ociosidade_de_hoje(_bur_oc, _d_oc) - _cru_oc) < 0.01
        and _pc.ociosidade_de_hoje(_bur_oc, date(2026, 10, 7)) == 0.0)
+
+    # OCIOSIDADE 2027: O BALDE UNICO (dono, 30/12), pela funcao de verdade.
+    # O MESMO dia — 8 min ate o 1o cartao, uma troca de 4 min e 60 min
+    # parados no fim (72 min sem cartao) — medido em 2026 e em 2027. So o
+    # relogio (rede) e dublado; o esperado de 2027 sai de `ociosidade_do_dia`
+    # sem tolerancia, nao de numero escrito a mao.
+    _u_27 = sorted(MEMBROS)[0]
+
+    def _dia_27(d):
+        _e = datetime(d.year, d.month, d.day, 8, 0, tzinfo=_pc.FUSO)
+        _s = datetime(d.year, d.month, d.day, 12, 0, tzinfo=_pc.FUSO)
+        return [(_e, _s)], [(_e + timedelta(minutes=8), _e + timedelta(minutes=100)),
+                            (_e + timedelta(minutes=104), _s - timedelta(minutes=60))]
+
+    def _medir_27(d):
+        _j, _a = _dia_27(d)
+        _g27 = (globals()["_pontualidade_rhid"], globals()["calcular_resumo_mes"],
+                _pc.abonos_do_dia)
+        globals()["_pontualidade_rhid"] = lambda a, m: (
+            {_u_27: {"janelas": [(d.isoformat(), _j)], "minutos_trabalhados": 240,
+                     "dias_trabalhados": 1, "abono_min": {}}}, {})
+        globals()["calcular_resumo_mes"] = lambda a, m: {x: {
+            "total_horas_disp": 0, "dias_trabalhados": 0, "dias_ausentes": 0,
+            "total_tolerancia_min": 0, "qtd_tolerancias": 0, "qtd_atrasos": 0}
+            for x in MEMBROS}
+        _pc.abonos_do_dia = lambda *a, **k: []
+        try:
+            _pc._folga_cache[(d.year, d.month)] = (float("inf"), 60.0)
+            return get_ociosidade_mes(d.year, d.month, {}, {_u_27: _a})[_u_27], _j, _a
+        finally:
+            _pc._folga_cache.pop((d.year, d.month), None)
+            (globals()["_pontualidade_rhid"], globals()["calcular_resumo_mes"],
+             _pc.abonos_do_dia) = _g27
+
+    _r26, _, _ = _medir_27(date(2026, 12, 30))
+    _r27, _j27, _a27 = _medir_27(date(2027, 1, 4))
+    _parado_27 = _pc.ociosidade_do_dia(_j27, _a27, 0, 0)[0]
+    ok("2026 continua com as tolerancias de 10/5 e a folga de 60: o dia nao gera ocio",
+       abs(_r26["ociosidade_min"]) < 0.01 and abs(_r26["ociosidade_maxx_min"]) < 0.01)
+    ok("2027: todo minuto parado gasta do balde de 60 (72 parados -> 12 de ocio)",
+       abs(_parado_27 - 72) < 0.01
+       and abs(_r27["ociosidade_min"] - (_parado_27 - 60)) < 0.01)
+    ok("2027: a MAXX tem o balde da metade (72 - 30 = 42)",
+       abs(_r27["ociosidade_maxx_min"] - (_parado_27 - 30)) < 0.01)
+    ok("2027: a troca curta (4 min) aparece nos trechos, gastando do balde",
+       any(abs(b["minutos"] - 4) < 0.01 for b in _r27["buracos"]))
 
     # O DIA DE HOJE CONTA SO O QUE JA ACONTECEU (dono, 06/11). As 15:01 a
     # ociosidade mostrava 14:59 -> 18:00: tres horas que nao tinham passado.

@@ -5600,8 +5600,10 @@ def _meu_desempenho(conta):
         _j2 = " ".join(_txt)
         # A FOLGA DO DIA (dono, 17/12): sem ociosidade somada hoje, o aviso é
         # DISCRETO — o vermelho era o alarme falso de quem parou 5 minutos.
-        conta("Meu desempenho: sem cartão rodando e dentro da folga, aviso discreto",
-              "Folga do dia:" in _j2
+        # SEM MINUTO (dono, 30/12): o aviso diz só que nenhum cartão roda.
+        conta("Meu desempenho: sem cartão rodando e dentro do balde, aviso discreto",
+              "Nenhum cartão seu está EM ANDAMENTO agora" in _j2
+              and "Folga do dia" not in _j2 and "restam" not in _j2
               and "Ociosidade detectada e sendo contabilizada" not in _j2, _j2[:300])
         # E COM A FOLGA ESTOURADA o vermelho volta, pela MESMA tela: só o dado
         # muda. `resumo_da_pessoa` recebe os trechos ociosos no formato real —
@@ -5630,10 +5632,11 @@ def _meu_desempenho(conta):
         finally:
             _am_md.st = _g_am_st3
         _j3 = " ".join(_txt)
-        conta("Meu desempenho: estourada a folga do dia, volta a frase do dono",
+        conta("Meu desempenho: passou do balde do dia, volta a frase do dono",
               "Ociosidade detectada e sendo contabilizada" in _j3
-              # 50+25 do dia 26; os 900 do dia 25 NÃO entram.
-              and "1h15" in _j3, _j3[:300])
+              # 50+25 do dia 26 passam do balde; os 900 do dia 25 NÃO entram
+              # — e o total do dia (1h15) NÃO se publica (dono, 30/12).
+              and "1h15" not in _j3, _j3[:300])
     except Exception as e:
         conta("Meu desempenho: a tela monta", False, f"{type(e).__name__}: {e}")
     finally:

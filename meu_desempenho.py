@@ -51,9 +51,9 @@ def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos,
     caminho senão HORA EXTRA: é isso que a tela diz, sem sugerir abono a quem
     já não tem o que abonar.
 
-    OCIOSIDADE — o teto é percentual, e percentual ninguém controla. A conta
-    vira "quanto tempo parado ainda cabe até o fim do mês": o teto sobre os
-    minutos disponíveis PROJETADOS, menos o que já foi gasto.
+    OCIOSIDADE — só a meta e o "% acima" (dono, 30/12). Desde 2027 o tempo
+    parado gasta de um balde do dia, e "quanto ainda cabe" em minutos diria o
+    tamanho dele; a equipe não administra o balde, administra o cartão aberto.
 
     TEMPO MÉDIO — média não se corrige com uma demanda rápida: o que já passou
     pesa. Com N demandas medidas acima do alvo, as próximas
@@ -96,34 +96,20 @@ def acoes_de_compensacao(u, dados, pont, ocio, hoje, uteis, decorridos,
                 + _bk + " O único caminho que resta é <b>hora extra</b>.")
 
     # ── OCIOSIDADE ───────────────────────────────────────────────────────────
+    # SO A META E O "% ACIMA" (dono, 30/12): nunca minutos, saldo nem "ainda
+    # cabem X". Desde 2027 o tempo parado gasta de um balde do dia, e minuto
+    # permitido ou restante diria o tamanho dele. O texto sai da mesma frase
+    # da Analise de Metas (`analise_metas.texto_meta_ociosidade`).
     disp = float(o.get("disp", 0.0) or 0.0)
     if disp > 0:
         parado = float(o.get("ocio", 0.0) or 0.0)
         teto_pc = float(_expl.OCIO_META_NORMAL)
-        disp_fim = disp + restam * jornada
-        cabe = teto_pc / 100.0 * disp_fim - parado
-        # A FOLGA DO DIA, DITA EM VOZ ALTA (dono, 17/12): a equipe lia
-        # "3h20 parado" sem saber que a primeira hora de cada dia já tinha
-        # saído da conta — e achava que cada ida ao banheiro contava.
-        _folga_d = _pc.folga_ocio_dia(cfg=cfg)
-        _fr_folga = (f" Nesta conta a folga de <b>{_hm(_folga_d)}</b> de cada "
-                     "dia já está descontada." if _folga_d > 0 else "")
-        if cabe > 0:
+        _pct_o = parado / disp * 100
+        if _pct_o > teto_pc:
             saida["OCIOSIDADE"] = (
-                f"Você já ficou <b>{_hm(parado)}</b> sem cartão rodando." + _fr_folga
-                + f" Até o fim do mês ainda cabem no máximo <b>{_hm(cabe)}</b> "
-                f"parado — passou disso, o mês fecha acima dos {teto_pc:.0f}%."
-                + (f" São cerca de <b>{_hm(cabe / restam)}</b> por dia útil "
-                   f"nos <b>{restam}</b> dias úteis que faltam ({SEM_HOJE})."
-                   if restam else ""))
-        else:
-            _pc_fim = parado / disp_fim * 100 if disp_fim else 0.0
-            saida["OCIOSIDADE"] = (
-                f"Você já ficou <b>{_hm(parado)}</b> sem cartão rodando."
-                + _fr_folga + " Mesmo "
-                "sem parar nenhum minuto daqui até o fim do mês, o mês fecha "
-                f"em <b>{_pc_fim:.0f}%</b> — acima do teto de "
-                f"{teto_pc:.0f}%. Este critério não volta neste mês.")
+                _am.texto_meta_ociosidade(_pct_o, teto_pc) + ". Mantenha um "
+                "cartão <b>EM ANDAMENTO</b> enquanto trabalha: cada dia dentro "
+                "da meta puxa o mês de volta.")
 
     # ── TEMPO MÉDIO DE EXECUÇÃO ──────────────────────────────────────────────
     atual = (_am._media_execucao_por_membro(dados) or {}).get(u)
@@ -398,21 +384,18 @@ def aviso_de_ociosidade(folga):
     e NUNCA em vermelho. Dizer "está sendo contabilizada" sem saber se a folga
     acabou é exatamente o alarme falso que esta folga existe para calar.
     """
+    # NENHUM MINUTO NO AVISO (dono, 30/12): nem usados, nem restam, nem o
+    # tamanho da folga. A medida decide a COR (o vermelho só quando o dia
+    # passou do balde); o texto não publica número.
+    _base = "💤 **Nenhum cartão seu está EM ANDAMENTO agora.**"
     if folga is None:
-        return "info", (
-            "💤 **Nenhum cartão seu está EM ANDAMENTO agora.** Enquanto a "
-            "ociosidade do dia couber na folga diária, ela não derruba a sua "
-            "meta.")
+        return "info", _base
     usados, restam, estourou = folga
     if estourou:
         return "error", (
-            "⚠️ **Ociosidade detectada e sendo contabilizada!!!** A folga do "
-            f"dia acabou — você já soma **{_hm(usados)}** parado hoje, e "
-            "nenhum cartão seu está EM ANDAMENTO agora.")
-    return "info", (
-        f"💤 **Folga do dia:** usados **{_hm(usados)}** · restam "
-        f"**{_hm(restam)}**. Nenhum cartão seu está EM ANDAMENTO agora — "
-        "dentro da folga isso não derruba a sua meta.")
+            "⚠️ **Ociosidade detectada e sendo contabilizada!!!** Nenhum "
+            "cartão seu está EM ANDAMENTO agora.")
+    return "info", _base
 
 
 def _alertas_do_instante(u, folga=None, agora=None):
@@ -1875,15 +1858,18 @@ if __name__ == "__main__":
     # `placar_core.situacao_da_folga`, que é quem decide — e não esta tela.
     _fg_dentro = _pc.situacao_da_folga(25.0, 60.0)
     _nv_d, _tx_d = aviso_de_ociosidade(_fg_dentro)
-    ok("dentro da folga: aviso discreto, com o usado e o que resta",
-       _nv_d == "info" and "1h00" not in _tx_d
-       and "usados **0h25**" in _tx_d and "restam **0h35**" in _tx_d)
+    # NENHUM MINUTO (dono, 30/12): nem usados, nem restam, nem o total. A
+    # medida so escolhe a cor.
+    import re as _re_av
+    ok("dentro do balde: aviso discreto e SEM número (nem usados, nem restam)",
+       _nv_d == "info" and not _re_av.search(r"\d", _tx_d)
+       and not _re_av.search(r"restam|usados|folga", _tx_d, _re_av.I))
     ok("e dentro da folga a frase do vermelho NÃO aparece",
        "sendo contabilizada" not in _tx_d)
     _nv_e, _tx_e = aviso_de_ociosidade(_pc.situacao_da_folga(72.0, 60.0))
-    ok("estourou a folga: volta o vermelho, com a frase do dono e o total",
+    ok("passou do balde: volta o vermelho, com a frase do dono e SEM número",
        _nv_e == "error" and "Ociosidade detectada e sendo contabilizada!!!" in _tx_e
-       and "1h12" in _tx_e)
+       and not _re_av.search(r"\d", _tx_e))
     _nv_n, _tx_n = aviso_de_ociosidade(None)
     ok("sem apuração do mês: avisa sem número e NUNCA em vermelho",
        _nv_n == "info" and "sendo contabilizada" not in _tx_n)
@@ -2513,19 +2499,19 @@ if __name__ == "__main__":
        "HORAS" not in _a_ok)
     ok("compensar: banco que cobre o buraco não vira cobrança de hora extra",
        "HORAS" not in _a_banco)
-    # OCIOSIDADE em TEMPO, e não em percentual: percentual ninguém controla.
-    ok("compensar: a ociosidade vira «quanto tempo parado ainda cabe»",
-       "ainda cabem no máximo" in _a_neg.get("OCIOSIDADE", "")
-       and "por dia útil" in _a_neg["OCIOSIDADE"])
-    # A GUARDA MEDE A MENSAGEM INTEIRA, e não uma frase dela: a mutação que
-    # trocou "acima do teto" por "ainda dá para voltar" passou VERDE, porque o
-    # "não volta neste mês" continuava no fim. Mensagem que se contradiz é
-    # pior que mensagem errada — a pessoa escolhe a metade que prefere.
-    _oc_perd = _a_perdido.get("OCIOSIDADE", "")
-    ok("compensar: ociosidade já perdida é dita como perdida, e não maquiada",
-       "não volta neste mês" in _oc_perd and "acima do teto de" in _oc_perd
-       and "ainda cabem" not in _oc_perd and "ainda dá" not in _oc_perd
-       and "por dia útil" not in _oc_perd)
+    # OCIOSIDADE: SO A META E O "% ACIMA" (dono, 30/12). Nunca minutos, saldo
+    # nem "ainda cabem": minuto permitido diria o tamanho do balde do dia.
+    # 1290 de 9240 min = 14,0%; 8000 de 9240 = 86,6% — a conta da propria
+    # funcao, e nao um numero inventado.
+    import re as _re_cp
+    _oc_neg, _oc_perd = _a_neg.get("OCIOSIDADE", ""), _a_perdido.get("OCIOSIDADE", "")
+    ok("compensar: acima da meta, a ociosidade diz a meta e o % acima",
+       "Meta de ociosidade: 10%" in _oc_neg and "14,0% acima" in _oc_neg
+       and "86,6% acima" in _oc_perd)
+    ok("compensar: e nenhum minuto, saldo nem «ainda cabem» (dentro ou fora)",
+       _oc_neg and _oc_perd
+       and not any(_re_cp.search(r"\d+h\d\d|\d+\s*min|ainda cabem|restam|saldo", t)
+                   for t in (_oc_neg, _oc_perd)))
     # TEMPO MÉDIO: o que já passou pesa, então a conta é sobre as PRÓXIMAS.
     ok("compensar: o tempo médio diz o teto das próximas demandas",
        f"{DEMANDAS_DE_REFERENCIA} demandas" in _a_neg.get("TEMPO", "")
@@ -2572,13 +2558,12 @@ if __name__ == "__main__":
     ok("por dia: sem dia restante, não inventa divisão",
        _por_dia(380.0, {"uteis": 21, "decorridos": 21}) == ""
        and _por_dia(0.0, {"uteis": 21, "decorridos": 9}) == "")
-    ok("por dia: a ociosidade usa o mesmo divisor e o mesmo aviso",
-       SEM_HOJE in _a_neg.get("OCIOSIDADE", "")
-       and "dias úteis que faltam" in _a_neg["OCIOSIDADE"])
+    ok("compensar: dentro da meta de ociosidade não há o que compensar",
+       "OCIOSIDADE" not in _a_ok)
     ok("compensar: as três frases chegam à tela do colaborador",
        all(_s in _txt_demo for _s in ("O único caminho que resta é",
-                                      "ainda cabem no máximo",
-                                      "precisam sair em no máximo")))
+                                      "precisam sair em no máximo"))
+       and "ainda cabem no máximo" not in _txt_demo)
     # ── AS FRASES DE ABERTURA E A EXPLICAÇÃO OFICIAL (dono, 11/12) ───────────
     _rec_in = []
 

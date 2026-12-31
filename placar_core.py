@@ -1959,6 +1959,46 @@ GRACA_ENTRE_MIN = 5     # de um cartao ao seguinte
 # discordar da tela no primeiro mes em que o gestor mudar o numero.
 PAUSA_PESSOAL_MIN = 60
 
+# ── OCIOSIDADE 2027: O BALDE UNICO (dono, 30/12) ─────────────────────────────
+# "Eles tem 1 hora. Se chegou e demorou 1 hora para abrir um cartao, contou
+# dessa 1 hora. (...) Gastou 3 minutos de um cartao para o outro, desconta
+# desses minutos, mesmo que nao conte ociosidade."
+#
+# A partir de 01/01/2027 as tolerancias de 10 e 5 min deixam de existir: todo
+# minuto sem cartao EM ANDAMENTO desconta do MESMO balde do dia, desde o
+# primeiro. O balde e a folga do mes (`folga_ocio_dia`, 60 min); a MAXX tem a
+# metade. O que passa do balde no dia e ociosidade daquele dia, sem compensar
+# entre dias (o corte e o de `relogio_ponto.get_ociosidade_mes`).
+#
+# POR DIA, e nao pela data de hoje: o fechamento de dezembro roda em janeiro,
+# e um mes ja trabalhado nao muda de regua depois do fato.
+VIGENCIA_BALDE_UNICO = date(2027, 1, 1)
+
+
+def balde_unico(dia):
+    """O dia ja esta na regra do balde unico (2027)? Pura."""
+    if isinstance(dia, datetime):
+        dia = dia.date()
+    elif not isinstance(dia, date):
+        dia = date.fromisoformat(str(dia)[:10])
+    return dia >= VIGENCIA_BALDE_UNICO
+
+
+def gracas_do_dia(dia):
+    """(graca_inicio, graca_entre) que valem no dia. Pura.
+
+    Antes de 2027: as tolerancias de 10 e 5 min, descontadas por fora. Desde
+    2027: zero — elas gastam do balde, como qualquer minuto parado."""
+    if balde_unico(dia):
+        return 0, 0
+    return GRACA_INICIO_MIN, GRACA_ENTRE_MIN
+
+
+def balde_maxx(folga_min, dia):
+    """O balde do dia na regua MAXX. Desde 2027, sempre a metade do Normal
+    (dono: "a MAXX e sempre a metade"); antes, o mesmo da Normal."""
+    return float(folga_min) / 2.0 if balde_unico(dia) else float(folga_min)
+
 # Memoria por (ano, mes) da folga ja lida. `ociosidade_do_dia` roda por dia e
 # por pessoa; ler a planilha dentro desse laco seria rede no meio da conta.
 #
@@ -3921,6 +3961,29 @@ if __name__ == "__main__":
     _br = agora_br()
 
     ok("agora_br devolve datetime", isinstance(_br, datetime))
+
+    # ── OCIOSIDADE 2027: O BALDE UNICO (dono, 30/12) ─────────────────────────
+    # A vigencia e POR DIA: 31/12/2026 ainda e a regra velha, 01/01/2027 ja e
+    # a nova — e o dia chega como date, datetime ou o texto "AAAA-MM-DD" de
+    # `relogio_ponto` (as tres formas que o Studio usa).
+    ok("31/12/2026 mantem as tolerancias de 10 e 5 min",
+       gracas_do_dia(date(2026, 12, 31)) == (GRACA_INICIO_MIN, GRACA_ENTRE_MIN) == (10, 5))
+    ok("de 01/01/2027 em diante as tolerancias gastam do balde (zero por fora)",
+       gracas_do_dia(date(2027, 1, 1)) == (0, 0)
+       and gracas_do_dia("2027-01-04") == (0, 0)
+       and gracas_do_dia(datetime(2027, 3, 2, 9, 0, tzinfo=FUSO)) == (0, 0))
+    ok("a MAXX tem o balde da metade so desde 2027 (60 -> 30; 2026 fica 60)",
+       balde_maxx(60, "2027-01-04") == 30.0 and balde_maxx(60, date(2026, 12, 30)) == 60.0
+       and balde_maxx(90, date(2027, 1, 2)) == 45.0)
+    # E pela conta de verdade do dia: o mesmo buraco de 4 min entre cartoes
+    # some em 2026 (tolerancia de 5) e conta em 2027.
+    _e27 = datetime(2027, 1, 4, 8, 0, tzinfo=FUSO)
+    _j27 = [(_e27, _e27 + timedelta(hours=2))]
+    _a27 = [(_e27, _e27 + timedelta(minutes=50)),
+            (_e27 + timedelta(minutes=54), _e27 + timedelta(hours=2))]
+    ok("o buraco de 4 min: zero com as tolerancias de 2026, 4 com as de 2027",
+       ociosidade_do_dia(_j27, _a27, *gracas_do_dia(date(2026, 12, 30)))[0] == 0.0
+       and abs(ociosidade_do_dia(_j27, _a27, *gracas_do_dia(_e27))[0] - 4.0) < 0.01)
 
     # ── A FOLGA DE OCIOSIDADE DO DIA (dono, 17/12) ───────────────────────────
     #
