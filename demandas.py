@@ -8,7 +8,7 @@ DE ONDE VEM O DADO
 ------------------
 A Fila é uma planilha do Claude, que o Studio não lê. O Analista grava um
 `fila.json` no repositório privado do retrato (o mesmo de `retrato_diario`) a
-cada 2 horas, com as colunas A a M da Fila. O Studio lê pela API do GitHub
+cada mudança (30/12; era a cada 2 horas), com as colunas A a M da Fila. O Studio lê pela API do GitHub
 com o MESMO token de escopo fino do retrato (`RETRATO_GITHUB_TOKEN`) — um
 segredo, um dono (Forma 5): o nome da variável, o repositório e a API vêm de
 `retrato_diario`, e não de uma segunda cópia aqui.
@@ -22,7 +22,7 @@ repositório não existir, `ler` devolve (None, motivo) e a página mostra de
 onde o dado viria.
 
 Este módulo é PURO: nada de Streamlit. A tela (`demandas_tela`) põe o cache
-de 5 minutos por cima de `ler`.
+de 60 s por cima de `ler` (30/12; eram 5 min).
 """
 import base64
 import html
@@ -653,7 +653,7 @@ if __name__ == "__main__":
        len(normalizar({"linhas": [{"demanda": ""}, {"demanda": "A", "tabela": {"x": 1}}]})) == 1
        and normalizar({"linhas": [{"demanda": "A", "tabela": {"x": 1}}]})[0]["tabela"] == "")
 
-    # ── rede no desenho: a tela SÓ lê pelo cache de 5 minutos ──
+    # ── rede no desenho: a tela SÓ lê pelo cache (60 s) ──
     # Por AST, no arquivo da tela (sem importar o Streamlit): `ler` só pode
     # ser chamado dentro de `_ler_com_cache`, e ela tem de ter o
     # `@st.cache_data(ttl=...)`. Sem isto, cada tecla no filtro iria ao GitHub.
@@ -669,6 +669,13 @@ if __name__ == "__main__":
     ok("a tela lê o GitHub SÓ dentro de `_ler_com_cache`, e ela tem cache com ttl",
        _quem_le == ["_ler_com_cache"] and any("cache_data" in d and "ttl" in d for d in _deco),
        f"quem chama ler: {_quem_le}; decoradores: {_deco}")
+    # «NA HORA» (dono, 30/12): o Estagiário grava a cada mudança, e o cache
+    # é de 60 s — nem 5 min (o dono olhando dado velho), nem 0 (rede por tecla).
+    _cache_s = [n.value.value for n in _arv.body if isinstance(n, _ast.Assign)
+                and any(getattr(t, "id", "") == "CACHE_S" for t in n.targets)
+                and isinstance(n.value, _ast.Constant)]
+    ok("o cache da página é de 60 s e o ttl usa CACHE_S", _cache_s == [60]
+       and any("ttl=CACHE_S" in d for d in _deco), f"CACHE_S={_cache_s}; decoradores: {_deco}")
     _pag = _fns.get("pagina")
     _chama = {c.func.id for c in _ast.walk(_pag) if isinstance(c, _ast.Call)
               and isinstance(c.func, _ast.Name)} if _pag else set()

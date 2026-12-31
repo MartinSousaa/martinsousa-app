@@ -95,6 +95,18 @@ def marcas_escolhidas(base, marcadas):
     return fora
 
 
+def desmarcas_escolhidas(base, marcadas):
+    """{username: [datas]} das faltas de 2027 em diante com a caixa DESMARCADA:
+    o domingo automático (dono, 30/12) que o dono tirou. Antes de 2027 caixa
+    vazia é só «sem marca», e não grava nada. Pura."""
+    import folha_mes as _fm
+    fora = {}
+    for (u, dt, _), m in zip(base, marcadas):
+        if not m and _fm.domingo_automatico(dt):
+            fora.setdefault(u, []).append(dt)
+    return fora
+
+
 def _marcar_domingos(por, nomes, ano, mes, usuario_logado):
     """A caixa do dono em cada falta de dia inteiro: desconta o domingo?"""
     import pandas as pd
@@ -108,9 +120,14 @@ def _marcar_domingos(por, nomes, ano, mes, usuario_logado):
         if not base:
             st.caption("Nenhuma falta de dia inteiro no mês.")
             return
-        st.caption("Sem marca, a falta desconta só as 8h dela. Marcada, desconta também o "
-                   "domingo daquela semana (salário ÷ 30) — uma vez por semana. "
+        st.caption("Marcada, a falta desconta também o domingo daquela semana (salário ÷ 30) "
+                   "— uma vez por semana. **Até 31/12/2026** a caixa nasce vazia (só as 8h). "
+                   "**De 01/01/2027 em diante** ela já nasce marcada: o domingo sai sozinho, "
+                   "menos com atestado aprovado ou dia sem expediente — desmarque para "
+                   "perdoar. O banco abate só as horas do dia; o domingo não. "
                    "O colaborador vê o mesmo no painel dele.")
+        for _av in sorted({(d or {}).get("dsr_aviso") for d in por.values()} - {None, ""}):
+            st.warning(_av)
         df = pd.DataFrame([{"Colaborador": nomes.get(u, u),
                             "Dia": f"{date.fromisoformat(dt):%d/%m} "
                                    f"({_hl._DIAS[date.fromisoformat(dt).weekday()]})",
@@ -124,7 +141,8 @@ def _marcar_domingos(por, nomes, ano, mes, usuario_logado):
         if st.button("💾 Salvar marcações do domingo", type="primary",
                      key=f"folha_dom_salvar_{ano}_{mes}"):
             try:
-                _fm.gravar_domingos(ano, mes, marcas_escolhidas(base, novas), usuario_logado)
+                _fm.gravar_domingos(ano, mes, marcas_escolhidas(base, novas), usuario_logado,
+                                   desmarcas_escolhidas(base, novas))
             except Exception as e:
                 st.error(f"Não consegui gravar as marcações: {e}")
                 return
@@ -368,6 +386,16 @@ if __name__ == "__main__":
         [{"mes": "2026-10", "username": "bia", "data": "2026-10-21"}], 2026, 10, _e, "dono", "x")
     ok("e gravada, a desmarcada sai e a marcada entra",
        _fm_t.domingos_de(_rows, 2026, 10) == {"bia": ["2026-10-07"]})
+    # 2027 (dono, 30/12): a caixa desmarcada de uma falta de 2027 grava o
+    # «não desconta»; a de 2026 desmarcada só deixa de ser marca.
+    _b27 = [("bia", "2026-12-17", False), ("bia", "2027-01-05", True),
+            ("luiz", "2027-01-12", True)]
+    _n27 = [False, True, False]
+    ok("2027: a desmarcada de 2027 vira «nao» na aba; a de 2026 não grava nada",
+       desmarcas_escolhidas(_b27, _n27) == {"luiz": ["2027-01-12"]}
+       and _fm_t.desmarcados_de(_fm_t.linhas_com_marcas(
+           [], 2027, 1, marcas_escolhidas(_b27, _n27), "dono", "x",
+           desmarcas_escolhidas(_b27, _n27)), 2027, 1) == {"luiz": ["2027-01-12"]})
     # 09/11: OS AJUSTES DO DONO pela cadeia — `aplicar_ajustes` de verdade.
     _f2 = _fm_t.apurar(2200, _d - 480, 0, _d, 0, ["2026-10-14"], True, horas_do_mes_min=_d)
     _aj = ajuste_do_formulario([{"Descrição": "Faltas não remuneradas", "Valor (R$)": 50.0},

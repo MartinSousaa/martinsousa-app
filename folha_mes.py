@@ -36,6 +36,18 @@ uma vez por semana, mesmo com duas faltas marcadas nela. A marca é decisão
 dele: vale mesmo com banco cobrindo as horas. Fica na aba `folha_domingo` da
 planilha (uma linha por falta marcada), e não na memória: deploy não apaga.
 
+O DOMINGO VIRA PADRÃO EM 2027 (dono, 30/12): «a partir do ano que vem, quando
+houver uma falta não justificável, o colaborador perde o dia e o domingo (DSR)
+(...) o colaborador que tem banco de horas abate só as horas do dia; o domingo
+entra». Toda falta de dia inteiro com DATA a partir de `INICIO_DSR_AUTOMATICO`
+já sai com o domingo, sem clique. Ficam de fora, sozinhos: o atestado APROVADO
+(`abonos.dia_abonado`), o dia em que o escritório inteiro parou
+(`abonos.dia_coletivo`: recesso, emenda, férias coletivas) e o feriado (que já
+não vira falta, `ponto_da_pessoa`). O dono DESMARCA caso a caso: a linha da aba
+com `descontar` = "nao". Antes de 2027 (dezembro inclusive) vale a marca, como
+era: a régua de um mês que passou não muda. Sem conseguir ler os abonos, o
+automático NÃO desconta (não dá para saber se havia atestado) e a tela avisa.
+
 Banco positivo só é mostrado (dono: "só mostra o saldo").
 
 O QUE DEPENDE DE CONFIRMAÇÃO FORA DAQUI
@@ -61,7 +73,11 @@ ABA_DOMINGO = "folha_domingo"
 # e a observação, por pessoa e por mês. Na planilha, e não na memória.
 ABA_MANUAL = "folha_manual"
 COLUNAS_MANUAL = ["mes", "username", "tipo", "descricao", "valor", "por", "em"]
-COLUNAS_DOMINGO = ["mes", "username", "data", "marcado_por", "marcado_em"]
+COLUNAS_DOMINGO = ["mes", "username", "data", "marcado_por", "marcado_em", "descontar"]
+# Desde quando a falta de dia inteiro desconta o domingo sem marca (dono, 30/12).
+INICIO_DSR_AUTOMATICO = date(2027, 1, 1)
+AVISO_DSR_SEM_ABONOS = ("Não consegui ler os atestados e paradas (aba abonos): o domingo "
+                        "automático das faltas de 2027 NÃO foi descontado. Confira antes de fechar.")
 NIVEIS = (("col", "Coletiva"), ("maxx", "Coletiva MAXX"),
           ("ind", "Individual"), ("ind_maxx", "Individual MAXX"))
 
@@ -121,7 +137,8 @@ def apurar(salario, trab_min, abono_min, devido_min, banco_anterior_min=0.0,
              "desconto_domingo","desconto","salario_pagar","fechado"}.
     Mês aberto: o desconto é o que SERIA se fechasse hoje; o salário a pagar
     ainda é o base — quem decide é o fechamento.
-    `domingo_nas`: as faltas que o dono marcou para descontar o domingo. Só
+    `domingo_nas`: as faltas que descontam o domingo (`faltas_com_domingo`:
+    a marca do dono e, de 2027 em diante, o automático). Só
     conta a marca que é falta de dia inteiro deste mês — marca que sobrou de
     uma falta abonada depois não desconta nada.
     """
@@ -348,7 +365,8 @@ def aplicar_ajustes(f, metas_valor, ajuste=None):
                                  for d, v in (a.get("saldos") or []) if float(v or 0)]}
 
 
-def do_mes(ano, mes, dados, ponto, bonus, hoje, salarios=None, domingos=None, ajustes=None):
+def do_mes(ano, mes, dados, ponto, bonus, hoje, salarios=None, domingos=None, ajustes=None,
+           desmarcados=None, abonos_lista=None):
     """{username: {"folha", "metas", "pct_metas", "metas_valor", "total", ...}}.
 
     O SALÁRIO é do PERÍODO (`periodo`: do dia 30 ao 29); as METAS são do mês
@@ -360,7 +378,17 @@ def do_mes(ano, mes, dados, ponto, bonus, hoje, salarios=None, domingos=None, aj
     if salarios is None:
         salarios = salarios_do_mes(ano, mes)
     if domingos is None:
-        domingos = domingos_marcados(ano, mes)
+        domingos, desmarcados = escolhas_do_domingo(ano, mes)
+    desmarcados = desmarcados or {}
+    # Os abonos só são lidos se houver falta de 2027 em diante: `carregar`
+    # engole a falha e devolve vazio — e a aba nunca está vazia (tem histórico),
+    # então vazio aqui é «não li», e o automático não desconta (`AVISO_DSR_...`).
+    _ab_lido = [abonos_lista]
+    def _abonos():
+        if _ab_lido[0] is None:
+            import abonos as _ab
+            _ab_lido[0] = _ab.carregar() or False
+        return _ab_lido[0] or None
     if ajustes is None:
         ajustes = ajustes_do_mes(ano, mes)
     ini, fim = periodo(ano, mes)
@@ -377,7 +405,10 @@ def do_mes(ano, mes, dados, ponto, bonus, hoje, salarios=None, domingos=None, aj
         dias = ((ponto or {}).get(u) or {}).get("dias") or []
         pp = ponto_da_pessoa(dias, ini, fim, hoje, jornada)
         faltas = pp["faltas"]
-        marcados = [d for d in domingos.get(u, []) if d in faltas]
+        _auto = [d for d in faltas if domingo_automatico(d)]
+        _lista = _abonos() if _auto else None
+        marcados = faltas_com_domingo(u, faltas, domingos.get(u, []), desmarcados.get(u, []),
+                                      _lista)
         anterior = banco_antes(dias, ini)
         f = apurar(sal, pp["min_trab"], pp["min_abono"], pp["devidas_min"], anterior,
                    faltas, fechado, marcados, horas_do_mes_min=pp["horas_do_mes_min"])
@@ -387,6 +418,7 @@ def do_mes(ano, mes, dados, ponto, bonus, hoje, salarios=None, domingos=None, aj
         fora[u] = {"folha": f, "metas": linhas, "pct_metas": pct, "metas_valor": valor,
                    **extra,
                    "faltas": faltas, "domingo_nas": marcados,
+                   "dsr_aviso": AVISO_DSR_SEM_ABONOS if (_auto and _lista is None) else "",
                    "devidas_min": pp["devidas_min"], "horas_do_mes_min": pp["horas_do_mes_min"],
                    "pendencias": pp["pendencias"], "dias": pp["dias"],
                    "periodo": (ini.isoformat(), fim.isoformat()),
@@ -411,9 +443,59 @@ def domingos_de(linhas, ano, mes):
     chave = f"{ano:04d}-{mes:02d}"
     fora = {}
     for l in linhas or []:
-        if str(l.get("mes", "")).strip() == chave and l.get("username") and l.get("data"):
+        if (str(l.get("mes", "")).strip() == chave and l.get("username") and l.get("data")
+                and not _desmarcada(l)):
             fora.setdefault(str(l["username"]).strip(), []).append(str(l["data"]).strip()[:10])
     return fora
+
+
+def _desmarcada(l):
+    return str(l.get("descontar", "") or "").strip().lower() in ("nao", "não")
+
+
+def desmarcados_de(linhas, ano, mes):
+    """{username: [datas ISO]} que o dono DESMARCOU no mês (descontar = nao). Pura."""
+    chave = f"{ano:04d}-{mes:02d}"
+    fora = {}
+    for l in linhas or []:
+        if (str(l.get("mes", "")).strip() == chave and l.get("username") and l.get("data")
+                and _desmarcada(l)):
+            fora.setdefault(str(l["username"]).strip(), []).append(str(l["data"]).strip()[:10])
+    return fora
+
+
+def domingo_automatico(dt):
+    """A falta deste dia já sai com o domingo, sem marca (2027 em diante)? Pura."""
+    return str(dt or "")[:10] >= INICIO_DSR_AUTOMATICO.isoformat()
+
+
+def faltas_com_domingo(username, faltas, marcadas, desmarcadas, abonos_lista):
+    """As faltas de dia inteiro que descontam o domingo. Pura.
+
+    Marcada pelo dono: desconta, em qualquer data. De 2027 em diante:
+    desconta sem marca, menos a desmarcada, o atestado aprovado e o dia em que
+    o escritório inteiro parou. `abonos_lista` None = não li os abonos: o
+    automático não desconta (dinheiro tirado sem saber do atestado não volta)."""
+    import abonos as _ab
+    _f = [str(x)[:10] for x in faltas or ()]
+    _m = {str(x)[:10] for x in marcadas or ()}
+    _n = {str(x)[:10] for x in desmarcadas or ()}
+    fora = {d for d in _f if d in _m}
+    if abonos_lista is not None:
+        for d in _f:
+            if not domingo_automatico(d) or d in _n:
+                continue
+            dia = date.fromisoformat(d)
+            if _ab.dia_abonado(dia, username, abonos_lista) or _ab.dia_coletivo(dia, abonos_lista):
+                continue
+            fora.add(d)
+    return sorted(fora)
+
+
+def escolhas_do_domingo(ano, mes):
+    """(marcados, desmarcados) do mês numa leitura só da aba. NÃO engole erro."""
+    linhas = __import__("sheets").para_ler(_aba_domingo).get_all_records()
+    return domingos_de(linhas, ano, mes), desmarcados_de(linhas, ano, mes)
 
 
 def domingos_marcados(ano, mes):
@@ -422,29 +504,37 @@ def domingos_marcados(ano, mes):
     return domingos_de(__import__("sheets").para_ler(_aba_domingo).get_all_records(), ano, mes)
 
 
-def linhas_com_marcas(linhas, ano, mes, marcas, por, quando):
+def linhas_com_marcas(linhas, ano, mes, marcas, por, quando, desmarcas=None):
     """As linhas da aba depois de trocar as marcas do mês. Pura.
 
     `marcas`: {username: [datas]} — a escolha INTEIRA do mês, como a tela
-    mostra. Os outros meses ficam como estão; quem marcou e quando, também,
-    para a marca que não mudou."""
+    mostra. `desmarcas`: as faltas de 2027 em diante que o dono tirou do
+    domingo automático (gravadas com descontar = nao). Os outros meses ficam
+    como estão; quem marcou e quando, também, para a escolha que não mudou."""
     chave = f"{ano:04d}-{mes:02d}"
     antes = {(str(l.get("username")), str(l.get("data"))[:10]): l for l in linhas or []
              if str(l.get("mes", "")).strip() == chave}
     fora = [l for l in linhas or [] if str(l.get("mes", "")).strip() != chave]
-    for u, datas in sorted((marcas or {}).items()):
-        for d in sorted(set(datas)):
-            fora.append(antes.get((u, d)) or {"mes": chave, "username": u, "data": d,
-                                               "marcado_por": por, "marcado_em": quando})
+    for nao, escolha in ((False, marcas), (True, desmarcas)):
+        for u, datas in sorted((escolha or {}).items()):
+            for d in sorted(set(datas)):
+                v = antes.get((u, d))
+                if v is None or _desmarcada(v) != nao:
+                    v = {"mes": chave, "username": u, "data": d, "marcado_por": por,
+                         "marcado_em": quando, "descontar": "nao" if nao else "sim"}
+                fora.append(v)
     return fora
 
 
-def gravar_domingos(ano, mes, marcas, por):
+def gravar_domingos(ano, mes, marcas, por, desmarcas=None):
     """Grava a escolha do mês (`linhas_com_marcas`). Levanta erro: a tela diz."""
     import placar_core as _pc
     a = _aba_domingo()
     novas = linhas_com_marcas(a.get_all_records(), ano, mes, marcas, por,
-                              _pc.agora_br().strftime("%d/%m/%Y %H:%M"))
+                              _pc.agora_br().strftime("%d/%m/%Y %H:%M"), desmarcas)
+    # A aba antiga nasceu com 5 colunas; a 6ª («descontar») não cabe na grade.
+    if getattr(a, "col_count", len(COLUNAS_DOMINGO)) < len(COLUNAS_DOMINGO):
+        a.add_cols(len(COLUNAS_DOMINGO) - a.col_count)
     a.clear()
     a.update([COLUNAS_DOMINGO] + [[str(l.get(c, "")) for c in COLUNAS_DOMINGO] for l in novas],
              value_input_option="RAW")
@@ -614,10 +704,10 @@ if __name__ == "__main__":
     _dup_t.instalar()
     falhas = 0
 
-    def ok(nome, cond):
+    def ok(nome, cond, det=""):
         global falhas
         falhas += not cond
-        print(("ok    " if cond else "FALHA ") + nome)
+        print(("ok    " if cond else "FALHA ") + nome + ("" if cond or not det else f"  [{det}]"))
 
     _d = 22 * 480
     # As contas puras com um mês de 22 dias úteis: 176h, e R$ 2.200 ÷ 176 = R$ 12,50/h.
@@ -684,6 +774,18 @@ if __name__ == "__main__":
     finally:
         globals()["_aba_domingo"] = _g_aba
     _volta = [dict(zip(_af.escrito[0], l)) for l in _af.escrito[1:]]
+    # A aba de produção nasceu com 5 colunas: gravar a 6ª pede a coluna antes.
+    _af5 = _AbaFalsa(list(_ant))
+    _af5.col_count, _af5.cols_add = 5, []
+    _af5.add_cols = lambda n: _af5.cols_add.append(n)
+    globals()["_aba_domingo"] = lambda: _af5
+    try:
+        gravar_domingos(2027, 1, {}, "MartinSousa", {"luiz": ["2027-01-12"]})
+    finally:
+        globals()["_aba_domingo"] = _g_aba
+    ok("gravar na aba antiga (5 colunas): acrescenta a coluna «descontar» e grava o «nao»",
+       _af5.cols_add == [1] and _af5.escrito[0][-1] == "descontar"
+       and _af5.escrito[-1][-1] == "nao")
     ok("gravar_domingos: cabeçalho certo, setembro intacto, outubro só com a escolha nova",
        _af.escrito[0] == COLUNAS_DOMINGO
        and domingos_de(_volta, 2026, 10) == {"luiz": ["2026-10-21"]}
@@ -811,6 +913,112 @@ if __name__ == "__main__":
     ok("cadeia: com a falta de 15/09 marcada, soma o domingo (R$ 100) e só ele",
        _r2[_u]["domingo_nas"] == ["2026-09-15"] and _r2[_u]["folha"]["desconto_domingo"] == 100.0
        and _r2[_u]["folha"]["salario_pagar"] == 2780.68)
+    # O DOMINGO AUTOMÁTICO DE 2027 (dono, 30/12), PELA CADEIA: RHiD de mentira
+    # → `get_ponto_do_periodo` → `do_mes`. Os abonos têm o FORMATO lido da aba
+    # de verdade em 30/12 (`abonos.carregar`): o pedido de falta recusado do
+    # Luiz em 17/12/2026 (assunto falta, parada 09–18) e o recesso coletivo
+    # (período 00:00–23:59, sem dono) — só as datas mudam de lugar.
+    import abonos as _ab_t
+    from datetime import time as _tm_t
+
+    def _abono(d, user, status, assunto, tipo="parada", ini=(9, 0), fim=(18, 0), d_fim=None):
+        return {"linha": 2, "data": d, "data_fim": d_fim or d, "inicio": _tm_t(*ini),
+                "fim": _tm_t(*fim), "motivo": "x", "tipo": tipo, "user": user,
+                "status": status, "criado_em": "", "decidido_por": "MartinSousa",
+                "decidido_em": "", "obs": "", "anexo": "", "assunto": assunto}
+
+    def _cadeia(ini_p, fim_p, faltas_em, hoje_d, lista_ab):
+        _rg = [_reg(ini_p - _td_t(days=7), ["09:00", "18:00"], 480.0, banco=6000.0)]
+        _x = ini_p
+        while _x <= fim_p:
+            if _pc_t.eh_dia_util(_x):
+                _rg.append(_reg(_x, [] if _x in faltas_em
+                                else ["09:00", "12:00", "13:00", "18:00"],
+                                0.0 if _x in faltas_em else 480.0))
+            _x += _td_t(days=1)
+        _gg = (_rh_t.get_persons, _rh_t.get_registros_diarios, _rp_t._rhid_nome_para_trello,
+               _rp_t.hoje_local, _ab_t.carregar)
+        try:
+            _rh_t.get_persons = lambda: [{"id": 1, "name": "X"}]
+            _rh_t.get_registros_diarios = lambda a, b, c: (_rg, {})
+            _rp_t._rhid_nome_para_trello = lambda n: _u
+            _rp_t.hoje_local = lambda: hoje_d
+            _ab_t.carregar = lambda: list(lista_ab)
+            getattr(_rp_t._pontualidade_rhid_intervalo, "clear", lambda: None)()
+            return _rp_t.get_ponto_do_periodo(ini_p - _td_t(days=7), fim_p)[0]
+        finally:
+            (_rh_t.get_persons, _rh_t.get_registros_diarios, _rp_t._rhid_nome_para_trello,
+             _rp_t.hoje_local, _ab_t.carregar) = _gg
+            getattr(_rp_t._pontualidade_rhid_intervalo, "clear", lambda: None)()
+
+    _J = lambda dd: date(2027, 1, dd)
+    _ab_jan = [_abono(_J(5), _u, "recusado", "falta"),        # o caso do Luiz, recusado
+               _abono(_J(12), _u, "aprovado", "falta"),       # atestado aprovado
+               _abono(_J(19), "", "aprovado", "ociosidade", tipo="periodo",
+                      ini=(0, 0), fim=(23, 59)),               # o escritório parou
+               _abono(_J(20), "", "aprovado", "ociosidade", ini=(12, 0)),  # meia parada
+               _abono(date(2026, 12, 24), "", "aprovado", "ociosidade", tipo="periodo",
+                      ini=(0, 0), fim=(23, 59), d_fim=date(2027, 1, 3))]   # o recesso real
+    _fj = [date(2026, 12, 31), _J(5), _J(12), _J(13), _J(19), _J(20), _J(26), _J(27)]
+    _pj = _cadeia(date(2026, 12, 30), date(2027, 1, 28), _fj, _J(29), _ab_jan)
+    _hj = _dt_t(2027, 1, 29, 10, 0, tzinfo=_pc_t.FUSO)
+    _dj = [{"filtro_mes": (2027, 1), "cfg": {}}]
+    _rj = do_mes(2027, 1, _dj, _pj, {_u: {"col": True}}, _hj, salarios={_u: 3000.0},
+                 domingos={}, desmarcados={_u: ["2027-01-13"]}, ajustes={},
+                 abonos_lista=_ab_jan)
+    _fjf = _rj[_u]["folha"]
+    ok("DSR 2027 (cadeia): a falta de dia inteiro sai com o domingo SEM marca; o atestado "
+       "aprovado, o dia coletivo e a desmarcada não; a de 31/12/2026 segue pela marca",
+       _rj[_u]["domingo_nas"] == ["2027-01-05", "2027-01-20", "2027-01-26", "2027-01-27"]
+       and "2027-01-12" in _rj[_u]["faltas"] and "2026-12-31" in _rj[_u]["faltas"],
+       str(_rj[_u]["domingo_nas"]) + " · faltas " + str(_rj[_u]["faltas"]))
+    ok("DSR 2027: três semanas = três domingos (salário ÷ 30 cada); o banco cobre as "
+       "horas, o domingo não",
+       _fjf["semanas_falta"] == 3 and _fjf["desconto_domingo"] == 300.0
+       and _fjf["desconto_horas"] == 0 and _fjf["desconto"] == 300.0, str(_fjf))
+    _rj0 = do_mes(2027, 1, _dj, _pj, {_u: {"col": True}}, _hj, salarios={_u: 3000.0},
+                  domingos={}, ajustes={}, abonos_lista=[])
+    ok("DSR 2027 sem conseguir ler os abonos: não desconta domingo nenhum, e avisa",
+       _rj0[_u]["domingo_nas"] == [] and _rj0[_u]["dsr_aviso"] == AVISO_DSR_SEM_ABONOS)
+    ok("DSR 2027: a marca do dono continua valendo na falta de 31/12/2026",
+       "2026-12-31" in do_mes(2027, 1, _dj, _pj, {_u: {"col": True}}, _hj,
+                              salarios={_u: 3000.0}, domingos={_u: ["2026-12-31"]},
+                              ajustes={}, abonos_lista=_ab_jan)[_u]["domingo_nas"])
+    # DEZEMBRO NÃO MUDA DE RÉGUA: a falta de 17/12 com o pedido recusado.
+    _ab_dez = [_abono(date(2026, 12, 17), _u, "recusado", "falta")]
+    _pd = _cadeia(date(2026, 11, 30), date(2026, 12, 29), [date(2026, 12, 17)],
+                  date(2026, 12, 30), _ab_dez)
+    _hd = _dt_t(2026, 12, 30, 10, 0, tzinfo=_pc_t.FUSO)
+    _dd = [{"filtro_mes": (2026, 12), "cfg": {}}]
+    _rd = do_mes(2026, 12, _dd, _pd, {_u: {"col": True}}, _hd, salarios={_u: 3000.0},
+                 domingos={}, ajustes={}, abonos_lista=_ab_dez)
+    _rdm = do_mes(2026, 12, _dd, _pd, {_u: {"col": True}}, _hd, salarios={_u: 3000.0},
+                  domingos={_u: ["2026-12-17"]}, ajustes={}, abonos_lista=_ab_dez)
+    ok("dezembro/2026 (o 17/12 do Luiz, recusado): sem marca, sem domingo; marcada, com",
+       _rd[_u]["faltas"] == ["2026-12-17"] and _rd[_u]["domingo_nas"] == []
+       and _rdm[_u]["domingo_nas"] == ["2026-12-17"]
+       and _rdm[_u]["folha"]["desconto_domingo"] == 100.0)
+    ok("domingo_automatico: 31/12/2026 não; 01/01/2027 em diante, sim",
+       not domingo_automatico("2026-12-31") and domingo_automatico("2027-01-01")
+       and domingo_automatico(date(2027, 3, 2)) and not domingo_automatico(""))
+    ok("faltas_com_domingo: a de 2026 sem marca não desconta, mesmo com os abonos lidos "
+       "e sem recesso no dia; a de 2027 desconta",
+       faltas_com_domingo(_u, ["2026-12-17", "2027-01-05"], [], [], _ab_dez)
+       == ["2027-01-05"])
+    # A aba: desmarcar grava «nao», remarcar volta a «sim», e a leitura separa.
+    _l_dsr = linhas_com_marcas([], 2027, 1, {_u: ["2027-01-05"]}, "MartinSousa", "q",
+                               {_u: ["2027-01-13"]})
+    _l_dsr2 = linhas_com_marcas(_l_dsr, 2027, 1, {_u: ["2027-01-05", "2027-01-13"]},
+                                "MartinSousa", "q2", {})
+    ok("aba do domingo: a desmarcada de 2027 grava descontar=nao e não conta como marca; "
+       "remarcada, vira sim",
+       desmarcados_de(_l_dsr, 2027, 1) == {_u: ["2027-01-13"]}
+       and domingos_de(_l_dsr, 2027, 1) == {_u: ["2027-01-05"]}
+       and desmarcados_de(_l_dsr2, 2027, 1) == {}
+       and domingos_de(_l_dsr2, 2027, 1) == {_u: ["2027-01-05", "2027-01-13"]})
+    ok("aba antiga (sem a coluna descontar): a linha vale como marca, como antes",
+       domingos_de([{"mes": "2026-12", "username": _u, "data": "2026-12-17"}], 2026, 12)
+       == {_u: ["2026-12-17"]})
     ok("cadeia: quem não tem salário na folha fica de fora, e não recebendo zero",
        all(v is None for k, v in _r.items() if k != _u))
     ok("valor da hora: salário ÷ horas; sem salário ou sem horas, zero (e não erro)",
