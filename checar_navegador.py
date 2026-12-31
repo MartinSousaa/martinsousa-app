@@ -1109,7 +1109,10 @@ def main():
             _ml0 = "Promoções — Mercado Livre" in pg.inner_text("body")
             _seg = lambda n: pg.locator(".st-key-promo_plat button").filter(has_text=n).first
             _seg("Shopee").click()
-            _ate(pg, "document.body.innerText.includes('Promoções — Shopee')", 15000)
+            # Espera a passada TERMINAR (o resto do ML, marcado velho, sai no
+            # fim dela): sob carga, o título novo chega antes de o velho sair.
+            _ate(pg, "document.body.innerText.includes('Promoções — Shopee')"
+                     " && !document.body.innerText.includes('Promoções — Mercado Livre')", 30000)
             _b = pg.inner_text("body")
             _shp = ("Promoções — Shopee" in _b and "Ler as promoções das duas lojas" in _b
                     and "Promoções — Mercado Livre" not in _b)
@@ -1118,7 +1121,8 @@ def main():
             _b = pg.inner_text("body")
             _fica = "Promoções — Shopee" in _b and "Session State" not in _b
             _seg("Mercado Livre").click()
-            _ate(pg, "document.body.innerText.includes('Promoções — Mercado Livre')", 15000)
+            _ate(pg, "document.body.innerText.includes('Promoções — Mercado Livre')"
+                     " && !document.body.innerText.includes('Promoções — Shopee')", 30000)
             _volta = "Promoções — Shopee" not in pg.inner_text("body")
             ok = _ml0 and _shp and _fica and _volta and len(navegou) == 1
             falhas += not ok
