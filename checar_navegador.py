@@ -1119,24 +1119,27 @@ def main():
             # (e não as do ML), voltar desenha o ML, clicar na plataforma já
             # escolhida não apaga a tela — e nada recarrega.
             pg.get_by_text("Promoções", exact=True).first.click()
-            _ate(pg, "document.body.innerText.includes('Promoções — Mercado Livre')", 15000)
+            _ate(pg, "document.body.innerText.includes('Promoções — Mercado Livre')", 45000)   # 1ª abertura da aba: sob carga (4 cópias do @), 15 s não bastava (31/12)
             _ml0 = "Promoções — Mercado Livre" in pg.inner_text("body")
             _seg = lambda n: pg.locator(".st-key-promo_plat button").filter(has_text=n).first
             _seg("Shopee").click()
             # Espera a passada TERMINAR (o resto do ML, marcado velho, sai no
             # fim dela): sob carga, o título novo chega antes de o velho sair.
             _ate(pg, "document.body.innerText.includes('Promoções — Shopee')"
-                     " && !document.body.innerText.includes('Promoções — Mercado Livre')", 30000)
+                     " && !document.body.innerText.includes('Promoções — Mercado Livre')", 45000)
             _b = pg.inner_text("body")
             _shp = ("Promoções — Shopee" in _b and "Ler as promoções das duas lojas" in _b
                     and "Promoções — Mercado Livre" not in _b)
             _seg("Shopee").click()
             pg.wait_for_timeout(2000)
+            # Sob carga a passada do 2º clique ainda pode estar no meio: espera
+            # o título voltar (apagar de vez continua reprovando) (31/12).
+            _ate(pg, "document.body.innerText.includes('Promoções — Shopee')", 15000)
             _b = pg.inner_text("body")
             _fica = "Promoções — Shopee" in _b and "Session State" not in _b
             _seg("Mercado Livre").click()
             _ate(pg, "document.body.innerText.includes('Promoções — Mercado Livre')"
-                     " && !document.body.innerText.includes('Promoções — Shopee')", 30000)
+                     " && !document.body.innerText.includes('Promoções — Shopee')", 45000)
             _volta = "Promoções — Shopee" not in pg.inner_text("body")
             ok = _ml0 and _shp and _fica and _volta and len(navegou) == 1
             falhas += not ok
