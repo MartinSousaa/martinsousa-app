@@ -3531,6 +3531,8 @@ if __name__ == "__main__":
         enfileirar_movimentos([{"id": "MFC2", "lote": "L2", "tipo": "saida", "produto_id": "PFC1", "qtd": "-1"}])
         enfileirar_contado(INVENTARIO, "PFC2", 4, "Prateleira B", "my", "31/12/2026 09:01")
         _pend_ct = [c["qtd"] for c in contagem()[1]]
+        _mov_pend = [m.get("id") for m in com_pendentes([])]
+        _ct_pend = [c.get("produto_id") for c in com_pendentes_de(ABA_CONTADOS, [])]
         _abas_fc[ABA_CONTADOS].falhar = 1                    # o 1º envio do contado: timeout com gravação
         _n_env = 0
         for _ in range(6):
@@ -3552,6 +3554,8 @@ if __name__ == "__main__":
         with _TRAVA_ANEXO:
             _ANEXADAS.clear()
     ok(f"contado na fila: já aparece em contagem() antes da planilha ({_pend_ct})", _pend_ct == ["5", "4"])
+    ok(f"contado na fila: com_pendentes (os MOVIMENTOS) não leva o contado, e com_pendentes_de leva só o da "
+       f"aba ({_mov_pend}, {_ct_pend})", _mov_pend == ["MFC1", "MFC2"] and _ct_pend == ["PFC1", "PFC2"])
     ok(f"contado na fila: movimento e contado vão cada um à SUA aba, na ordem ({_mv_ids}, "
        f"{[c['qtd'] for c in _ct_rows]}), e a fila esvazia ({_sobrou})",
        _mv_ids == ["MFC1", "MFC2"] and [c["produto_id"] for c in _ct_rows] == ["PFC1", "PFC2"] and _sobrou == 0)

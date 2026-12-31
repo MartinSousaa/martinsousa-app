@@ -1202,7 +1202,13 @@ JORNADAS_ESTOQUE = ("saida", "rajada", "trocas", "desconhecido", "clique_no_meio
                     "inventario_rajada",
                     "ean", "modo_ativo", "fila_timeout")
 JORNADAS = JORNADAS_ESTOQUE + ("anuncios", "extratos", "envios", "seletor")
-URL_DA_JORNADA = {"ean": "&saldo=80", "fila_timeout": "&falha=timeout"}    # o saldo do produto A que a jornada bipa
+URL_DA_JORNADA = {"ean": "&saldo=80", "fila_timeout": "&falha=timeout",
+                  # A RAJADA DO INVENTÁRIO COM A PLANILHA MAIS LENTA (31/12): com
+                  # 0,9 s o defeito (rede no callback) sumia às vezes sob a carga
+                  # das fatias — guarda que pega só às vezes já reprovou. Com 2,5 s
+                  # por ida a troca de produto do código antigo dura ~5 s, e os
+                  # bipes de 0,6 s caem nela SEMPRE. O código certo não espera rede.
+                  "inventario_rajada": "&latg=2.5&latl=2.5"}    # o saldo do produto A que a jornada bipa
 TELA_DA_JORNADA = {"anuncios": "anuncios", "extratos": "extratos", "envios": "envios", "seletor": "seletor"}
 
 

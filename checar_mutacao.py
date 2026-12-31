@@ -7324,15 +7324,15 @@ MUTACOES = [
     (
         'o reenvio volta a NÃO registrar a linha que a planilha já tinha: depois de um timeout, o bipe some do saldo por 2 min e a pessoa bipa de novo',
         "estoque.py",
-        [("    if todas:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV,\n                            [[str(l.get(c, \"\")) for c in cab] for l in todas], instante)",
-          "    if valores:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)")],
+        [("    if todas:\n        _registrar_anexadas(aba, cab, cols,\n                            [[str(l.get(c, \"\")) for c in cab] for l in todas], instante)",
+          "    if valores:\n        _registrar_anexadas(aba, cab, cols, valores, instante)")],
         None,
         ["python3", "estoque.py"],
     ),
     (
         'jornada fila_timeout: o reenvio volta a NÃO registrar a linha que a planilha já tinha — o saldo da tela volta de 23 para 24 (27/12)',
         "estoque.py",
-        [('    if todas:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV,\n                            [[str(l.get(c, "")) for c in cab] for l in todas], instante)', '    if valores:\n        _registrar_anexadas(ABA_MOV, cab, COL_MOV, valores, instante)')],
+        [('    if todas:\n        _registrar_anexadas(aba, cab, cols,\n                            [[str(l.get(c, "")) for c in cab] for l in todas], instante)', '    if valores:\n        _registrar_anexadas(aba, cab, cols, valores, instante)')],
         None,
         ["python3", "checar_jornadas.py", "fila_timeout"],
     ),
