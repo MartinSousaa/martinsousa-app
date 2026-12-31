@@ -797,6 +797,10 @@ def main():
         "base_guardada.py:_IDS": "id no Drive de cada arquivo guardado (base do Trello, copias): da empresa, achado uma vez por processo",
         "pre_leitura.py:_FORA": "a gravacao e a carga das copias no Drive: UMA por processo, a mesma para todos (as copias ja sao de todos)",
         "placar_core.py:_COMPLETA_FUNDO": "a leitura completa das 6h do board, por tras: UMA por processo, a mesma para todos",
+        # A conferencia diaria das integracoes (30/12): tokens, certificados e
+        # autorizacoes sao da EMPRESA; a faixa da Home e a mesma para todo
+        # gestor, e `disparar` recusa a segunda conferencia enquanto a 1a roda.
+        "saude_integracoes.py:_LEITURA": "conferencia das integracoes da empresa: UMA por processo a cada 24 h, a mesma para todos",
         "envios_do_dia.py:_ENVIO_FINAL": "envio do ML que ja saiu (shipped/delivered): nao se rele na proxima atualizacao",
         "pouco_estoque.py:_APLICANDO": "mudanca de estoque nas contas do ML e da Shopee, que sao de todos",
         # O indice dos anuncios (17/12) e das CONTAS, igual para todos; uma

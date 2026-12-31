@@ -2116,6 +2116,17 @@ def pagina(usuario_logado=None, dados=None):
         st.warning(f"Não consegui montar os lembretes de pagamento: "
                    f"{type(_e_lem).__name__}")
 
+    # AS INTEGRAÇÕES, LOGO ABAIXO (dono, 30/12: «tudo o que pode parar de
+    # funcionar vai para URGENTES»). Só lê o que a conferência diária guardou;
+    # a rede roda numa thread (saude_integracoes.py).
+    try:
+        import saude_integracoes as _si
+        import placar_core as _pc_si
+        _si.faixa(st, datetime.now(_pc_si.FUSO))
+    except Exception as _e_si:
+        st.caption(f"Não consegui mostrar a conferência das integrações: "
+                   f"{type(_e_si).__name__}")
+
     _avisos = []
     if dados is None:
         import placar_core as _pc
