@@ -1039,14 +1039,26 @@ def _pontualidade_rhid_intervalo(ini, fim):
             acc["abono_total_min"] += float(reg.get("minutos_abonados") or 0)
             if _fechado:
                 acc["abono_fechado_min"] += float(reg.get("minutos_abonados") or 0)
-            _util = bool(_d_reg) and _pc.eh_dia_util(date.fromisoformat(_d_reg))
+            # O RECESSO (dono, 30/12): periodo coletivo aprovado sai do
+            # calendario como feriado — dia sem batida no recesso NAO e ponto
+            # pendente, nem falta para a meta. A FOLHA segura o recesso ate o
+            # dono decidir como ele se paga (Triagem, 30/12): para ela o dia
+            # guarda o calendario e a pendencia de antes (`dia_util`,
+            # `pendencia`), e `recesso` diz que o dia era de recesso.
+            _util_cal = bool(_d_reg) and _pc.eh_dia_util(
+                date.fromisoformat(_d_reg), conta_recesso=False)
+            _recesso = _util_cal and not _pc.eh_dia_util(date.fromisoformat(_d_reg))
+            _util = _util_cal and not _recesso
             _pend = pendencia_do_dia(reg, _hoje_iso, _util)
             if _pend:
                 acc["pendencias"].append(_pend)
+            _pend_folha = (pendencia_do_dia(reg, _hoje_iso, _util_cal)
+                           if _recesso else _pend)
             if _d_reg:
                 _sem = reg["faltou"] or not reg["batidas"]
                 acc["dias"].append({
-                    "data": _d_reg, "dia_util": _util, "fechado": _fechado,
+                    "data": _d_reg, "dia_util": _util_cal, "recesso": _recesso,
+                    "fechado": _fechado,
                     "batidas": [str(b) for b in reg.get("batidas") or []],
                     "min_trab": 0.0 if _sem else float(reg.get("minutos_trabalhados") or 0),
                     "min_abono": float(reg.get("minutos_abonados") or 0),
@@ -1057,7 +1069,7 @@ def _pontualidade_rhid_intervalo(ini, fim):
                     # conta a falta por ela também (04/12): o dia de falta
                     # pode vir com texto no lugar da batida.
                     "faltou": bool(reg.get("faltou")),
-                    "pendencia": (_pend or {}).get("tipo", "")})
+                    "pendencia": (_pend_folha or {}).get("tipo", "")})
             if reg["faltou"] or not reg["batidas"] or _fer:
                 continue
             diag["dias_com_batida"] += 1
@@ -2580,6 +2592,33 @@ if __name__ == "__main__":
         limpar_cache_ponto()
         _novo = len(get_ponto_do_periodo(date(2026, 8, 3), date(2026, 8, 8))[0][_u_rh]["dias"])
         ok("limpar_cache_ponto também limpa a leitura do período", _velho == 6 and _novo == 1)
+        # O RECESSO (dono, 30/12): o mesmo agosto com o dia 04 dentro de um
+        # periodo coletivo aprovado. Para a META o dia sai como feriado —
+        # nao e ponto pendente. A FOLHA segura: o dia guarda o calendario e a
+        # pendencia de antes, com a marca `recesso`.
+        _rhid.get_registros_diarios = lambda a, b, c: (_regs_ago, {})
+        _g_rc = dict(_pc._recesso_cache)
+        _pc._recesso_cache.update(ts=float("inf"), dias=frozenset({date(2026, 8, 4)}))
+        try:
+            limpar_cache_ponto()
+            _limpa()
+            _pend_rc = get_pontualidade_mes(2026, 8)[_u_rh]["pendencias"]
+            limpar_cache_ponto()
+            _limpa()
+            _per_rc = get_ponto_do_periodo(date(2026, 8, 3), date(2026, 8, 8))[0][_u_rh]
+        finally:
+            _pc._recesso_cache.clear()
+            _pc._recesso_cache.update(_g_rc)
+            limpar_cache_ponto()
+            _limpa()
+        _dd_rc = {d["data"]: d for d in _per_rc["dias"]}
+        ok("recesso: dia sem batida no recesso não é ponto pendente da meta",
+           [(x["data"], x["tipo"]) for x in _pend_rc] == [("2026-08-06", "incompleta")])
+        ok("recesso: a folha segura — o dia guarda dia útil e a pendência de antes",
+           _dd_rc["2026-08-04"]["recesso"] is True
+           and _dd_rc["2026-08-04"]["dia_util"] is True
+           and _dd_rc["2026-08-04"]["pendencia"] == "sem_batida"
+           and _dd_rc["2026-08-05"]["recesso"] is False)
         ok("ponto pendente: o dia de hoje ainda não fechou e não é cobrado",
            pendencia_do_dia({"data": hoje_local(), "batidas": ["09:00"]},
                             hoje_local().isoformat(), True) is None)

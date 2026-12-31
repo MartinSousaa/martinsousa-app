@@ -7891,6 +7891,49 @@ MUTACOES = [
         '                _am.texto_meta_ociosidade(_pct_o, teto_pc) + f" ainda cabem {_hm(parado)}. Mantenha um "\n',
         ['python3', 'meu_desempenho.py'],
     ),
+    # ── 30/12: O RECESSO SAI DO CALENDARIO DA META (a folha segura) ──────
+    (
+        'recesso: o pedido de UMA pessoa volta a tirar o dia do calendario de todos (30/12)',
+        'abonos.py',
+        '        if (a.get("status") != APROVADO or a.get("tipo") != TIPO_PERIODO\n                or str(a.get("user") or "").strip() != TODOS):\n',
+        '        if (a.get("status") != APROVADO or a.get("tipo") != TIPO_PERIODO):\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'recesso: o pedido pendente volta a tirar o dia do calendario (30/12)',
+        'abonos.py',
+        '        if (a.get("status") != APROVADO or a.get("tipo") != TIPO_PERIODO\n',
+        '        if (a.get("tipo") != TIPO_PERIODO\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'recesso: o calendario volta a ignorar o recesso coletivo (30/12)',
+        'placar_core.py',
+        '    return not (conta_recesso and data in dias_de_recesso())\n',
+        '    return True\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'recesso: dia de recesso volta a ser ponto pendente da meta (30/12)',
+        'relogio_ponto.py',
+        '            _util = _util_cal and not _recesso\n',
+        '            _util = _util_cal\n',
+        ['python3', 'relogio_ponto.py'],
+    ),
+    (
+        'recesso: a folha deixa de segurar a pendencia do recesso (30/12)',
+        'relogio_ponto.py',
+        '            _pend_folha = (pendencia_do_dia(reg, _hoje_iso, _util_cal)\n                           if _recesso else _pend)\n',
+        '            _pend_folha = _pend\n',
+        ['python3', 'relogio_ponto.py'],
+    ),
+    (
+        'recesso: a folha passa a tirar o recesso antes de o dono decidir (30/12)',
+        'folha_mes.py',
+        '        n += bool(_pc.eh_dia_util(d, conta_recesso=False))\n',
+        '        n += bool(_pc.eh_dia_util(d))\n',
+        ['python3', 'folha_mes.py'],
+    ),
 ]
 
 

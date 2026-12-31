@@ -350,8 +350,38 @@ def nome_do_feriado(data):
     return (feriados_do_ano(data.year).get(data) or ("", ""))[0]
 
 
-def eh_dia_util(data):
-    """Dia em que se espera trabalho: nem fim de semana, nem feriado.
+# O RECESSO (dono, 30/12): periodo coletivo aprovado em Ponto > Abonos sai do
+# calendario como um feriado. Lido UMA vez e guardado com prazo: `eh_dia_util`
+# roda em laco (dia x pessoa x cartao), e ler a planilha a cada chamada seria
+# rede no meio da conta. Sem planilha, nenhum dia de recesso — o dia continua
+# util, e nada e abonado por engano.
+_recesso_cache = {"ts": None, "dias": frozenset()}
+RECESSO_CACHE_SEG = 600
+
+
+def dias_de_recesso():
+    """{date} do recesso coletivo aprovado (`abonos.dias_de_recesso`)."""
+    import time as _t_rc
+    _ts = _recesso_cache["ts"]
+    if _ts is not None and (_t_rc.time() - _ts) < RECESSO_CACHE_SEG:
+        return _recesso_cache["dias"]
+    dias = frozenset()
+    try:
+        import abonos as _ab
+        dias = frozenset(_ab.dias_de_recesso(_lista_abonos()))
+    except Exception:
+        pass
+    _recesso_cache.update(ts=_t_rc.time(), dias=dias)
+    return dias
+
+
+def eh_dia_util(data, conta_recesso=True):
+    """Dia em que se espera trabalho: nem fim de semana, nem feriado, nem
+    recesso coletivo aprovado.
+
+    `conta_recesso=False` e so para a FOLHA, que segura o recesso ate o dono
+    decidir como ele se paga (Triagem, 30/12): pago como feriado, descontado
+    do banco ou ferias coletivas sao regras de RH diferentes.
 
     UMA pergunta, UMA resposta. Ela estava escrita em cinco lugares, e em
     quatro deles como `weekday() < 5` — so o ritmo da meta olhava o calendario
@@ -361,8 +391,9 @@ def eh_dia_util(data):
     Feriado nacional, estadual de Sao Paulo, municipal da capital e os que
     andam com a Pascoa: todos contam igual aqui.
     """
-    return (data.weekday() < 5
-            and data not in feriados_do_ano(data.year))
+    if data.weekday() >= 5 or data in feriados_do_ano(data.year):
+        return False
+    return not (conta_recesso and data in dias_de_recesso())
 
 
 def dias_uteis_do_mes(ano, mes, ate=None):
@@ -3984,6 +4015,55 @@ if __name__ == "__main__":
     ok("o buraco de 4 min: zero com as tolerancias de 2026, 4 com as de 2027",
        ociosidade_do_dia(_j27, _a27, *gracas_do_dia(date(2026, 12, 30)))[0] == 0.0
        and abs(ociosidade_do_dia(_j27, _a27, *gracas_do_dia(_e27))[0] - 4.0) < 0.01)
+
+    # ── O RECESSO SAI DO CALENDARIO (dono, 30/12) ────────────────────────────
+    # Pela forma real da linha de `abonos.carregar`: o periodo da equipe
+    # aprovado sai como feriado; o pedido de UMA pessoa, o pendente e a
+    # parada de meio dia nao tiram o dia de ninguem.
+    import abonos as _ab_rc
+    from datetime import time as _tm_rc
+    def _linha_rc(d0, d1, tipo="periodo", user="", status="aprovado",
+                  ini=_tm_rc(0, 0), fim=_tm_rc(23, 59)):
+        return {"data": d0, "data_fim": d1, "inicio": ini, "fim": fim,
+                "tipo": tipo, "user": user, "status": status, "motivo": "recesso",
+                "assunto": _ab_rc.ASSUNTO_PADRAO}
+    _lista_rc = [_linha_rc(date(2026, 12, 24), date(2027, 1, 3)),
+                 _linha_rc(date(2026, 12, 23), date(2026, 12, 23), tipo="parada",
+                           ini=_tm_rc(12, 0)),
+                 _linha_rc(date(2027, 1, 5), date(2027, 1, 9), user="bia"),
+                 _linha_rc(date(2027, 1, 12), date(2027, 1, 12), status="pendente")]
+    _dias_rc = _ab_rc.dias_de_recesso(_lista_rc)
+    ok("recesso: o periodo coletivo aprovado vale para cada dia da faixa",
+       date(2026, 12, 28) in _dias_rc and date(2027, 1, 2) in _dias_rc
+       and len(_dias_rc) == 11)
+    ok("recesso: parada de meio dia, pedido de uma pessoa e pendente NAO entram",
+       not ({date(2026, 12, 23), date(2027, 1, 6), date(2027, 1, 12)} & _dias_rc))
+    _g_rc = dict(_recesso_cache)
+    _g_la = globals()["_lista_abonos"]
+    try:
+        globals()["_lista_abonos"] = lambda: _lista_rc
+        _recesso_cache.update(ts=None, dias=frozenset())
+        ok("recesso: 28/12/2026 (segunda) deixa de ser dia util, como um feriado",
+           eh_dia_util(date(2026, 12, 28)) is False
+           and eh_dia_util(date(2026, 12, 23)) is True
+           and eh_dia_util(date(2027, 1, 4)) is True)
+        ok("recesso: o dia de recesso nao vira feriado com nome (nome_do_feriado segue so o calendario)",
+           nome_do_feriado(date(2026, 12, 28)) == ""
+           and nome_do_feriado(date(2026, 12, 25)) != "")
+        ok("recesso: a folha pede o calendario sem recesso (conta_recesso=False)",
+           eh_dia_util(date(2026, 12, 28), conta_recesso=False) is True)
+        ok("recesso: os dias uteis de dezembro perdem os do recesso",
+           dias_uteis_do_mes(2026, 12)[0]
+           == sum(1 for _d in range(1, 32)
+                  if eh_dia_util(date(2026, 12, _d), conta_recesso=False)) - 5)
+        globals()["_lista_abonos"] = lambda: (_ for _ in ()).throw(RuntimeError("off"))
+        _recesso_cache.update(ts=None, dias=frozenset())
+        ok("recesso: sem planilha, nenhum recesso — o dia continua util",
+           eh_dia_util(date(2026, 12, 28)) is True)
+    finally:
+        globals()["_lista_abonos"] = _g_la
+        _recesso_cache.clear()
+        _recesso_cache.update(_g_rc)
 
     # ── A FOLGA DE OCIOSIDADE DO DIA (dono, 17/12) ───────────────────────────
     #

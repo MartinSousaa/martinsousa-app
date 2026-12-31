@@ -256,7 +256,10 @@ def _dias_uteis(ini, fim):
     from datetime import timedelta
     n, d = 0, ini
     while d <= fim:
-        n += bool(_pc.eh_dia_util(d))
+        # A FOLHA SEGURA O RECESSO (Triagem, 30/12): pago como feriado,
+        # descontado do banco ou ferias coletivas e decisao do dono. Ligar e
+        # trocar este False — o calendario da meta ja tira o recesso.
+        n += bool(_pc.eh_dia_util(d, conta_recesso=False))
         d += timedelta(days=1)
     return n
 
@@ -862,7 +865,7 @@ if __name__ == "__main__":
             # FERIADO COM PONTO LANÇADO À MÃO (o 20/11 do dono, 04/12): a RHiD
             # não tem o feriado, e o dia foi preenchido 09–18. Não é crédito.
             _regs.append(_reg(_dt, ["09:00", "12:00", "13:00", "18:00"], 480.0))
-        elif _pc_t.eh_dia_util(_dt):
+        elif _pc_t.eh_dia_util(_dt, conta_recesso=False):
             if _dt == date(2026, 9, 15):
                 _regs.append(_reg(_dt, [], 0.0))                         # falta
             elif _dt == date(2026, 9, 16):
@@ -1027,6 +1030,21 @@ if __name__ == "__main__":
     ok("horas do período: dias úteis do 30 ao 29 × jornada (o divisor do holerite)",
        horas_do_periodo(2026, 12) == _dias_uteis(*periodo(2026, 12)) * 480.0
        and horas_do_periodo(2026, 12, 420) == _dias_uteis(*periodo(2026, 12)) * 420.0)
+    # A FOLHA SEGURA O RECESSO (Triagem, 30/12): com 28/12 dentro de um
+    # recesso coletivo aprovado, a meta tira o dia, e a folha continua
+    # contando — ate o dono decidir como o recesso se paga.
+    import placar_core as _pc_rc
+    from datetime import date as _d_rc
+    _g_rc = dict(_pc_rc._recesso_cache)
+    _pc_rc._recesso_cache.update(ts=float("inf"), dias=frozenset({_d_rc(2026, 12, 28)}))
+    try:
+        _meta_rc = _pc_rc.eh_dia_util(_d_rc(2026, 12, 28))
+        _folha_rc = _dias_uteis(_d_rc(2026, 12, 28), _d_rc(2026, 12, 28))
+    finally:
+        _pc_rc._recesso_cache.clear()
+        _pc_rc._recesso_cache.update(_g_rc)
+    ok("recesso: a meta tira o dia, e a folha ainda conta (decisão do dono pendente)",
+       _meta_rc is False and _folha_rc == 1)
     ok("valor-hora = salário ÷ horas do mês (176h → R$ 12,50; 152h → R$ 14,47)",
        _ap(2200, 0, 0, 0)["valor_hora"] == 12.5
        and round(apurar(2200, 0, 0, 0, horas_do_mes_min=19 * 480)["valor_hora"], 2) == 14.47)

@@ -1819,6 +1819,12 @@ def _meu_mes_em_dinheiro(res):
 # ── Conferência ──────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     from datetime import datetime
+    # A PLANILHA NAO RESPONDE AQUI (`duplo_planilha`, 15/12). Desde 30/12 o
+    # calendario (`placar_core.eh_dia_util`) pergunta o recesso aos abonos:
+    # sem o duplo, o auto-teste iria a planilha de verdade e o veredito
+    # dependeria do container.
+    import duplo_planilha as _dup_md
+    _dup_md.instalar()
     falhas = 0
 
     def ok(nome, cond):
@@ -2759,6 +2765,19 @@ if __name__ == "__main__":
        "apuracao_bonus(" in _insp_md.getsource(exemplo)
        and any(_r.startswith("pontuação (") for _r, _o in _ex9["crit_n"])
        and len(_ex9["crit_x"]) == len(_ex9["crit_n"]))
+
+    # A FOLGA CHEGA AO PAINEL PELO CFG JA LIDO (17/12). Com o duplo da planilha
+    # instalado (30/12) o `checar_autoteste` deixou de ver o defeito: esta
+    # guarda mede o EFEITO — o painel recebe a folga do cfg da apuracao.
+    import explicacao_metas as _expl_md
+    _render_orig_md, _kw_md = _expl_md.render, {}
+    _expl_md.render = lambda **kw: _kw_md.update(kw)
+    try:
+        _explicacao_oficial({"dados": [{"cfg": {"folga_ocio_dia_min": 45}}]})
+    finally:
+        _expl_md.render = _render_orig_md
+    ok("o painel da meta recebe a folga do cfg ja lido, e nao vai a planilha",
+       _kw_md.get("folga_min") == 45)
 
     print("\nfalhas:", falhas)
     raise SystemExit(1 if falhas else 0)
