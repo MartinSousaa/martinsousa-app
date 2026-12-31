@@ -5350,11 +5350,17 @@ def _meu_desempenho(conta):
     _g = (_md.st, _md.resumo_do_mes, _pc_md._buscar_board, _bat_md.mapa,
           _pc_md.username_do_login, dict(_pc_md.MEMBROS_ATIVOS))
     _txt = []
+    # O `st` DE analise_metas TAMBÉM É TROCADO (31/12). No último dia do mês
+    # o quadro de fechamento abre o pedido de abono, que é desenhado por
+    # analise_metas: com o `st` velho, as chaves dele somavam de um desenho
+    # para o outro e o cenário acusava chave repetida que a produção não tem.
+    _g_am_st = _am_md.st
     try:
         f = instalar()
         for _k in ("markdown", "error", "warning", "success", "caption", "info"):
             setattr(f, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
         _md.st = f
+        _am_md.st = f
         _pc_md.MEMBROS_ATIVOS.clear()
         _pc_md.MEMBROS_ATIVOS.update({"beatriz51": "Beatriz Souza", "luiz": "Luiz"})
         _pc_md.username_do_login = lambda u: "beatriz51"
@@ -5561,6 +5567,7 @@ def _meu_desempenho(conta):
         for _k in ("markdown", "error", "warning", "success", "caption", "info"):
             setattr(f2, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
         _md.st = f2
+        _am_md.st = f2
         _md.pagina("Beatriz")
         _j2 = " ".join(_txt)
         # A FOLGA DO DIA (dono, 17/12): sem ociosidade somada hoje, o aviso é
@@ -5588,6 +5595,7 @@ def _meu_desempenho(conta):
         for _k in ("markdown", "error", "warning", "success", "caption", "info"):
             setattr(f3, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
         _md.st = f3
+        _am_md.st = f3
         _md.pagina("Beatriz")
         _j3 = " ".join(_txt)
         conta("Meu desempenho: estourada a folga do dia, volta a frase do dono",
@@ -5605,6 +5613,7 @@ def _meu_desempenho(conta):
         # explicação. Quem empresta devolve no fim.
         if "_g_expl_st" in locals():
             _expl_md.st = _g_expl_st
+        _am_md.st = _g_am_st
         (_md.st, _md.resumo_do_mes, _pc_md._buscar_board, _bat_md.mapa,
          _pc_md.username_do_login, _m) = _g
         _pc_md.MEMBROS_ATIVOS.clear()
