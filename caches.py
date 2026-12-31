@@ -153,10 +153,12 @@ if __name__ == "__main__":
 
     # 3. Os dicionários de cache do placar_core também são esvaziados.
     import placar_core as _pc
-    _pc._board_cache["x"] = 1
     _pc._acoes_cache["x"] = 1
     limpar_metas()
-    ok("os dicionários *_cache do domínio são esvaziados", not _pc._board_cache and not _pc._acoes_cache)
+    ok("os dicionários *_cache do domínio são esvaziados", not _pc._acoes_cache)
+    # O quadro do Trello virou cópia da pré-leitura (30/12): limpar_metas a suja.
+    ok("limpar_metas limpa o quadro do Trello (placar_core._buscar_board)",
+       "placar_core._buscar_board" in limpos or _eh_cache(_pc._buscar_board))
 
     print(f"\nfalhas: {falhas}")
     sys.exit(1 if falhas else 0)

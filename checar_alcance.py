@@ -191,7 +191,6 @@ GEMEAS_TOLERADAS = {
     "_users": "mesma resposta em 5 entradas",
     "_num": "mesma resposta em 7 entradas",
     "_data_card": "mesma resposta; difere so no `now()` de fallback",
-    "_buscar_board": "o do placar e um envelope do core",
     "_calcular_fila": "contas diferentes, cada tela le a sua",
     "_processar": "o do core faz 3 consultas a mais ao Trello",
 }
@@ -791,6 +790,13 @@ def main():
         # (a sessao que pediu): o resultado so entra na tela dele.
         "pouco_estoque.py:_LEITURA": "leitura das vendas nas contas, uma por processo, com a sessao que pediu",
         "envios_do_dia.py:_LEITURA": "os pedidos a enviar: UMA leitura por processo, a mesma para todos por 5 min",
+        # A base das acoes do Trello (30/12) e do board da EMPRESA, a mesma
+        # para todos: guardada no Drive para sobreviver ao deploy, e a leitura
+        # completa das 6h roda por tras, UMA por processo.
+        "base_guardada.py:_ESTADO": "o arquivo da base do Trello no Drive e a ultima gravacao: um por processo, igual para todos",
+        "base_guardada.py:_IDS": "id no Drive de cada arquivo guardado (base do Trello, copias): da empresa, achado uma vez por processo",
+        "pre_leitura.py:_FORA": "a gravacao e a carga das copias no Drive: UMA por processo, a mesma para todos (as copias ja sao de todos)",
+        "placar_core.py:_COMPLETA_FUNDO": "a leitura completa das 6h do board, por tras: UMA por processo, a mesma para todos",
         "envios_do_dia.py:_ENVIO_FINAL": "envio do ML que ja saiu (shipped/delivered): nao se rele na proxima atualizacao",
         "pouco_estoque.py:_APLICANDO": "mudanca de estoque nas contas do ML e da Shopee, que sao de todos",
         # O indice dos anuncios (17/12) e das CONTAS, igual para todos; uma
@@ -828,7 +834,6 @@ def main():
         "pre_leitura.py:_REGISTRO": "as leituras com copia (uma por funcao decorada), iguais para todos",
         "bling_api.py:_CACHE": "token do Bling, da conta e nao da pessoa",
         "bling_api.py:_CANAIS_CACHE": "canais de venda da conta",
-        "bling_api.py:_MES_CACHE": "faturamento do mes, com chave de mes",
         "bling_api.py:_SITUACOES_CACHE": "situacoes de pedido da conta",
         "imagem.py:_DESCRICAO_CACHE": "descricao de visao, com chave do produto",
         # A COPY CORRIGIDA TEM DE SER DO PROCESSO, e nao da sessao: quem a
@@ -857,7 +862,6 @@ def main():
         "imagem.py:_FOTOS_DRIVE_CACHE": "bytes de foto do Drive, com chave de id de arquivo",
         "placar_core.py:_acoes_cache": "acoes do Trello, com chave de janela",
         "placar_core.py:_BASE_CRU": "historico do Trello lido por partes, um board so",
-        "placar_core.py:_board_cache": "board do Trello, um so",
         "placar_core.py:_tempos_cache": "tempos do board, com chave",
         "placar_core.py:_MAPA_LABELS": "etiquetas do board, iguais para todos",
         "sheets.py:ID_RECUSADO": "id de planilha que o Drive recusou",

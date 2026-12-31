@@ -78,14 +78,14 @@ PAUSA_S = 1.5
 # do primeiro clique o que nenhuma tela importou ainda. O auto-teste reprova
 # módulo que usa `@copia` e não está aqui, e nome aqui que não usa.
 MODULOS = (
-    "abonos", "ajustes", "assinaturas", "atividades", "auth", "cheques",
+    "abonos", "ajustes", "assinaturas", "atividades", "auth", "bling_api", "cheques",
     "colaboradores", "colunas_config", "comprovantes", "consulta_anuncio",
     "custo_fixo", "estoque", "custo_real", "equipe_config", "fatura_ml", "favorecidos",
     "financeiro", "folha_salarial", "headcount", "lancamentos", "lembretes",
     "meta_gastos", "metas_config", "ml_ads", "nao_operacional",
-    "ociosidade_ajuste", "produtos_grupos", "promocoes_ml", "relogio_ponto",
+    "ociosidade_ajuste", "placar_core", "produtos_grupos", "promocoes_ml", "relogio_ponto",
     "reserva_tela", "rhid_api", "saldos", "tabela_tributos", "triagem",
-    "uso_ia",
+    "uso_ia", "visao_faturamento", "visao_geral",
 )
 
 # Verificadores que trocam a planilha por um duplo a cada cenário
@@ -223,24 +223,36 @@ class Copia:
                 continue
             if agora < e.get("tentar_em", 0.0):
                 continue                  # falhou há pouco: espera a vez dela
-            self._renovar(ch, e)
+            if self._renovar(ch, e) is None:
+                continue                  # o clique já está lendo esta chave
             n += 1
             if pausa:
                 time.sleep(pausa)
         return n
 
     def _renovar(self, ch, e):
-        a, k = e["args"]
-        geracao = self._geracao
+        """True/False: renovou ou não. None: PULOU, porque um clique já está
+        lendo esta chave (Operacional, 30/12: depois de um `.clear()` a thread
+        renovava a entrada suja AO MESMO TEMPO que o clique a relia — duas
+        leituras da mesma aba). A mesma trava do `_ler_agora`, sem esperar."""
+        with _TRAVA:
+            trava = self._travas.setdefault(ch, threading.Lock())
+        if not trava.acquire(blocking=False):
+            return None
         try:
-            v = self.fn(*a, **k)
-        except Exception as ex:
-            with _TRAVA:
-                e["erro"] = f"{type(ex).__name__}: {str(ex)[:120]}"
-                self._adiar(e, _agora())
-            return False
-        self._guardar(ch, a, k, v, geracao, fundo=True)
-        return not self._entradas.get(ch, {}).get("erro")
+            a, k = e["args"]
+            geracao = self._geracao
+            try:
+                v = self.fn(*a, **k)
+            except Exception as ex:
+                with _TRAVA:
+                    e["erro"] = f"{type(ex).__name__}: {str(ex)[:120]}"
+                    self._adiar(e, _agora())
+                return False
+            self._guardar(ch, a, k, v, geracao, fundo=True)
+            return not self._entradas.get(ch, {}).get("erro")
+        finally:
+            trava.release()
 
     def _adiar(self, e, agora):
         """A cópia anterior fica; a próxima tentativa espera, e a espera dobra."""
@@ -265,7 +277,9 @@ class Copia:
                 ok = True
             else:
                 ok = self._renovar(ch, e)
-                if not ok:
+                if ok is None:
+                    ok = True                     # pulou: o clique já lia
+                elif not ok:
                     self.erro_aquecer = (self._entradas.get(ch) or {}).get("erro", "")
         except Exception as ex:
             # O motivo vai ao log do aquecimento (30/12): «1 falharam:
@@ -312,6 +326,177 @@ def _sem_parametro(c):
                     if p.default is inspect.Parameter.empty]
     except (TypeError, ValueError):
         return False
+
+
+# LEITURAS COM PARÂMETRO QUE VALEM PARA TODOS (30/12). `aquecer_todas` só lê
+# as @copia SEM parâmetro; as ações do Trello das telas de Metas, Placar e
+# Apuração do mês têm janela (120 dias) e ficavam de fora — depois de todo
+# deploy e na 1ª leitura do dia quem pagava ~100 s era o clique do dono
+# (Apuração do mês, 78,8 s, «MISS completa (sem base (processo novo))»).
+# Cada item: (módulo, função sem argumento que lê e guarda na memória).
+AQUECER_TAMBEM = (("placar_core", "aquecer_acoes"),)
+
+
+def aquecer_extras():
+    """Lê os AQUECER_TAMBEM numa thread PRÓPRIA: a das ações do Trello leva
+    ~100 s, e o laço da pré-leitura não pode ficar esse tempo sem renovar as
+    outras cópias. Devolve a thread (ou None sem nada a ler)."""
+    if os.environ.get("PRE_LEITURA_MODULOS") is not None or not AQUECER_TAMBEM:
+        return None        # auto-teste do boot: leitor falso, sem rede
+
+    def _rodar():
+        import importlib
+        for mod, fn in AQUECER_TAMBEM:
+            t0 = _agora()
+            try:
+                n = getattr(importlib.import_module(mod), fn)()
+                _log(f"aqueceu {mod}.{fn} ({n}) em {_agora() - t0:.1f} s")
+            except Exception as e:
+                _log(f"não aqueceu {mod}.{fn}: {type(e).__name__}: {str(e)[:120]}")
+    t = threading.Thread(target=_rodar, daemon=True, name="pre-leitura-extras")
+    t.start()
+    return t
+
+
+# ── AS CÓPIAS SOBREVIVEM AO DEPLOY (dono, 30/12) ─────────────────────────────
+# «Se for para resolver um problema, tem que resolver todos.» Todo deploy troca
+# o container e zerava as ~42 cópias da planilha (e as com parâmetro, como o
+# custo fixo): até o aquecimento acabar, quem clicava esperava a rede. Agora
+# todas são gravadas juntas num arquivo do Drive (`base_guardada.salvar_bytes`),
+# por trás, de GUARDAR_FORA_A_CADA_S em GUARDAR_FORA_A_CADA_S, e o processo
+# novo as carrega ANTES de aquecer: o clique é servido na hora, e a renovação
+# de sempre troca cada cópia pela leitura nova logo em seguida.
+#
+# PICKLE ASSINADO. As cópias já são pickle na memória (DataFrame, set, chave em
+# tupla não cabem em JSON). Um pickle aberto sem conferência executaria código
+# de quem conseguisse gravar no Drive; por isso o arquivo leva um HMAC-SHA256
+# com uma chave derivada do token do Trello (o mesmo segredo que o `pre_carga`
+# já usa, nenhuma credencial nova). Assinatura que não confere: o arquivo é
+# ignorado e nada é desempacotado. Sem token: nada é gravado nem lido.
+ARQUIVO_FORA = "studio_copias_pre_leitura.bin"
+GUARDAR_FORA_A_CADA_S = 600
+_FORA = {"salvo_em": 0.0, "salvando": False, "carregou": False}
+
+
+def _chave_fora():
+    import hashlib
+    import hmac
+    try:
+        import placar_core as _p
+        tok = str(_p.TRELLO_TOKEN or "")
+    except Exception:
+        tok = ""
+    return hmac.new(tok.encode(), b"copias_pre_leitura_v1", hashlib.sha256).digest() if tok else b""
+
+
+def empacotar(chave):
+    """bytes (assinatura + pickle.gz) de toda cópia limpa e sem erro, ou b""."""
+    import gzip
+    import hashlib
+    import hmac
+    if not chave:
+        return b""
+    copias = {}
+    with _TRAVA:
+        for c in _REGISTRO:
+            ents = {ch: {"blob": e["blob"], "lido_em": e["lido_em"], "args": e["args"]}
+                    for ch, e in c._entradas.items() if not e["sujo"] and not e.get("erro")}
+            if ents:
+                copias[c.nome] = ents
+    corpo = gzip.compress(pickle.dumps({"v": 1, "copias": copias}))
+    return hmac.new(chave, corpo, hashlib.sha256).digest() + corpo
+
+
+def desempacotar(dados, chave):
+    """{nome: {chave: entrada}}, ou None se a assinatura não confere (aí NADA
+    é desempacotado) ou o formato é outro."""
+    import gzip
+    import hashlib
+    import hmac
+    if not chave or not dados or len(dados) < 33:
+        return None
+    assinatura, corpo = dados[:32], dados[32:]
+    if not hmac.compare_digest(assinatura, hmac.new(chave, corpo, hashlib.sha256).digest()):
+        return None
+    try:
+        d = pickle.loads(gzip.decompress(corpo))
+    except Exception:
+        return None
+    return d.get("copias") if isinstance(d, dict) and d.get("v") == 1 else None
+
+
+def carregar_de_fora(baixar=None, chave=None):
+    """Põe nas cópias o que o processo anterior gravou. Não passa por cima do que
+    este processo já leu. Devolve quantas entradas carregou."""
+    chave = _chave_fora() if chave is None else chave
+    if not chave:
+        return 0
+    if baixar is None:
+        import base_guardada as _bg
+        baixar = _bg.baixar_bytes
+    t0 = _agora()
+    dados, erro = baixar(ARQUIVO_FORA)
+    copias = desempacotar(dados, chave) if not erro else None
+    if copias is None:
+        _log(f"cópias de fora: nenhuma carregada ({erro or 'assinatura ou formato não confere'})")
+        return 0
+    por_nome = {c.nome: c for c in _REGISTRO}
+    n, agora = 0, _agora()
+    with _TRAVA:
+        for nome, ents in copias.items():
+            c = por_nome.get(nome)
+            if c is None:
+                continue
+            for ch, e in ents.items():
+                if ch in c._entradas:
+                    continue
+                c._entradas[ch] = {"blob": e["blob"], "lido_em": e["lido_em"], "args": e["args"],
+                                   "usado_em": agora, "erro": "", "falhou_em": 0.0,
+                                   "vazios": 0, "sujo": False}
+                n += 1
+        _FORA["carregou"] = True
+    _log(f"cópias de fora: {n} carregada(s) em {_agora() - t0:.1f} s")
+    return n
+
+
+def guardar_fora(salvar=None, chave=None, forcar=False):
+    """Grava todas as cópias fora, numa thread; no máximo uma a cada
+    GUARDAR_FORA_A_CADA_S. Devolve a thread, ou None."""
+    chave = _chave_fora() if chave is None else chave
+    if not chave:
+        return None
+    with _TRAVA:
+        if _FORA["salvando"] or (not forcar and _agora() - _FORA["salvo_em"] < GUARDAR_FORA_A_CADA_S):
+            return None
+        _FORA["salvando"] = True
+        _FORA["salvo_em"] = _agora()
+    if salvar is None:
+        import base_guardada as _bg
+        salvar = _bg.salvar_bytes
+
+    def _rodar():
+        try:
+            erro = salvar(ARQUIVO_FORA, empacotar(chave))
+            if erro:
+                _log(f"cópias de fora: não gravei ({erro})")
+        except Exception as e:
+            _log(f"cópias de fora: não gravei ({type(e).__name__})")
+        finally:
+            with _TRAVA:
+                _FORA["salvando"] = False
+    t = threading.Thread(target=_rodar, daemon=True, name="pre-leitura-fora")
+    t.start()
+    return t
+
+
+def _importar_modulos():
+    import importlib
+    _env = os.environ.get("PRE_LEITURA_MODULOS")
+    for m in (tuple(x for x in _env.split(",") if x) if _env is not None else MODULOS):
+        try:
+            importlib.import_module(m)
+        except Exception:
+            pass
 
 
 def aquecer_todas(pausa=0.0):
@@ -380,12 +565,21 @@ def ligar():
             while True:
                 try:
                     agora_brt = _dt.datetime.now(FUSO)
+                    if not _FORA["carregou"] and os.environ.get("PRE_LEITURA_MODULOS") is None:
+                        # ANTES de aquecer: o deploy acabou de zerar a memória,
+                        # e o clique tem de achar as cópias do processo anterior.
+                        _importar_modulos()
+                        carregar_de_fora()
+                        _FORA["carregou"] = True
                     if _precisa_aquecer(agora_brt):
                         # ao nascer (deploy) e às 6h: TODAS, não só a vencida
                         _ESTADO["aqueceu_no_dia"] = agora_brt.date()
+                        aquecer_extras()     # thread própria: não segura o laço
                         aquecer_todas(pausa=PAUSA_S)
                     for c in list(_REGISTRO):
                         c.renovar_vencidas(pausa=PAUSA_S)
+                    if os.environ.get("PRE_LEITURA_MODULOS") is None:
+                        guardar_fora()       # thread própria, de 10 em 10 min
                 except Exception:
                     pass                  # o fundo nunca derruba ninguém
                 time.sleep(VOLTA_S)
@@ -851,5 +1045,144 @@ if __name__ == "__main__":
 
     globals()["_agora"] = _agora_original
     _ESTADO["thread"] = None
+
+    # 15. OS EXTRAS (30/12): leitura com parâmetro que vale para todos (as
+    #     ações do Trello das telas) também nasce no boot e às 6h, numa thread
+    #     própria, e cada uma deixa a sua linha no log.
+    import types as _ty
+    _mod_x = _ty.ModuleType("_extras_falso")
+    _lidas_x = []
+    _mod_x.aquecer_ok = lambda: (_lidas_x.append("ok"), 7)[1]
+
+    def _explode():
+        raise TimeoutError("Trello não respondeu")
+    _mod_x.aquecer_ruim = _explode
+    sys.modules["_extras_falso"] = _mod_x
+    _ext_orig, _env_x = AQUECER_TAMBEM, os.environ.pop("PRE_LEITURA_MODULOS", None)
+    _log_x = []
+    _log_orig_x = globals()["_log"]
+    globals()["_log"] = _log_x.append
+    try:
+        globals()["AQUECER_TAMBEM"] = (("_extras_falso", "aquecer_ruim"), ("_extras_falso", "aquecer_ok"))
+        _t_x = aquecer_extras()
+        _t_x.join(5)
+        ok("extras: rodam numa thread própria, e um que explode não impede o seguinte",
+           _t_x is not threading.current_thread() and _lidas_x == ["ok"])
+        ok("extras: cada um deixa a sua linha no log, com o motivo de quem falhou",
+           any("aqueceu _extras_falso.aquecer_ok (7)" in l for l in _log_x)
+           and any("não aqueceu _extras_falso.aquecer_ruim: TimeoutError" in l for l in _log_x),
+           str(_log_x))
+        os.environ["PRE_LEITURA_MODULOS"] = ""
+        ok("extras: no auto-teste do boot (leitor falso) não vão à rede", aquecer_extras() is None)
+    finally:
+        globals()["AQUECER_TAMBEM"] = _ext_orig
+        globals()["_log"] = _log_orig_x
+        os.environ.pop("PRE_LEITURA_MODULOS", None)
+        if _env_x is not None:
+            os.environ["PRE_LEITURA_MODULOS"] = _env_x
+    ok("as ações do Trello das telas estão nos extras",
+       ("placar_core", "aquecer_acoes") in AQUECER_TAMBEM)
+    import ast as _ast_x
+    import inspect as _insp_x
+    import textwrap as _tw_x
+    _chamadas_laco = [n.func.id for n in _ast_x.walk(_ast_x.parse(_tw_x.dedent(_insp_x.getsource(ligar))))
+                      if isinstance(n, _ast_x.Call) and isinstance(n.func, _ast_x.Name)]
+    ok("o laço chama aquecer_extras no boot e às 6h, junto do aquecer_todas",
+       "aquecer_extras" in _chamadas_laco and "aquecer_todas" in _chamadas_laco)
+
+    # 16. AS CÓPIAS SOBREVIVEM AO DEPLOY (30/12): o processo anterior grava,
+    #     o novo carrega ANTES de aquecer, e o clique é servido na hora.
+    import pandas as _pd_f
+    _reg_f = list(_REGISTRO)
+    _REGISTRO[:] = []
+    _lidas_f = []
+
+    @copia(300)
+    def _aba_f():
+        _lidas_f.append(1)
+        return _pd_f.DataFrame([{"produto": "Porta 2 Relógio + Jóias (P/M)", "qtd": 3}])
+
+    @copia(300)
+    def _custo_fixo_f(aba):
+        _lidas_f.append(aba)
+        return {("Aluguel", 12): 4500.0, "ocultas": {"x"}}
+    _aba_f()
+    _custo_fixo_f("custo_fixo")
+    _chave_t = b"k" * 32
+    _arquivo = {}
+    _thread_viva = threading.Thread(target=lambda: time.sleep(3), daemon=True)
+    try:
+        _FORA.update({"salvo_em": 0.0, "salvando": False})
+        _t_g = guardar_fora(salvar=lambda nome, dados: _arquivo.update({nome: dados}) or "",
+                            chave=_chave_t)
+        _t_g.join(5)
+        ok("fora: grava UM arquivo com todas as cópias (com e sem parâmetro)",
+           list(_arquivo) == [ARQUIVO_FORA] and len(desempacotar(_arquivo[ARQUIVO_FORA], _chave_t)) == 2)
+        ok("fora: no máximo uma gravação a cada 10 min",
+           guardar_fora(salvar=lambda n, d: "", chave=_chave_t) is None)
+        # O DEPLOY: memória zerada, mesmas funções registradas.
+        for _c in _REGISTRO:
+            _c._entradas.clear()
+        _lidas_f.clear()
+        _n_f = carregar_de_fora(baixar=lambda nome: (_arquivo.get(nome, b""), ""), chave=_chave_t)
+        _ESTADO["thread"] = _thread_viva
+        _thread_viva.start()
+        _df_f = _aba_f()
+        _cf_f = _custo_fixo_f("custo_fixo")
+        ok(f"fora: o processo novo carrega as cópias ({_n_f}) e o clique não vai à rede",
+           _n_f == 2 and _lidas_f == [])
+        ok("fora: DataFrame, chave em tupla e set voltam iguais (o nome real com «+ ( ) /»)",
+           _df_f.iloc[0]["produto"] == "Porta 2 Relógio + Jóias (P/M)"
+           and _cf_f[("Aluguel", 12)] == 4500.0 and _cf_f["ocultas"] == {"x"})
+        _ruim = bytearray(_arquivo[ARQUIVO_FORA])
+        _ruim[-1] ^= 0xFF
+        ok("fora: arquivo adulterado não é desempacotado (nada de pickle sem assinatura)",
+           desempacotar(bytes(_ruim), _chave_t) is None
+           and desempacotar(_arquivo[ARQUIVO_FORA], b"z" * 32) is None)
+        for _c in _REGISTRO:
+            _c._entradas.clear()
+        ok("fora: sem chave (sem token do Trello) nada é lido nem gravado",
+           carregar_de_fora(baixar=lambda n: (b"x" * 99, ""), chave=b"") == 0
+           and guardar_fora(salvar=lambda n, d: "", chave=b"", forcar=True) is None)
+        _aba_f()
+        _antes_f = len(_lidas_f)
+        carregar_de_fora(baixar=lambda nome: (_arquivo.get(nome, b""), ""), chave=_chave_t)
+        ok("fora: o que este processo JÁ leu não é trocado pelo de fora",
+           len(_aba_f._entradas) == 1 and len(_lidas_f) == _antes_f)
+    finally:
+        _REGISTRO[:] = _reg_f
+        _ESTADO["thread"] = None
+        _FORA.update({"salvo_em": 0.0, "salvando": False, "carregou": False})
+    _src_laco = _insp_x.getsource(ligar)
+    ok("o laço carrega as cópias de fora ANTES de aquecer, e grava depois de renovar",
+       "carregar_de_fora()" in _src_laco and "guardar_fora()" in _src_laco
+       and _src_laco.index("carregar_de_fora()") < _src_laco.index("aquecer_todas(")
+       < _src_laco.index("guardar_fora()"))
+    # UMA LEITURA POR CHAVE (Operacional, 30/12): depois de um `.clear()`, o
+    # clique relendo e a thread renovando a mesma chave liam a aba DUAS vezes.
+    # A repro dele: ler de 0,5 s; c(); c.clear(); c() numa thread; 0,1 s depois
+    # renovar_vencidas() → 3 leituras. O certo são 2, e a thread conta 0.
+    import threading as _th_t
+    import time as _tm_t
+    _n_lt = []
+
+    def _lenta():
+        _n_lt.append(1)
+        _tm_t.sleep(0.5)
+        return len(_n_lt)
+    _reg_lt = list(_REGISTRO)
+    try:
+        _c_lt = Copia(_lenta, 600)
+        _c_lt()
+        _c_lt.clear()
+        _t_lt = _th_t.Thread(target=_c_lt)
+        _t_lt.start()
+        _tm_t.sleep(0.1)
+        _ren_lt = _c_lt.renovar_vencidas()
+        _t_lt.join()
+        ok("um clique e a renovação na MESMA chave: uma leitura só (a thread pula)",
+           len(_n_lt) == 2 and _ren_lt == 0, f"{len(_n_lt)} leituras, renovou {_ren_lt}")
+    finally:
+        _REGISTRO[:] = _reg_lt
     print(f"\nfalhas: {falhas}")
     sys.exit(1 if falhas else 0)

@@ -723,8 +723,7 @@ def _paginar_pedidos(conta, inicio, fim, max_paginas=60):
     return (todos, "")
 
 
-_MES_CACHE = {}
-_MES_CACHE_SEG = 300
+import pre_leitura as _pre_leitura
 
 
 # ── Pedidos um a um, para a conferência com a planilha (15/10) ──────────────
@@ -776,32 +775,26 @@ def pedidos_resumidos(conta, inicio, fim):
     return ([pedido_resumido(p, ids, canais) for p in lista], erro)
 
 
-def faturamento_do_mes(conta, ano, mes, forcar=False):
-    """Faturamento do mês nessa conta. (resumo, erro).
-
-    Cache de 5 minutos: ler um mês custa dezenas de páginas, e a tela recarrega
-    a cada interação do Streamlit. Sem isso, abrir a página duas vezes seguidas
-    já seria motivo para o Bling responder 429.
-    """
+# O FATURAMENTO DO MÊS É CÓPIA DA PRÉ-LEITURA (30/12). Era um cache de módulo
+# de 5 min: vencido, o clique da Home/LPV/DRE pagava «dezenas de páginas» do
+# Bling, e todo deploy o zerava. Como cópia: renovado por trás enquanto alguém
+# usa, e no arquivo que sobrevive ao deploy. O ERRO LEVANTA aqui dentro de
+# propósito: renovação que falha mantém a cópia anterior
+# (`pre_leitura.Copia._renovar`), em vez de trocar o mês bom por `({}, erro)`.
+@_pre_leitura.copia(300)
+def _faturamento_lido(conta, ano, mes):
     import calendar as _cal
-    conta = str(conta).strip().lower()
-    chave = (conta, int(ano), int(mes))
-    agora = _t.time()
-    guardado = _MES_CACHE.get(chave)
-    if guardado and not forcar and (agora - guardado["ts"]) < _MES_CACHE_SEG:
-        return (guardado["dados"], "")
-
     ids, erro_sit = id_de_cancelado(conta)
     ultimo = _cal.monthrange(int(ano), int(mes))[1]
     inicio = f"{int(ano):04d}-{int(mes):02d}-01"
     fim = f"{int(ano):04d}-{int(mes):02d}-{ultimo:02d}"
     lista, erro = _paginar_pedidos(conta, inicio, fim)
     if erro and not lista:
-        return ({}, erro)
+        raise RuntimeError(erro)
     resumo = somar_pedidos(lista, ids)
     resumo["conta"] = conta
     resumo["periodo"] = f"{inicio} a {fim}"
-    resumo["lido_em"] = agora
+    resumo["lido_em"] = _t.time()
     # Sem o mapa de situacoes o cancelado sai como zero — e zero silencioso e
     # pior do que aviso. O motivo viaja junto.
     # Os nomes viajam com o resumo: quem chama nao precisa saber que existe
@@ -809,8 +802,22 @@ def faturamento_do_mes(conta, ano, mes, forcar=False):
     nomes, erro_canais = canais_de_venda(conta)
     resumo["nomes_loja"] = nomes
     resumo["aviso"] = erro_sit or erro or erro_canais or ""
-    _MES_CACHE[chave] = {"ts": agora, "dados": resumo}
-    return (resumo, "")
+    return resumo
+
+
+def faturamento_do_mes(conta, ano, mes, forcar=False):
+    """Faturamento do mês nessa conta. (resumo, erro).
+
+    Ler um mês custa dezenas de páginas: a leitura mora numa cópia da
+    pré-leitura (`_faturamento_lido`). `forcar` suja as cópias e lê agora.
+    """
+    conta = str(conta).strip().lower()
+    if forcar:
+        _faturamento_lido.clear()
+    try:
+        return (_faturamento_lido(conta, int(ano), int(mes)), "")
+    except Exception as e:
+        return ({}, str(e) or type(e).__name__)
 
 
 def faturamento_do_mes_total(ano, mes, forcar=False):
@@ -991,6 +998,34 @@ if __name__ == "__main__":
                                          "total": 10.0, "canal": "ML1", "cancelado": True}])
     ok("pedidos_resumidos não guarda nada: quem guarda é a tela, e só o que deu certo",
        _n == ["ms", "ms"])
+
+    # O FATURAMENTO DO MÊS É CÓPIA DA PRÉ-LEITURA (30/12): renovado por trás e
+    # guardado fora, para o deploy não zerar. Pela CADEIA: a pública chama a
+    # cópia, que chama o paginador de verdade (só a rede é dublê).
+    import pre_leitura as _pl_t
+    ok("o faturamento do mês é cópia da pré-leitura (sobrevive ao deploy)",
+       isinstance(_faturamento_lido, _pl_t.Copia))
+    _o = (_paginar_pedidos, id_de_cancelado, canais_de_venda)
+    _resp = {"lista": [{"total": 100.0, "situacao": {"id": 9}}], "erro": ""}
+    try:
+        _paginar_pedidos = lambda c, i, f: (list(_resp["lista"]), _resp["erro"])
+        id_de_cancelado = lambda c: ({12}, "")
+        canais_de_venda = lambda c: ({}, "")
+        _faturamento_lido.clear()
+        _r1, _e1 = faturamento_do_mes(" MS ", 2026, 11)
+        _resp.update(lista=[], erro="Bling fora do ar")
+        _ch, _ent = next(iter(_faturamento_lido._entradas.items()))
+        _faturamento_lido._renovar(_ch, _ent)
+        _r2, _e2 = faturamento_do_mes("ms", 2026, 11)
+        _r3, _e3 = faturamento_do_mes("ms", 2026, 11, forcar=True)
+    finally:
+        _paginar_pedidos, id_de_cancelado, canais_de_venda = _o
+        _faturamento_lido.clear()
+    ok("faturamento: lê o mês e soma o bruto", _e1 == "" and _r1.get("bruto") == 100.0)
+    ok("faturamento: renovação que falha MANTÉM o mês bom (não troca por vazio)",
+       _e2 == "" and _r2.get("bruto") == 100.0)
+    ok("faturamento: forçar com o Bling fora devolve o erro, e não um zero",
+       _r3 == {} and "Bling fora do ar" in _e3)
 
     print("\nfalhas:", falhas)
     # `checar_mutacao` decide pelo codigo de saida: sem ele, a mutacao que

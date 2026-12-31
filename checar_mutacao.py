@@ -3902,8 +3902,8 @@ MUTACOES = [
     (
         "a leitura completa das 6h deixa de acontecer",
         "placar_core.py",
-        '    if base["completa_em"] < _ultima_leitura_completa_devida(agora_dt):\n        return None, "leitura completa das 6h"\n',
-        "",
+        '    if base["completa_em"] < _ultima_leitura_completa_devida(agora_dt):\n',
+        '    if False:\n',
         ["python3", "placar_core.py"],
     ),
     (
@@ -7948,6 +7948,137 @@ MUTACOES = [
         '        n += bool(_pc.eh_dia_util(d, conta_recesso=False))\n',
         '        n += bool(_pc.eh_dia_util(d))\n',
         ['python3', 'folha_mes.py'],
+    ),
+    # ── PRÉ-LEITURA DO TRELLO (Analista, 30/12: Apuração do mês, 78,8 s) ──
+    (
+        'o clique no meio do aquecimento volta a abrir uma 2ª leitura de 120 dias do Trello (sem a trava)',
+        'placar_core.py',
+        '    with _TRAVA_CRU:\n        # Quem esperou a trava',
+        '    if True:\n        # Quem esperou a trava',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'a pré-leitura volta a não aquecer as ações do Trello no boot e às 6h (o clique paga ~100 s)',
+        'pre_leitura.py',
+        '                        aquecer_extras()     # thread própria: não segura o laço\n',
+        '',
+        ['python3', 'pre_leitura.py'],
+    ),
+    (
+        'deploy: o processo novo volta a não carregar a base guardada e relê 120 dias do Trello no clique',
+        'placar_core.py',
+        '        base = _carregar_de_fora()\n',
+        '        base = None\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'a leitura completa das 6h volta para dentro do primeiro clique do dia (~100 s)',
+        'placar_core.py',
+        '        _completa_em_fundo(base["desde"], _paginas_para(base["desde"]))\n',
+        '        return None, "leitura completa das 6h"\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'a base guardada volta a criar um arquivo novo a cada gravação (o Drive acumula cópias)',
+        'base_guardada.py',
+        '        fid = _achar(G, nome)\n        svc = G.service()\n',
+        '        fid = None\n        svc = G.service()\n',
+        ['python3', 'base_guardada.py'],
+    ),
+    (
+        'as consultas filtradas do Trello voltam a ir à rede cada uma por si (etiquetas, movimento, criação)',
+        'placar_core.py',
+        '    derivado = _filtrado_do_cru(desde_iso, filtro, campos, _sem_filtro)\n',
+        '    derivado = None\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        'as cópias da pré-leitura voltam a nascer vazias depois do deploy (o laço não carrega as de fora)',
+        'pre_leitura.py',
+        '                        carregar_de_fora()\n',
+        '',
+        ['python3', 'pre_leitura.py'],
+    ),
+    (
+        'o pickle das cópias de fora volta a ser aberto sem conferir a assinatura',
+        'pre_leitura.py',
+        '    if not hmac.compare_digest(assinatura, hmac.new(chave, corpo, hashlib.sha256).digest()):\n        return None\n',
+        '',
+        ['python3', 'pre_leitura.py'],
+    ),
+    (
+        'o quadro do Trello volta a ser cache de 30 s no clique (4 GETs a cada meio minuto, zera no deploy)',
+        'placar_core.py',
+        '@_pre_leitura.copia(30)\ndef _buscar_board():\n',
+        'def _buscar_board():\n',
+        ['python3', 'placar_core.py'],
+    ),
+    (
+        # 30/12: o faturamento do mes era cache de modulo de 5 min; vencido, o
+        # clique pagava dezenas de paginas do Bling, e o deploy o zerava.
+        "o faturamento do Bling deixa de ser copia da pre-leitura",
+        "bling_api.py",
+        "@_pre_leitura.copia(300)\ndef _faturamento_lido(",
+        "def _faturamento_lido(",
+        ["python3", "bling_api.py"],
+    ),
+    (
+        # Sem o raise, a renovacao que falha grava um mes zerado por cima do bom.
+        "a renovacao do faturamento que falha volta a trocar o mes bom por vazio",
+        "bling_api.py",
+        "    if erro and not lista:\n        raise RuntimeError(erro)\n    resumo = somar_pedidos(lista, ids)",
+        "    resumo = somar_pedidos(lista, ids)",
+        ["python3", "bling_api.py"],
+    ),
+    (
+        "a planilha do Faturamento volta a ser cache de clique (zera no deploy)",
+        "visao_faturamento.py",
+        "@_pre_leitura.copia(600)\ndef _planilha_lida():",
+        "def _planilha_lida():",
+        ["python3", "visao_faturamento.py"],
+    ),
+    (
+        "a renovacao da planilha do Faturamento com o Excel fora volta a apagar a copia boa",
+        "visao_faturamento.py",
+        "    if avisos and not fora[\"base\"] and not fora[\"consolidado\"]:\n        raise _FalhaPlanilha(fora, avisos)\n",
+        "",
+        ["python3", "visao_faturamento.py"],
+    ),
+    (
+        "os pedidos do Bling do Faturamento voltam a ser cache de clique (zera no deploy)",
+        "visao_faturamento.py",
+        "@_pre_leitura.copia(1800)\ndef _pedidos_da_conta(",
+        "def _pedidos_da_conta(",
+        ["python3", "visao_faturamento.py"],
+    ),
+    (
+        "o mapa das etiquetas volta a ser lido so no 1o clique depois do deploy",
+        "placar_core.py",
+        "    try:\n        mapa_labels()\n    except Exception:\n        pass\n    d = _desde_padrao()",
+        "    d = _desde_padrao()",
+        ["python3", "placar_core.py"],
+    ),
+    (
+        "o Excel da Visao Geral volta a ser cache de clique (zera no deploy)",
+        "visao_geral.py",
+        "@_pre_leitura.copia(600)\ndef _planilha_lida():",
+        "def _planilha_lida():",
+        ["python3", "visao_geral.py"],
+    ),
+    (
+        "a renovacao do Excel da Visao Geral com o OneDrive fora volta a apagar a copia boa",
+        "visao_geral.py",
+        "    if avisos and not any(fora.values()):\n        raise _FalhaPlanilha(fora, avisos)\n",
+        "",
+        ["python3", "visao_geral.py"],
+    ),
+    (
+        # Operacional, 30/12: clique e thread liam a mesma aba ao mesmo tempo.
+        "a renovacao volta a ler a chave que o clique ja esta lendo",
+        "pre_leitura.py",
+        "        if not trava.acquire(blocking=False):\n            return None\n",
+        "        if not trava.acquire(blocking=False):\n            trava.acquire()\n",
+        ["python3", "pre_leitura.py"],
     ),
 ]
 

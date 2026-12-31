@@ -51,6 +51,8 @@ from datetime import date
 
 import streamlit as st
 
+import pre_leitura as _pre_leitura
+
 MESES = ("JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT",
          "NOV", "DEZ")
 _MES_TXT = ("jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set",
@@ -371,9 +373,31 @@ ABAS_PLANILHA = ("SAIDAS PIX-BOLETO 2026", "CARTÕES", "SIMPLES - FLEX",
                  "ADS E CROSS")
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+class _FalhaPlanilha(Exception):
+    def __init__(self, fora, avisos):
+        super().__init__("; ".join(avisos))
+        self.fora, self.avisos = fora, avisos
+
+
 def da_planilha():
-    """({aba: [linhas]}, [avisos]). Uma leitura de cada aba a cada 10 min."""
+    """({aba: [linhas]}, [avisos]). Uma leitura de cada aba a cada 10 min.
+
+    COPIA DA PRE-LEITURA (30/12): renovada por tras e guardada fora, para o
+    deploy nao zerar. Com o Excel fora (nenhuma aba lida) a leitura LEVANTA
+    la dentro: a renovacao que falha mantem a copia boa, e a 1a leitura com
+    falha devolve o que conseguiu.
+    """
+    try:
+        return _planilha_lida()
+    except _FalhaPlanilha as f:
+        return f.fora, f.avisos
+
+
+da_planilha.clear = lambda: _planilha_lida.clear()
+
+
+@_pre_leitura.copia(600)
+def _planilha_lida():
     import controle_ms as _cms
     fora, avisos = {}, []
     for aba in ABAS_PLANILHA:
@@ -383,6 +407,10 @@ def da_planilha():
             fora[aba] = []
             continue
         fora[aba] = df.to_dict("records") if df is not None else []
+    # Aba que falha sempre (renomeada) segue guardada com o aviso; levanta so
+    # quando NADA veio, senao todo clique releria o Excel.
+    if avisos and not any(fora.values()):
+        raise _FalhaPlanilha(fora, avisos)
     return fora, avisos
 
 
@@ -777,6 +805,33 @@ if __name__ == "__main__":
     finally:
         _cms._bytes_do_arquivo = _g
         da_planilha.clear()
+    import pre_leitura as _pl_t
+    ok("o Excel da Visão Geral é cópia da pré-leitura (sobrevive ao deploy)",
+       isinstance(_planilha_lida, _pl_t.Copia))
+    try:
+        _cms._bytes_do_arquivo = lambda: (_buf.getvalue(), "")
+        da_planilha.clear()
+        da_planilha()
+        _cms._bytes_do_arquivo = lambda: (None, "OneDrive fora do ar")
+        _ch_t, _ent_t = next(iter(_planilha_lida._entradas.items()))
+        _planilha_lida._renovar(_ch_t, _ent_t)
+        _plan_r, _av_r = da_planilha()
+        da_planilha.clear()
+        _plan_f, _av_f = da_planilha()
+        try:
+            _planilha_lida()
+            _levantou = False
+        except _FalhaPlanilha as _fp:
+            _levantou = bool(_fp.avisos)
+    finally:
+        _cms._bytes_do_arquivo = _g
+        da_planilha.clear()
+    ok("Visão Geral: renovação com o Excel fora MANTÉM a cópia boa",
+       not _av_r and len(_plan_r["SAIDAS PIX-BOLETO 2026"]) == 3)
+    ok("Visão Geral: com o Excel fora a cópia LEVANTA _FalhaPlanilha (não guarda o vazio)",
+       _levantou)
+    ok("Visão Geral: 1ª leitura com o Excel fora devolve o aviso, e não explode",
+       bool(_av_f) and not any(_plan_f.values()))
     ok("as quatro abas da planilha chegam pelo leitor do Studio",
        not _av and len(_plan["SAIDAS PIX-BOLETO 2026"]) == 3
        and len(_plan["SIMPLES - FLEX"]) == 2)

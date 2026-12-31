@@ -37,9 +37,11 @@ from datetime import date, datetime, timedelta
 
 import streamlit as st
 
+import pre_leitura as _pre_leitura
+
 # Formato de dinheiro e nome do mês: os mesmos da aba Financeira, e não cópia
 # (Forma 5 — duas respostas para a mesma pergunta passam a discordar).
-from visao_geral import _MES_TXT, _brl  # noqa: E402
+from visao_geral import _MES_TXT, _brl, _FalhaPlanilha  # noqa: E402
 
 MESES = ("JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT",
          "NOV", "DEZ")
@@ -373,9 +375,24 @@ def planilha_da_conferencia(conf):
 
 # ── Leitura ──────────────────────────────────────────────────────────────────
 
-@st.cache_data(ttl=600, show_spinner=False)
 def ler_planilha():
-    """({base, consolidado, dinamica}, avisos). Uma leitura a cada 10 min."""
+    """({base, consolidado, dinamica}, avisos). Uma leitura a cada 10 min.
+
+    COPIA DA PRE-LEITURA (30/12): renovada por tras e guardada fora, para o
+    deploy nao zerar. A leitura com aviso LEVANTA la dentro (a renovacao que
+    falha mantem a copia boa); a 1a leitura com falha devolve o que conseguiu.
+    """
+    try:
+        return _planilha_lida()
+    except _FalhaPlanilha as f:
+        return f.fora, f.avisos
+
+
+ler_planilha.clear = lambda: _planilha_lida.clear()
+
+
+@_pre_leitura.copia(600)
+def _planilha_lida():
     import controle_ms as _cms
     import planilha_xlsx as _px
     avisos, fora = [], {}
@@ -402,6 +419,11 @@ def ler_planilha():
     except Exception as e:
         avisos.append(f"{ABA_DINAMICA}: {type(e).__name__}")
     fora["dinamica"] = celulas
+    # Levanta so quando NADA veio (Excel fora do ar): a renovacao entao mantem
+    # a copia boa. Aba que falha sempre (ex.: renomeada) segue guardada com o
+    # aviso, como no `st.cache_data` — senao todo clique releria o Excel.
+    if avisos and not fora["base"] and not fora["consolidado"]:
+        raise _FalhaPlanilha(fora, avisos)
     return fora, avisos
 
 
@@ -417,11 +439,11 @@ class _FalhaBling(Exception):
         self.lista, self.erro = lista, erro
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@_pre_leitura.copia(1800)
 def _pedidos_da_conta(conta, ini, fim):
-    """Só o que veio SEM erro fica guardado: o `st.cache_data` não guarda
-    exceção, então uma falha do Bling é tentada de novo no próximo clique,
-    em vez de ficar meia hora na tela."""
+    """Só o que veio SEM erro fica guardado: a cópia não guarda exceção, então
+    uma falha do Bling é tentada de novo no próximo clique, e a renovação que
+    falha mantém a cópia boa. Cópia da pré-leitura (30/12): sobrevive ao deploy."""
     import bling_api as _bl
     lista, erro = _bl.pedidos_resumidos(conta, ini, fim)
     if erro:
@@ -1041,6 +1063,31 @@ if __name__ == "__main__":
        meta_do_mes({"fat": [300.0, 600.0, 900.0, 1200.0]}, 5) == 200.0
        and meta_do_mes(None, 5) is None and meta_do_mes({"fat": [None] * 4}, 1) is None)
     ok("as três abas chegam pelo leitor do Studio", not av and len(plan["base"]) == 6)
+    # COPIA DA PRE-LEITURA (30/12): a planilha e os pedidos do Bling sobrevivem
+    # ao deploy, e a renovacao que falha (Excel fora) MANTEM a copia boa.
+    import pre_leitura as _pl_t
+    ok("a planilha e os pedidos do Bling do Faturamento são cópias da pré-leitura",
+       isinstance(_planilha_lida, _pl_t.Copia) and isinstance(_pedidos_da_conta, _pl_t.Copia))
+    try:
+        _cms._bytes_do_arquivo = lambda: (buf.getvalue(), "")
+        ler_planilha.clear()
+        ler_planilha()
+        _cms._bytes_do_arquivo = lambda: (None, "OneDrive fora do ar")
+        _ch, _ent = next(iter(_planilha_lida._entradas.items()))
+        _planilha_lida._renovar(_ch, _ent)
+        plan_r, av_r = ler_planilha()
+        ler_planilha.clear()
+        plan_f, av_f = ler_planilha()
+    finally:
+        _cms._bytes_do_arquivo = _g
+        ler_planilha.clear()
+    import visao_geral as _vg_t
+    ok("a falha da planilha é UMA classe (visao_geral._FalhaPlanilha), não duas",
+       _FalhaPlanilha is _vg_t._FalhaPlanilha)
+    ok("planilha: renovação com o Excel fora MANTÉM a cópia boa",
+       not av_r and len(plan_r["base"]) == 6)
+    ok("planilha: 1ª leitura com o Excel fora devolve o aviso, e não explode",
+       av_f and plan_f["base"] == [] and plan_f["consolidado"] == [])
     d = dados_do_ano(2026, date(2026, 10, 15), plan)
     ok("metas da DINAMICA: o ano e os quatro trimestres, faturamento e vendas",
        d["metas"]["anual"] == 2700000 and d["metas"]["fat"][2] == 692102.33
