@@ -1043,6 +1043,12 @@ if __name__ == "__main__":
        "e sem recesso no dia; a de 2027 desconta",
        faltas_com_domingo(_u, ["2026-12-17", "2027-01-05"], [], [], _ab_dez)
        == ["2027-01-05"])
+    # Segunda rede: se o relógio não marcou o coletivo (leu os abonos e falhou),
+    # a falta do dia em que o escritório parou chega aqui, e o domingo NÃO sai.
+    ok("faltas_com_domingo: falta em dia coletivo (19/01/2027) não desconta o domingo, "
+       "mesmo vinda sem a marca do relógio; a de 05/01, sim",
+       faltas_com_domingo(_u, ["2027-01-05", "2027-01-19"], [], [], _ab_jan)
+       == ["2027-01-05"])
     # A aba: desmarcar grava «nao», remarcar volta a «sim», e a leitura separa.
     _l_dsr = linhas_com_marcas([], 2027, 1, {_u: ["2027-01-05"]}, "MartinSousa", "q",
                                {_u: ["2027-01-13"]})
