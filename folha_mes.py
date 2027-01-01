@@ -293,9 +293,12 @@ def ponto_da_pessoa(dias, ini, fim, hoje, jornada=480.0):
             "horas_do_mes_min": _dias_uteis(ini, fim) * jornada,
             # Falta de dia inteiro: dia sem batida OU a marca «Dia Falta» da
             # RHiD (dono, 04/12: Nicollas 3, Myrella 1 — e o painel dizia «—»).
+            # O dia coletivo (recesso aprovado, `relogio_ponto` marca) não é
+            # falta de ninguém, nem com a marca «Dia Falta» (01/01/2027).
             "faltas": [x["data"] for x in fech
-                       if x.get("pendencia") == "sem_batida"
-                       or (x.get("faltou") and x.get("dia_util", True))],
+                       if not x.get("coletivo")
+                       and (x.get("pendencia") == "sem_batida"
+                            or (x.get("faltou") and x.get("dia_util", True)))],
             "pendencias": [{"data": x["data"], "tipo": x["pendencia"],
                             "batidas": list(x.get("batidas") or [])}
                            for x in fech if x.get("pendencia")],
@@ -973,7 +976,10 @@ if __name__ == "__main__":
     ok("DSR 2027 (cadeia): a falta de dia inteiro sai com o domingo SEM marca; o atestado "
        "aprovado, o dia coletivo e a desmarcada não; a de 31/12/2026 segue pela marca",
        _rj[_u]["domingo_nas"] == ["2027-01-05", "2027-01-20", "2027-01-26", "2027-01-27"]
-       and "2027-01-12" in _rj[_u]["faltas"] and "2026-12-31" in _rj[_u]["faltas"],
+       and "2027-01-12" in _rj[_u]["faltas"]
+       # o recesso (31/12) e o dia coletivo (19/01) nem são falta: a FONTE os
+       # abona (`relogio_ponto`, 01/01/2027)
+       and "2026-12-31" not in _rj[_u]["faltas"] and "2027-01-19" not in _rj[_u]["faltas"],
        str(_rj[_u]["domingo_nas"]) + " · faltas " + str(_rj[_u]["faltas"]))
     ok("DSR 2027: três semanas = três domingos (salário ÷ 30 cada); o banco cobre as "
        "horas, o domingo não",
@@ -983,10 +989,42 @@ if __name__ == "__main__":
                   domingos={}, ajustes={}, abonos_lista=[])
     ok("DSR 2027 sem conseguir ler os abonos: não desconta domingo nenhum, e avisa",
        _rj0[_u]["domingo_nas"] == [] and _rj0[_u]["dsr_aviso"] == AVISO_DSR_SEM_ABONOS)
+    # Sem o recesso na aba, o 31/12 volta a ser falta — e segue pela marca.
+    _ab_sr = _ab_jan[:-1]
+    _pj_sr = _cadeia(date(2026, 12, 30), date(2027, 1, 28), _fj, _J(29), _ab_sr)
     ok("DSR 2027: a marca do dono continua valendo na falta de 31/12/2026",
-       "2026-12-31" in do_mes(2027, 1, _dj, _pj, {_u: {"col": True}}, _hj,
+       "2026-12-31" in do_mes(2027, 1, _dj, _pj_sr, {_u: {"col": True}}, _hj,
                               salarios={_u: 3000.0}, domingos={_u: ["2026-12-31"]},
-                              ajustes={}, abonos_lista=_ab_jan)[_u]["domingo_nas"])
+                              ajustes={}, abonos_lista=_ab_sr)[_u]["domingo_nas"])
+    # O RECESSO NA FONTE (Triagem, 01/01/2027 — o achado do Testador): RHiD
+    # sem batida em 28 e 29/12 e o recesso APROVADO sem dono, no formato da
+    # aba real. Antes: 28 e 29/12 em faltas e pendências, 960 min negativos e
+    # R$ 285,71 de desconto. O 17/12 sem recesso continua falta.
+    _ab_rec = [_ab_jan[-1]]
+    _hd = _dt_t(2026, 12, 30, 10, 0, tzinfo=_pc_t.FUSO)
+    _dd = [{"filtro_mes": (2026, 12), "cfg": {}}]
+    _pr = _cadeia(date(2026, 11, 30), date(2026, 12, 29),
+                  [date(2026, 12, 17), date(2026, 12, 28), date(2026, 12, 29)],
+                  date(2026, 12, 30), _ab_rec)
+    _rr = do_mes(2026, 12, _dd, _pr, {_u: {"col": True}}, _hd, salarios={_u: 3000.0},
+                 domingos={}, ajustes={}, abonos_lista=_ab_rec)
+    _pr0 = _cadeia(date(2026, 11, 30), date(2026, 12, 29),
+                   [date(2026, 12, 28), date(2026, 12, 29)], date(2026, 12, 30), _ab_rec)
+    _rr0 = do_mes(2026, 12, _dd, _pr0, {_u: {"col": True}}, _hd, salarios={_u: 3000.0},
+                  domingos={}, ajustes={}, abonos_lista=_ab_rec)
+    ok("recesso aprovado (cadeia): 28 e 29/12 sem batida não são falta, nem pendência, "
+       "nem desconto — o 17/12, fora dele, continua falta",
+       _rr[_u]["faltas"] == ["2026-12-17"]
+       and [x["data"] for x in _rr[_u]["pendencias"]] == ["2026-12-17"]
+       and _rr0[_u]["faltas"] == [] and _rr0[_u]["pendencias"] == []
+       and _rr0[_u]["folha"]["negativo_min"] == 0
+       and _rr0[_u]["folha"]["desconto_horas"] == 0, str(_rr0[_u]["folha"]))
+    # A marca «Dia Falta» da RHiD no dia do recesso também não vira falta.
+    ok("recesso: a marca «Dia Falta» da RHiD no dia coletivo não é falta",
+       ponto_da_pessoa([{"data": "2026-12-28", "fechado": True, "dia_util": True,
+                         "min_trab": 0, "min_abono": 480, "faltou": True, "pendencia": "",
+                         "coletivo": True, "batidas": []}], date(2026, 11, 30),
+                       date(2026, 12, 29), date(2026, 12, 30))["faltas"] == [])
     # DEZEMBRO NÃO MUDA DE RÉGUA: a falta de 17/12 com o pedido recusado.
     _ab_dez = [_abono(date(2026, 12, 17), _u, "recusado", "falta")]
     _pd = _cadeia(date(2026, 11, 30), date(2026, 12, 29), [date(2026, 12, 17)],
@@ -1007,6 +1045,12 @@ if __name__ == "__main__":
     ok("faltas_com_domingo: a de 2026 sem marca não desconta, mesmo com os abonos lidos "
        "e sem recesso no dia; a de 2027 desconta",
        faltas_com_domingo(_u, ["2026-12-17", "2027-01-05"], [], [], _ab_dez)
+       == ["2027-01-05"])
+    # Segunda rede: se o relógio não marcou o coletivo (leu os abonos e falhou),
+    # a falta do dia em que o escritório parou chega aqui, e o domingo NÃO sai.
+    ok("faltas_com_domingo: falta em dia coletivo (19/01/2027) não desconta o domingo, "
+       "mesmo vinda sem a marca do relógio; a de 05/01, sim",
+       faltas_com_domingo(_u, ["2027-01-05", "2027-01-19"], [], [], _ab_jan)
        == ["2027-01-05"])
     # A aba: desmarcar grava «nao», remarcar volta a «sim», e a leitura separa.
     _l_dsr = linhas_com_marcas([], 2027, 1, {_u: ["2027-01-05"]}, "MartinSousa", "q",

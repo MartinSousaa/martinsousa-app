@@ -8174,6 +8174,44 @@ MUTACOES = [
         '        e = {"situacao": "autorizada" if not B.token(c)[1] else "erro"}\n',
         ['python3', 'saude_integracoes.py'],
     ),
+    (
+        'recesso: o dia coletivo sai da FONTE do ponto e volta a ser falta (01/01/2027)',
+        "relogio_ponto.py",
+        [("                    and _ab_rp.dia_coletivo(date.fromisoformat(_d_reg), _lista_ab_rp)):\n",
+          "                    and False):\n")],
+        None,
+        ["python3", "relogio_ponto.py"],
+    ),
+    (
+        'recesso: sem a fonte, a folha volta a descontar 28 e 29/12 (01/01/2027)',
+        "relogio_ponto.py",
+        [("                    and _ab_rp.dia_coletivo(date.fromisoformat(_d_reg), _lista_ab_rp)):\n",
+          "                    and False):\n")],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'atestado e recesso voltam a abonar sábado e domingo — crédito no banco (01/01/2027)',
+        "relogio_ponto.py",
+        [("            _util_ab = bool(_d_reg) and _pc.eh_dia_util(date.fromisoformat(_d_reg))\n",
+          "            _util_ab = bool(_d_reg)\n")],
+        None,
+        ["python3", "relogio_ponto.py"],
+    ),
+    (
+        'recesso: a marca «Dia Falta» da RHiD no dia coletivo volta a ser falta (01/01/2027)',
+        "folha_mes.py",
+        [('                       if not x.get("coletivo")\n', '                       if True\n')],
+        None,
+        ["python3", "folha_mes.py"],
+    ),
+    (
+        'recesso: a regra «feriado» deixa de abonar o dia (01/01/2027)',
+        "abonos.py",
+        [('0.0) if r == "feriado" else 0.0', '0.0) if r == "nunca" else 0.0')],
+        None,
+        ["python3", "abonos.py"],
+    ),
 ]
 
 

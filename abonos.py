@@ -505,14 +505,41 @@ def dia_coletivo(dia, lista=None):
 
     Só APROVADO, sem dono, e o dia INTEIRO: um período, ou uma parada de
     00:00 a 23:59. A queda de energia de duas horas não é dia sem expediente.
-    Quem lê: `folha_mes.faltas_com_domingo` — falta em dia sem expediente não
-    tira o domingo de ninguém (dono, 30/12)."""
+    Quem lê: `relogio_ponto._pontualidade_rhid_intervalo`, a FONTE — o dia
+    vira abonado para os quatro leitores (meta de horas, holerite, pendência
+    e ociosidade), como o atestado; e `folha_mes.faltas_com_domingo`, que não
+    tira o domingo de ninguém por ele (dono, 30/12)."""
     for a in (carregar() if lista is None else lista):
         if (a["status"] == APROVADO and not a["user"]
                 and a["data"] <= dia <= a["data_fim"]
                 and (a["tipo"] == TIPO_PERIODO or (a["inicio"], a["fim"]) == DIA_INTEIRO)):
             return True
     return False
+
+
+# O QUE O RECESSO VALE NA FOLHA (Triagem, 01/01/2027). O dono ainda decide
+# entre três: "feriado" (o dia é pago, como feriado), "banco" (sai do banco de
+# horas) e "ferias" (férias coletivas). Até ele decidir vale "feriado": das
+# três, é a única que nunca desconta reais — e descontar reais num dia em que
+# o escritório fechou é o que nenhuma das três dá. Um parâmetro só, lido por
+# `abono_coletivo_min`; a fonte é `relogio_ponto._pontualidade_rhid_intervalo`.
+COLETIVO_NA_FOLHA = "feriado"
+COLETIVO_OPCOES = ("feriado", "banco", "ferias")
+COLETIVO_IMPLEMENTADO = ("feriado",)
+
+
+def abono_coletivo_min(trab_min, jornada_min, regra=None):
+    """Quantos minutos o dia coletivo abona. Pura.
+
+    "feriado": fecha a jornada (o que faltou vira abono, sem somar duas vezes
+    com quem bateu ponto). Regra que ainda não tem conta cai em "feriado" —
+    nunca em zero, que seria o desconto que nenhuma das três opções dá."""
+    r = regra or COLETIVO_NA_FOLHA
+    if r not in COLETIVO_IMPLEMENTADO:
+        r = "feriado"
+    # Hoje só "feriado" tem conta; "banco" e "ferias" entram aqui quando o
+    # dono decidir, e o autoteste trava que nenhuma delas dá zero.
+    return max(float(jornada_min or 0) - float(trab_min or 0), 0.0) if r == "feriado" else 0.0
 
 
 def descontar(janelas, abonos):
@@ -645,6 +672,11 @@ if __name__ == "__main__":
        and not dia_coletivo(_date_da(2026, 12, 23), _col)
        and not dia_coletivo(_date_da(2027, 1, 5), _col)
        and not dia_coletivo(_date_da(2027, 1, 6), _col))
+    ok("abono_coletivo_min: padrão «feriado» fecha a jornada; meio dia batido abona o "
+       "resto; regra sem conta ainda cai em feriado, nunca em zero",
+       COLETIVO_NA_FOLHA == "feriado" and COLETIVO_NA_FOLHA in COLETIVO_OPCOES
+       and abono_coletivo_min(0, 480) == 480.0 and abono_coletivo_min(240, 480) == 240.0
+       and abono_coletivo_min(600, 480) == 0.0 and abono_coletivo_min(0, 480, "banco") == 480.0)
     ok("TEM_EFEITO: falta passa a ter efeito; advertência e atraso continuam sem",
        ASS_FALTA in TEM_EFEITO and ASS_OCIOSIDADE in TEM_EFEITO
        and ASS_ADVERTENCIA not in TEM_EFEITO and ASS_ATRASO not in TEM_EFEITO)
