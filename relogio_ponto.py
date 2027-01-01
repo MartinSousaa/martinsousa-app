@@ -1020,13 +1020,30 @@ def _pontualidade_rhid_intervalo(ini, fim):
             # leitores: meta de horas, holerite, pendência e ociosidade. O dia
             # fecha a jornada (o que faltou vira abono, sem somar duas vezes
             # com batida lançada) e sai da ociosidade inteiro.
-            if (_d_reg and _ab_rp is not None
+            # SÓ DIA ÚTIL (01/01/2027): o período de atestado ou o recesso que
+            # atravessa o sábado, o domingo ou o feriado não abona esse dia —
+            # lá não há jornada devida, e as 8h entrariam como CRÉDITO no banco.
+            _util_ab = bool(_d_reg) and _pc.eh_dia_util(date.fromisoformat(_d_reg))
+            if (_util_ab and _ab_rp is not None
                     and _ab_rp.dia_abonado(date.fromisoformat(_d_reg), u, _lista_ab_rp)):
                 _trab_at = (0.0 if (reg.get("faltou") or not reg.get("batidas"))
                             else float(reg.get("minutos_trabalhados") or 0))
                 reg = {**reg, "atestado": True,
                        "minutos_abonados": max(float(reg.get("minutos_abonados") or 0),
                                                JORNADA_ATESTADO_MIN - _trab_at)}
+            # DIA COLETIVO = DIA ABONADO (Triagem, 01/01/2027). O recesso, a
+            # emenda e as férias coletivas aprovadas no Studio entram AQUI, no
+            # mesmo ponto do atestado, e não só no domingo da folha: sem isto
+            # 28 e 29/12 de quem não bateu ponto viravam falta, pendência e
+            # R$ 285,71 de desconto. Quanto abona: `abonos.COLETIVO_NA_FOLHA`.
+            elif (_util_ab and _ab_rp is not None
+                    and _ab_rp.dia_coletivo(date.fromisoformat(_d_reg), _lista_ab_rp)):
+                _trab_co = (0.0 if (reg.get("faltou") or not reg.get("batidas"))
+                            else float(reg.get("minutos_trabalhados") or 0))
+                reg = {**reg, "coletivo": True,
+                       "minutos_abonados": max(float(reg.get("minutos_abonados") or 0),
+                                               _ab_rp.abono_coletivo_min(
+                                                   _trab_co, JORNADA_ATESTADO_MIN))}
             # FERIADO NÃO GERA HORA (dono, 04/12): a RHiD não tem o 20/11, e o
             # ponto foi lançado 09–18 à mão para o dia não virar falta. O
             # devido já pula o feriado; sem pular o feito também, as 8h viravam
@@ -1057,6 +1074,9 @@ def _pontualidade_rhid_intervalo(ini, fim):
                     # conta a falta por ela também (04/12): o dia de falta
                     # pode vir com texto no lugar da batida.
                     "faltou": bool(reg.get("faltou")),
+                    # Dia em que o escritório parou (recesso): não é falta de
+                    # ninguém, nem com a marca «Dia Falta» da RHiD.
+                    "coletivo": bool(reg.get("coletivo")),
                     "pendencia": (_pend or {}).get("tipo", "")})
             if reg["faltou"] or not reg["batidas"] or _fer:
                 continue
@@ -2870,6 +2890,46 @@ if __name__ == "__main__":
         ok("ociosidade: só o dia normal tem trechos — nem feriado, nem atestado, "
            "nem o dia que a RHiD abonou inteiro",
            _dias_oc == ["2026-10-09"])
+        # O RECESSO NA FONTE (Triagem, 01/01/2027) e o fim de semana dentro
+        # do período: dezembro/2026, o recesso real (período 24/12–03/01,
+        # 00:00–23:59, aprovado, sem dono) e um atestado de 18 a 20/12 que
+        # atravessa o sábado e o domingo. Dia que não é útil não abona: as
+        # 8h entravam como CRÉDITO no banco.
+        def _rg_dz(dia, bat, trab=0.0):
+            r = _rg_at(1, bat, trab)
+            r["data"] = date(2026, 12, dia)
+            return r
+        _regs_at[:] = [_rg_dz(18, []), _rg_dz(19, []), _rg_dz(20, []),
+                       _rg_dz(23, _lanc, 480.0), _rg_dz(26, []), _rg_dz(28, []),
+                       _rg_dz(29, _lanc, 240.0)]
+        _linhas_ab[:] = [
+            {"data": "2026-12-18", "data_fim": "2026-12-20", "inicio": "00:00",
+             "fim": "23:59", "motivo": "atestado", "tipo": "periodo", "user": "bia",
+             "status": "aprovado", "assunto": "falta"},
+            {"data": "2026-12-24", "data_fim": "2027-01-03", "inicio": "00:00",
+             "fim": "23:59", "motivo": "Recesso", "tipo": "periodo", "user": "",
+             "status": "aprovado", "assunto": "ociosidade"}]
+        _ab_at.carregar.clear()
+        limpar_cache_ponto()
+        _p_dz = _pontualidade_rhid(2026, 12)[0]["bia"]
+        _dd_dz = {d["data"]: d for d in _p_dz["dias"]}
+        ok("recesso aprovado: o dia útil sem batida fecha a jornada, sem pendência, e "
+           "quem bateu meio dia ganha só o que faltou",
+           _dd_dz["2026-12-28"]["min_abono"] == 480.0 and _dd_dz["2026-12-28"]["coletivo"]
+           and _dd_dz["2026-12-28"]["pendencia"] == ""
+           and _dd_dz["2026-12-29"]["min_abono"] == 240.0
+           and not _dd_dz["2026-12-23"]["coletivo"])
+        ok("atestado e recesso não abonam sábado nem domingo (seria crédito no banco)",
+           _dd_dz["2026-12-18"]["min_abono"] == 480.0
+           and _dd_dz["2026-12-19"]["min_abono"] == 0.0
+           and _dd_dz["2026-12-20"]["min_abono"] == 0.0
+           and _dd_dz["2026-12-26"]["min_abono"] == 0.0
+           and _p_dz["abono_total_min"] == 480.0 * 2 + 240.0)
+        _o_dz = get_ociosidade_mes(2026, 12, {}, {"bia": []})["bia"]
+        # A ociosidade já tirava o recesso pelo caminho dela (`abonos_do_dia`,
+        # assunto ociosidade, sem dono): o dia não precisa de marca aqui.
+        ok("recesso: o dia coletivo com batida não vira ociosidade",
+           sorted({str(b["data"]) for b in _o_dz["buracos"]}) == ["2026-12-23"])
     finally:
         (_rhid.get_persons, _rhid.get_registros_diarios,
          globals()["_rhid_nome_para_trello"], _ab_at._aba,

@@ -4415,7 +4415,12 @@ def _historico_na_home(conta):
     import base_vendas as _bv_h
     import lpv_mensal as _lm_h
     from datetime import date as _d_h, datetime as _dt_h
-    _hoje = _d_h.today()
+    # O MESMO RELÓGIO DA TELA (01/01/2027): `historico.py` lê a data em
+    # Brasília (`_pc.FUSO`) e o container roda em UTC. Com `date.today()`,
+    # das 21h às 24h de 31/12 o teste já estava em janeiro e a tela ainda em
+    # dezembro — e o @ de todas as conversas reprovava.
+    import placar_core as _pc_h
+    _hoje = _dt_h.now(_pc_h.FUSO).date()
     _ant = (_hoje.year, _hoje.month - 1) if _hoje.month > 1 else None
     COLS = ["Data", "MÊS/ANO", "FAT TOTAL", "FAT - DEV", "L.B", "VENDAS"]
     _base = ([{"Data": _dt_h(_ant[0], _ant[1], 5), "MÊS/ANO": "x",
@@ -5612,7 +5617,17 @@ def _meu_desempenho(conta):
         for _k in ("markdown", "error", "warning", "success", "caption", "info"):
             setattr(f3, _k, (lambda k: lambda t, *a, **kw: _txt.append(f"{k}:{t}"))(_k))
         _md.st = f3
-        _md.pagina("Beatriz")
+        # O RELÓGIO FICA NO DIA DO CENÁRIO (01/01/2027). Com o relógio de
+        # verdade, no último dia de qualquer mês abria o quadro de fechamento
+        # com o pedido de abono — desenhado pelo `analise_metas.st` de um
+        # duplo anterior, que já tinha a chave `pab_d_*`: «chave repetida» de
+        # mentira, só no dia 31/12, e o @ de todas as conversas reprovava.
+        _g_ag_f3 = _pc_md.agora_br
+        _pc_md.agora_br = lambda: _dt_md(2026, 10, 26, 10, tzinfo=_pc_md.FUSO)
+        try:
+            _md.pagina("Beatriz")
+        finally:
+            _pc_md.agora_br = _g_ag_f3
         _j3 = " ".join(_txt)
         conta("Meu desempenho: estourada a folga do dia, volta a frase do dono",
               "Ociosidade detectada e sendo contabilizada" in _j3
