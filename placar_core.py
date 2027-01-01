@@ -4308,9 +4308,19 @@ if __name__ == "__main__":
     # `hoje.day` — as 21h do dia 30 o container ja esta no dia 1 do mes
     # seguinte, e a funcao devolvia None: o velocimetro da Meta Mensal
     # perdia a cor justo no fim do mes, quando ela importa.
-    _mes_atual = (agora_br().year, agora_br().month)
-    ok("ritmo_do_mes responde para o mes corrente",
-       ritmo_do_mes(_mes_atual, 5000, 2000) is not None)
+    # O RELOGIO DO TESTE E FIXO num dia util ja andado (01/01/2027): no dia
+    # 1º de janeiro, feriado, `decorridos` e 0 e a funcao devolve None com
+    # razao. Troca-se `agora_br` do modulo, que e o que o padrao de `hoje`
+    # le; se a funcao passar a usar outro relogio, o mes deixa de bater e
+    # isto reprova.
+    _agora_real = agora_br
+    agora_br = lambda: datetime(2026, 10, 26, 10, 0)
+    try:
+        _mes_atual = (agora_br().year, agora_br().month)
+        ok("ritmo_do_mes responde para o mes corrente",
+           ritmo_do_mes(_mes_atual, 5000, 2000) is not None)
+    finally:
+        agora_br = _agora_real
     # E NAO RESPONDE PARA OUTRO MES: sem isso, o teste acima passaria mesmo
     # com a funcao ignorando o filtro.
     ok("e devolve None para um mes que nao e o de hoje",

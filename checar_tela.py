@@ -361,6 +361,65 @@ def _retorno_de(nome, a, kw):
     return _Falso()
 
 
+def _dt_fuso_hoje():
+    """A data de Brasília, a mesma que a tela usa (`datetime.now(FUSO)`).
+    `date.today()` é UTC no container: das 21h às 24h o teste já está no
+    dia seguinte e a tela não (31/12)."""
+    import datetime as _m
+    import placar_core as _pc
+    return _m.datetime.now(_pc.FUSO).date()
+
+
+def relogio_fixo(instante=None):
+    """O RELÓGIO DO CENÁRIO, e não o do container (01/01/2027).
+
+    Três cenários têm dado de mentira datado de 2026 e telas que escolhem o
+    ano e o mês pelo relógio (`datetime.now(FUSO)` importado dentro da
+    função). Na virada do ano o "mês corrente" virou jan/2027 e as seis
+    telas reprovaram sem defeito nenhum, igual na main. Isto fixa o relógio
+    só durante o cenário: troca `datetime.datetime` e `datetime.date` do
+    módulo por filhas cujo `now`/`today` devolvem o instante fixo, sempre
+    como valor da classe REAL (a conta e o `isinstance` continuam os de
+    sempre), e devolve as originais no fim, inclusive se o cenário estourar.
+    """
+    import contextlib
+    import datetime as _m
+    _dt_real, _d_real = _m.datetime, _m.date
+    _br = _m.timezone(_m.timedelta(hours=-3))
+    _fixo = instante or _dt_real(2026, 10, 26, 10, 0, tzinfo=_br)
+
+    class _MetaDt(type):
+        def __instancecheck__(cls, o):
+            return isinstance(o, _dt_real)
+
+    class _MetaD(type):
+        def __instancecheck__(cls, o):
+            return isinstance(o, _d_real)
+
+    class _Dt(_dt_real, metaclass=_MetaDt):
+        @classmethod
+        def now(cls, tz=None):
+            return _fixo.astimezone(tz) if tz else _fixo.replace(tzinfo=None)
+
+        @classmethod
+        def today(cls):
+            return _fixo.replace(tzinfo=None)
+
+    class _D(_d_real, metaclass=_MetaD):
+        @classmethod
+        def today(cls):
+            return _fixo.date()
+
+    @contextlib.contextmanager
+    def _cm():
+        _m.datetime, _m.date = _Dt, _D
+        try:
+            yield _fixo
+        finally:
+            _m.datetime, _m.date = _dt_real, _d_real
+    return _cm()
+
+
 def instalar():
     """Põe o duplo no lugar do Streamlit. Antes de qualquer import de tela."""
     falso = _Falso()
@@ -1107,7 +1166,6 @@ def _acompanhamento_do_mes(conta):
     import meta_gastos_tela as _mgt_a
     import base_vendas as _bv_a
     import home_gestao as _hg_a
-    from datetime import date as _d_a
     _g = (_bv_a.media_recente, _hg_a._faturamento_bling)
     _bv_a.media_recente = lambda a, m, quantos=3: ({"margem_bruta": 30.0}, "")
     _hg_a._faturamento_bling = lambda a, m: (90000.0, [])
@@ -1117,7 +1175,7 @@ def _acompanhamento_do_mes(conta):
     _falso.success = lambda t, *a, **k: _vistos.update(frase=str(t))
     _falso.warning = lambda t, *a, **k: _vistos.update(frase=str(t))
     _mgt_a.st = _falso
-    _hoje = _d_a.today()
+    _hoje = _dt_fuso_hoje()
     try:
         _mgt_a._acompanhar_mes(_hoje.year, _hoje, 60000.0, 75000.0)
         _df = _vistos["grafico"]
@@ -3898,14 +3956,13 @@ def _boletos_na_tela(conta):
     import boletos_tela as _bt
     import boleto_pdf as _bp
     import cheques as _ch
-    from datetime import date as _d_bt
 
     def _campo(n):
         return n + str(_bp._mod10(n))
     _ld = (_campo("341911234") + _campo("5678901234") + _campo("5678901234")
            + "7" + "1019" + "0000150000")
     _aberto = _ch.normalizar({"tipo": "BOLETO", "favorecido": "VIDROS SA",
-                              "vencimento": _d_bt.today().isoformat(),
+                              "vencimento": _dt_fuso_hoje().isoformat(),
                               "valor": 800.0, "situacao": "EM ABERTO",
                               "observacao": "LD:" + "4" * 47})
     _g = (_ch.carregar, _ch.conferir_com_extratos)
@@ -4233,7 +4290,7 @@ def _visao_dre(conta):
     _cols = ["Data", "MÊS/ANO", "Plataforma", "SKU", "Produto", "Quantidade", "FAT TOTAL",
              "CUSTO TOTAL", "COMISSÃO", "FRETE", "CUSTO FLEX", "NF", "CUSTO OP.", "DEVOLUÇÃO",
              "MARGEM C."]
-    _hoje = _dt_d.date.today()
+    _hoje = _dt_fuso_hoje()
     _m = _hoje.month - 1 or 1
     _df = _pd_d.DataFrame([[_dt_d.datetime(_hoje.year, _m, 3), "x", "MercadoLivre1", "MS-1",
                             "Porta 2 Relógio + Jóias", 1, 200.0, 80.0, 30.0, 10.0, 5.0, 12.0, 8.0,
@@ -6025,11 +6082,14 @@ def main():
     _co_proporcional_na_viabilidade(conta)
     _boletos_na_tela(conta)
     _cheques_por_que_na_tela(conta)
-    _historico_na_home(conta)
+    with relogio_fixo():
+        _historico_na_home(conta)
     _lembretes_na_home(conta)
-    _visao_geral(conta)
+    with relogio_fixo():
+        _visao_geral(conta)
     _visao_dre(conta)
-    _visao_faturamento(conta)
+    with relogio_fixo():
+        _visao_faturamento(conta)
     _visao_geral_na_home(conta)
     _tiktok_na_viabilidade(conta)
     _din_financas_previa(conta)
