@@ -377,7 +377,14 @@ def mudar_estoque_variacao(conta, tok, item, variacao, qtd, req):
                    {"available_quantity": int(qtd)})
     if erro:
         return False, f"variação {variacao}: {erro}"
-    depois, _f = _ml.ler_anuncios(conta, tok, [item], "id,variations", req)
+    depois, f_dep = _ml.ler_anuncios(conta, tok, [item], "id,variations", req)
+    if item not in depois:
+        # A RELEITURA QUE FALHA NÃO É RESULTADO (01/01): o PUT passou e a
+        # releitura caiu no 401 — virava «sumiu do anúncio» / «agora tem 0
+        # variações». Sem ler, não se sabe; e «não consegui conferir» é
+        # repetível (o «Tentar de novo» e a rotina refazem o PUT, que é fixo).
+        return False, (f"pedi, mas não consegui conferir a variação {variacao} "
+                       f"({f_dep.get(item) or 'sem resposta do ML'})")
     vs = (depois.get(item) or {}).get("variations") or []
     v = next((x for x in vs if str(x.get("id")) == str(variacao)), None)
     if n_antes and len(vs) != n_antes:
@@ -1148,16 +1155,46 @@ def pausar_agendados(regs, agora, log, simular=False, req=None, escrever=None, c
 # e o Studio NÃO zera de novo (zerar em laço brigaria com a integração).
 ESTOQUE_VOLTOU = "ESTOQUE VOLTOU"
 TETO_ZERADAS = 200            # leituras por rodada (a Shopee lê 1 anúncio por chamada)
+RODADA_MIN = 15               # o cron do Fim de Expediente (*/15)
 
 
-def zeradas_a_conferir(registros):
+def fatia_da_rodada(alvo, agora, teto=TETO_ZERADAS):
+    """(fatia, nº da fatia, total de fatias). O RODÍZIO (Triagem, 01/01): com
+    3.418 a conferir e teto de 200, `alvo[:200]` relia as MESMAS 200 a cada
+    rodada — a que segue em 0 não é marcada — e as outras ~3.200 nunca eram
+    conferidas. A fatia sai do relógio (cada rodada de 15 min pega a
+    seguinte), sem gravar nada e sem chamada a mais: continua ≤ `teto`.
+    Rodada pulada (a anterior ainda rodando) pula a fatia dela, que volta no
+    ciclo seguinte. Pura."""
+    if len(alvo) <= teto:
+        return alvo, 1, 1
+    n = -(-len(alvo) // teto)
+    k = int(agora.timestamp() // (RODADA_MIN * 60)) % n
+    return alvo[k * teto:(k + 1) * teto], k + 1, n
+
+
+def _aviso_fatia(rotulo, total, k, n):
+    return (f"{rotulo}: {total} a conferir; confiro a fatia {k} de {n} nesta rodada "
+            f"(todas em ~{n * RODADA_MIN / 60:.1f} h).")
+
+
+def zeradas_a_conferir(registros, agora=None):
     """[registro + _linha] das variações zeradas, não reativadas e ainda sem
-    aviso. Pura."""
+    aviso. Pura.
+
+    A QUE JÁ VENCEU fica de fora (01/01): passada a hora de reativar, quem
+    devolve o estoque é o PRÓPRIO Studio. Na reativação de 01/01, nove
+    variações da ML2 voltaram pelo Studio, a releitura caiu no 401 e, na
+    rodada seguinte, esta conferência acusou «alguma integração»."""
+    def venceu(r):
+        h = hora_de_reativar(r, agora.tzinfo) if agora is not None else None
+        return h is not None and h <= agora
     return [{**r, "_linha": i, "item": str(r.get("item"))} for i, r in enumerate(registros, 2)
             if str(r.get("status_antes") or "") == ANTES_ESTOQUE
             and str(r.get("variacao") or "").strip()
             and not reativado(r)
-            and not str(r.get("resultado") or "").startswith((ESTOQUE_VOLTOU, ACEITO))]
+            and not str(r.get("resultado") or "").startswith((ESTOQUE_VOLTOU, ACEITO))
+            and not venceu(r)]
 
 
 def aceitos_a_conferir(registros):
@@ -1210,8 +1247,9 @@ def conferir_aceitos(regs, agora, log, chamar=None, marcar=None):
     if not alvo:
         return 0
     if len(alvo) > TETO_ZERADAS:
-        log(f"Zeragens aceitas: {len(alvo)} a confirmar; confiro {TETO_ZERADAS} nesta rodada.")
-        alvo = alvo[:TETO_ZERADAS]
+        total = len(alvo)
+        alvo, k, n = fatia_da_rodada(alvo, agora)
+        log(_aviso_fatia("Zeragens aceitas", total, k, n))
     marcas = []
     por_conta = {}
     for r in alvo:
@@ -1260,13 +1298,17 @@ def estoque_atual(conta, cred, regs, req=None, chamar=None):
     return fora
 
 
-def conferir_zeradas(regs, log, req=None, chamar=None, marcar=None):
+def conferir_zeradas(regs, log, req=None, chamar=None, marcar=None, agora=None):
     """Relê as variações zeradas; o estoque que voltou vira aviso. Nº de avisos."""
     marcar = marcar or marcar_resultado
-    alvo = zeradas_a_conferir(regs)
+    alvo = zeradas_a_conferir(regs, agora)          # sem `agora`, ninguém sai por vencido
     if len(alvo) > TETO_ZERADAS:
-        log(f"Variações zeradas: {len(alvo)} a conferir; confiro {TETO_ZERADAS} nesta rodada.")
-        alvo = alvo[:TETO_ZERADAS]
+        total = len(alvo)
+        if agora is None:
+            import placar_core as _pc
+            agora = _pc.agora_br()
+        alvo, k, n = fatia_da_rodada(alvo, agora)
+        log(_aviso_fatia("Variações zeradas", total, k, n))
     por_conta = {}
     for r in alvo:
         por_conta.setdefault(str(r.get("conta")), []).append(r)
@@ -1357,7 +1399,7 @@ def rodar_agendado(agora, log, simular=False, req=None, escrever=None):
         except Exception as e:
             log(f"Zeragens aceitas: não conferi ({type(e).__name__}).")
         try:
-            conferir_zeradas(_sem_linhas(regs, no_grupo), log, req)
+            conferir_zeradas(_sem_linhas(regs, no_grupo), log, req, agora=agora)
         except Exception as e:
             log(f"Variações zeradas: não conferi ({type(e).__name__}).")
     try:
@@ -1587,7 +1629,7 @@ if __name__ == "__main__":
         _marc2, _log2, _cz, _ca = [], [], [], []
         globals()["marcar_reativados"] = lambda ms, a: _marc2.extend(ms)
         _gz, _ga = conferir_zeradas, conferir_aceitos
-        globals()["conferir_zeradas"] = lambda regs, log, req=None: _cz.append(regs)
+        globals()["conferir_zeradas"] = lambda regs, log, req=None, **k: _cz.append(regs)
         globals()["conferir_aceitos"] = lambda regs, agora, log: _ca.append(regs)
         try:
             _r2 = rodar_agendado(_ag, _log2.append, req=lambda *a, **k: ({"status": "active"}, ""))
@@ -2213,6 +2255,83 @@ if __name__ == "__main__":
                      req=lambda m, c, t, cam, p=None, co=None: (
                          [{"code": 200, "body": _ml_z[i]} for i in p["ids"].split(",")], ""))
        == {("MV", "101"): 3, ("MV", "9"): None})
+
+    # O RODÍZIO (Triagem, 01/01), pela cadeia: 450 variações zeradas na
+    # memória de verdade (`linha_da_memoria`), três rodadas seguidas de 15 min.
+    # Antes, `alvo[:200]` relia as MESMAS 200 sempre — as outras 250 nunca.
+    _FZ = __import__("datetime").timezone(__import__("datetime").timedelta(hours=-3))
+    _mem_r = [dict(zip(COLUNAS, linha_da_memoria(
+        "Fim de ano", "ml2", {"item": f"MZ{n}", "variacao": str(9000 + n), "titulo": "Porta 2 Relógio + Jóias",
+                              "status_antes": ANTES_ESTOQUE, "estoque_antes": 5},
+        "Léo", datetime(2026, 12, 20, 10, 0, tzinfo=_FZ), "04/01/2027 08:00"))) for n in range(450)]
+    _lidos_r, _log_r = [], []
+    def _req_r(m, c, t, cam, p=None, co=None):
+        ids = p["ids"].split(",")
+        _lidos_r[-1].update(ids)
+        return [{"code": 200, "body": {"id": i, "variations": [{"id": 9000 + int(i[2:]),
+                                                               "available_quantity": 0}]}} for i in ids], ""
+    _g_r = dict(globals())
+    globals()["acesso"] = lambda c: ("t", "")
+    try:
+        for _min in (0, 15, 30):
+            _lidos_r.append(set())
+            conferir_zeradas(_mem_r, _log_r.append, req=_req_r, marcar=lambda m: None,
+                             agora=datetime(2027, 1, 1, 15, _min, tzinfo=_FZ))
+    finally:
+        globals()["acesso"] = _g_r["acesso"]
+    ok("rodízio: cada rodada lê no máximo 200, as três rodadas cobrem as 450, nenhuma repete a outra",
+       all(len(x) <= TETO_ZERADAS for x in _lidos_r)
+       and set().union(*_lidos_r) == {f"MZ{n}" for n in range(450)}
+       and not (_lidos_r[0] & _lidos_r[1]) and "fatia" in _log_r[0])
+    # O MESMO RODÍZIO nas zeragens aceitas da Shopee (o irmão, Forma 1).
+    _mem_a = [dict(r, conta="shp2", item=str(70000 + n), resultado=f"{ACEITO}: variação {9000 + n}")
+              for n, r in enumerate(_mem_r)]
+    _lidos_a = []
+    def _chamar_a(cred, cam, params):
+        _lidos_a[-1].add(str(params.get("item_id")))
+        return {"response": {"model": [{"model_id": 9000 + int(params["item_id"]) - 70000,
+                                        "stock_info_v2": {"seller_stock": [{"stock": 0}]}}]}}, ""
+    globals()["acesso"] = lambda c: (("p",), "")
+    try:
+        for _min in (0, 15, 30):
+            _lidos_a.append(set())
+            conferir_aceitos(_mem_a, datetime(2027, 1, 1, 15, _min, tzinfo=_FZ), lambda m: None,
+                             chamar=_chamar_a, marcar=lambda m, a: None)
+    finally:
+        globals()["acesso"] = _g_r["acesso"]
+    ok("rodízio nas zeragens aceitas: ≤ 200 por rodada, as três rodadas cobrem as 450",
+       all(len(x) <= TETO_ZERADAS for x in _lidos_a)
+       and set().union(*_lidos_a) == {str(70000 + n) for n in range(450)})
+    # A QUE JÁ VENCEU não é conferida: o estoque dela é o próprio Studio que
+    # devolve (01/01, os nove da ML2 acusados de «integração»).
+    _venc = dict(_mem_r[0], reativar_em="01/01/2027 15:00")
+    ok("vencida (hora de reativar já passou) fica fora da conferência das zeradas; a futura, dentro",
+       zeradas_a_conferir([_venc], datetime(2027, 1, 1, 16, 45, tzinfo=_FZ)) == []
+       and len(zeradas_a_conferir([_mem_r[1]], datetime(2027, 1, 1, 16, 45, tzinfo=_FZ))) == 1)
+
+    # A RELEITURA COM ERRO NÃO É RESULTADO (01/01), pela cadeia da reativação:
+    # `executor` → `_mudar_um_ml` → `mudar_estoque_variacao`, com a linha da
+    # memória. O PUT é aceito; a releitura cai no 401 (o token da ML2 caiu às
+    # 15:33 no meio da rodada) — antes virava «sumiu do anúncio».
+    _chamadas_4 = []
+    def _req_401(m, c, t, cam, p=None, co=None):
+        _chamadas_4.append(m)
+        if m == "PUT":
+            return {"id": 9000}, ""
+        if "PUT" in _chamadas_4:
+            return None, "Mercado Livre recusou o token da ML2 (401)"
+        ids = (p or {}).get("ids", cam.rsplit("/", 1)[-1]).split(",")
+        corpo = [{"code": 200, "body": {"id": i, "variations": [{"id": 9000, "available_quantity": 0},
+                                                              {"id": 9001, "available_quantity": 0}]}}
+                 for i in ids]
+        return (corpo if p and "ids" in p else corpo[0]["body"]), ""
+    _fz4, _tam4 = executor("ml2", "t", "active", _req_401)
+    _res4 = _fz4([dict(_mem_r[0], item="MZ0", variacao="9000")])
+    _msg4 = _res4[0][2] if _res4 else ""
+    ok("releitura 401 depois do PUT aceito: «não consegui conferir» (repetível), nunca «sumiu» nem «agora tem 0»",
+       _res4 and _res4[0][1] is False and "não consegui conferir" in _msg4 and "401" in _msg4
+       and "sumiu" not in _msg4 and "agora tem" not in _msg4 and adianta_repetir(_msg4)
+       and "PUT" in _chamadas_4)
 
     # REGRA DO DONO (18/12): reativar religa o Flex de TODO Full da operação,
     # menos quando o estoque físico acabou.

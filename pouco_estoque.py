@@ -485,7 +485,9 @@ def _ml_estoque_inteiro(conta, tok, item, qtd, req):
     _r, erro = req("PUT", conta, tok, f"/items/{item}", None, {"available_quantity": int(qtd)})
     if erro:
         return False, f"estoque: {erro}"
-    lidos, _f = _ml.ler_anuncios(conta, tok, [item], "id,available_quantity", req)
+    lidos, f_rel = _ml.ler_anuncios(conta, tok, [item], "id,available_quantity", req)
+    if item not in lidos:               # releitura com erro não é «o ML mostra None» (01/01)
+        return False, f"pedi, mas não consegui conferir o estoque ({f_rel.get(item) or 'sem resposta do ML'})"
     q = (lidos.get(item) or {}).get("available_quantity")
     if q is None or _int(q) != int(qtd):
         return False, f"o ML mostra estoque {q}, e não {int(qtd)}"
@@ -512,7 +514,12 @@ def _shopee_estoque_inteiro(cred, item, qtd, escrever, chamar):
     resp = (r or {}).get("response") or {}
     if resp.get("failure_list"):
         return False, f"a Shopee recusou — {resp['failure_list'][0].get('failed_reason')}"
-    depois, _e = pa.ler_shopee(cred, [item], chamar)
+    depois, e_rel = pa.ler_shopee(cred, [item], chamar)
+    if _txt(item) not in depois:
+        # Sem releitura, o 0 da soma vazia confirmava a ZERAGEM sem ler nada
+        # (01/01). O pedido foi aceito: fica como aceito, e a rotina confere.
+        return True, (f"{pa.ACEITO}: não consegui reler "
+                      f"({e_rel.get(_txt(item)) or 'sem resposta da Shopee'}) (a rotina confere)")
     agora = pa._soma(pa._estoques(depois.get(_txt(item)))[0])
     if agora != int(qtd):
         return True, f"{pa.ACEITO}: a releitura ainda mostrava {agora} (a rotina confere)"
@@ -1631,6 +1638,39 @@ if __name__ == "__main__":
 
     # Faixas: coluna certa.
     ok("faixas: cota na coluna H", faixas([(5, "cota", 2)]) == [{"range": "H5", "values": [[2]]}])
+
+    # A RELEITURA COM ERRO NÃO É RESULTADO (01/01), pela porta de verdade
+    # (`mudar_cota`). ML, anúncio sem variação: o PUT passa e a releitura cai
+    # no 401 — antes, «o ML mostra estoque None».
+    _vis401 = []
+    def _req_401(met, conta, tok, cam, params=None, corpo=None):
+        _vis401.append(met)
+        if met == "PUT":
+            return {"id": "MLB1"}, ""
+        return None, "Mercado Livre recusou o token da ML2 (401)"
+    _ok4, _m4 = mudar_cota("ml2", "tok", {"item": "MLB1", "variacao": ""}, 3,
+                           {"status": "active", "full": False, "modelos": {}}, req=_req_401)
+    ok("ML sem variação, releitura 401 depois do PUT: «não consegui conferir», nunca «o ML mostra None»",
+       _ok4 is False and "não consegui conferir" in _m4 and "401" in _m4 and "None" not in _m4
+       and "PUT" in _vis401)
+    # Shopee, anúncio sem variação, ZERAR: a releitura falha — antes a soma
+    # vazia dava 0 e a zeragem saía CONFIRMADA sem ler nada.
+    _n_base = []
+    def _chamar_rel(cred, cam, params):
+        if cam.endswith("get_item_base_info"):
+            _n_base.append(1)
+            if len(_n_base) == 1:
+                return {"response": {"item_list": [{"item_id": 22, "item_status": "UNLIST",
+                                                    "stock_info_v2": {"seller_stock": [{"stock": 4}]}}]}}, ""
+            return None, "a Shopee não respondeu (timeout)"
+        return {"response": {}}, ""
+    _ok5, _m5 = mudar_cota("shp1", {}, {"item": "22", "variacao": ""}, 0,
+                           {"status": "UNLIST", "full": False, "modelos": {}},
+                           escrever=lambda c, cam, corpo: ({"response": {"success_list": [{"model_id": 0}]}}, ""),
+                           chamar=_chamar_rel)
+    ok("Shopee sem variação, zerar com a releitura falhando: fica ACEITO (a rotina confere), nunca «estoque 0»",
+       _ok5 is True and _m5.startswith(_pa().ACEITO) and "não consegui reler" in _m5
+       and "estoque 0" not in _m5 and len(_n_base) == 2)
 
     print(f"\n{falhas} falha(s)")
     sys.exit(1 if falhas else 0)
